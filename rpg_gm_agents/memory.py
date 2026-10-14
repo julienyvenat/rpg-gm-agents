@@ -1,6 +1,9 @@
 """Mémoire de session : historique + résumé glissant, séparés par visibilité (aucune fuite MJ → joueurs)."""
 from __future__ import annotations
 
+import random
+import threading
+import time
 from dataclasses import dataclass
 
 from sqlalchemy import func
@@ -36,13 +39,21 @@ class MemoryContext:
 class SessionMemory:
     def __init__(self, engine, *, window: int = 20):
         self.engine, self.window = engine, window
+        self._locks: dict[str, threading.Lock] = {}
+        self._guard = threading.Lock()
+
+    def _lock(self, session_id: str) -> threading.Lock:
+        with self._guard:
+            return self._locks.setdefault(session_id, threading.Lock())
 
     def append(self, session_id: str, role: str, text: str, *, visibility: str = "all", turn_id: str | None = None) -> int:
         if role not in ("player", "gm", "system") or visibility not in ("all", "gm"):
             raise ValueError("invalid memory message")
-        for _ in range(5):  # concurrence : la contrainte unique (session_id, seq) tranche, on retente
+        # Un verrou par session évite la contention dans le processus ; la contrainte unique (session_id, seq) protège
+        # entre processus : en cas de collision on retente avec un court délai aléatoire.
+        for attempt in range(25):
             try:
-                with Session(self.engine) as s:
+                with self._lock(session_id), Session(self.engine) as s:
                     seq = (s.exec(select(func.max(MemoryMessage.seq)).where(MemoryMessage.session_id == session_id)).one()
                            or 0) + 1
                     s.add(MemoryMessage(session_id=session_id, seq=seq, role=role, visibility=visibility,
@@ -50,7 +61,7 @@ class SessionMemory:
                     s.commit()
                     return seq
             except IntegrityError:
-                continue
+                time.sleep(random.uniform(0, 0.01 * (attempt + 1)))
         raise RuntimeError("could not append memory message")
 
     def context(self, session_id: str, view: str) -> MemoryContext:
