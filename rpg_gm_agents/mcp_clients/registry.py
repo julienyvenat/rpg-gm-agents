@@ -55,6 +55,7 @@ class CallContext:
     universe_ref: str | None = None
     edition_id: str | None = None
     lang: str = "en"
+    roller: Any = field(default=None, repr=False)  # DiceRoller du tour (outil local roll_dice)
     character_ids: frozenset[str] | None = None  # PJ de la session ; None : aucun accès à une fiche
     request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
 
