@@ -310,7 +310,7 @@ Prix par modèle : table de tarifs configurable ; coût inconnu → refus
 - Voix en temps réel, tour parallèle multi-joueurs, fine-tuning.
 - Recherche sémantique propre : tout le lore passe par `search_lore`.
 
-Limites assumées de l'arbitre v1 (ne pas les raconter comme faites) : attaques de PNJ/monstres contre les PJ, résistances/vulnérabilités/immunités, PV temporaires, mort instantanée, jets de mort et stabilisation, retrait d'un état, concentration (le DD `max(10, dégâts/2)` est fourni dans le reçu mais le suivi de la concentration n'existe pas), objets/munitions consommés, ressources de classe et repos, PV des PNJ (le code orchestrateur peut en fournir un `scene_context`). Le banc (tâche 10) mesure la fidélité SRD du vrai modèle sur ces situations.
+Limites assumées de l'arbitre v1 (ne pas les raconter comme faites) : attaques de PNJ/monstres contre les PJ, résistances/vulnérabilités/immunités, PV temporaires, mort instantanée, jets de mort et stabilisation, retrait d'un état, concentration (le DD `max(10, dégâts/2)` est fourni dans le reçu mais le suivi de la concentration n'existe pas), objets/munitions consommés, ressources de classe et repos, PV des PNJ (le code orchestrateur peut en fournir un `scene_context`). Le banc (tâche 10) mesure la fidélité SRD du vrai modèle sur ces situations. Conséquences pour l'orchestrateur (tâche 06) : la narration ne présente jamais comme faite une consommation d'objet ou un effet PNJ non appliqué (elle part des `effect.applied`), et le service annonce un mode « résolutions isolées » (pas de combat suivi tant que rpg-table n'existe pas).
 
 ## 13. Questions ouvertes (non bloquantes, défaut retenu)
 
