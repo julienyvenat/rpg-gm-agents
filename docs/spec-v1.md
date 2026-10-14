@@ -45,7 +45,7 @@ Le bonus d'un jet n'est **pas** demandé à `check_bonus` (capacité non
 exposée par characters, erreur contrôlée `unsupported` traitée comme cas
 normal) : l'arbitre le calcule depuis `get_character_mechanics` (catalogue
 de l'édition épinglée) et `get_character`, et cite les règles utilisées.
-Si une donnée manque, la résolution est refusée proprement (`effect.rejected`
+Si une donnée manque, la résolution est refusée proprement (`resolution.refused`
 motif `insufficient_data`), jamais estimée.
 
 ## 3. Contrat de tour
@@ -82,9 +82,10 @@ garanti :
 | `roll` | `roll_id`, `expression`, `dice`, `modifier`, `total`, `reason` (jamais produit par le LLM) |
 | `rule.cited` | `ref` (`rules:spell/fireball`, ou `rules:section/spells/casting-spells` pour une section), `edition_id`, `excerpt` court, `license`, `attribution` |
 | `effect.proposed` | `effect_id`, `kind` (`damage`, `heal`, `spend_slot`, `add_condition`), cible, paramètres, `rule_refs` |
+| `resolution.refused` | `code` (`insufficient_data`, `rule_citation_missing`…), sans effet ni jet supplémentaire |
 | `effect.applied` / `effect.rejected` | `effect_id`, résultat du MCP characters (`receipt`) ou `code` d'erreur |
 | `narration` | `text` (un événement final ; `narration.delta` pour le flux), `lang`, `visibility` |
-| `media.requested` | `job_id` (id du job media), `kind` (`image`/`speech`), `status=queued` ; non bloquant. Le client suit le job via `GET /sessions/{id}/media/{job_id}` (relai de `get_job`/`get_asset`, droits media conservés) ; `media.ready` (`asset_id`) est émis sur un tour de la même session s'il est encore ouvert, sinon récupéré par cette route |
+| `media.requested` | `job_id` (id du job media), `kind` (`image`/`speech`), `status=queued` ; non bloquant. Le client suit le job via `GET /sessions/{id}/media/{job_id}` (relai de `get_job`/`get_asset`, droits media conservés) ; seule cette route fait foi pour le résultat (`asset_id`) : le flux du tour est clos après `turn.completed`, aucun `media.ready` n'y est émis |
 | `turn.completed` | `turn_id`, `usage` (jetons, coût estimé), `duration_ms` |
 | `error` | enveloppe d'erreur commune (§6) ; le flux se termine |
 
@@ -95,7 +96,7 @@ garanti :
 est appliqué à l'émission **et** à la relecture `GET …/turns/{turn_id}`.
 
 Les événements sont persistés (`TurnEvent`) : `GET /api/v1/sessions/{id}/turns/{turn_id}`
-les relit sans LLM. Intention `system` : réponse courte du narrateur à partir de lectures (état du PJ, règles citées), sans jet ni effet. Intention `ignore` : aucun appel LLM supplémentaire, aucune narration. Un tour **non-jeu** (`system`, `ignore`) n'émet que
+les relit sans LLM. Intention `system` : réponse courte du narrateur à partir de lectures (état du PJ, règles ; `rule.cited` émis si une règle est citée), sans jet ni effet. Intention `ignore` : aucun appel LLM supplémentaire, aucune narration. Un tour **non-jeu** (`system`, `ignore`) n'émet que
 `turn.started`, `intent`, éventuellement `narration` (réponse système
 courte, sans effet) et `turn.completed`.
 
@@ -157,7 +158,7 @@ Tant que `table` n'est pas disponible, `roll_dice` est un outil local :
 |---|---|
 | `Session` | `id` (uuid), `campaign_ref`, `universe_ref`, `edition_id`, `owner_sub`, `seed` (secrète, jamais sérialisée), `status`, `lang`, `budget_tokens`, `budget_eur`, `spent_tokens`, `spent_eur`, `created_at`, `closed_at` |
 | `Turn` | `id`, `session_id`, `seq`, `operation_id` (unique par session), `actor_ref`, `input_hash` (pas le texte brut en log), `intent`, `status`, `usage`, `created_at` |
-| `TurnEvent` | `turn_id`, `seq`, `event`, `data` (JSON) |
+| `TurnEvent` | `turn_id`, `seq`, `event`, `visibility` (`all`/`gm`), `data` (JSON) |
 | `MemoryMessage` | `session_id`, `seq`, `role` (`player`/`gm`/`system`), `visibility` (`all`/`gm`), `text`, `turn_id` |
 | `MemorySummary` | `session_id`, `upto_seq`, `text` (résumé glissant), `updated_at` |
 | `ToolTrace` | `turn_id`, `role`, `tool`, `service`, `args_hash`, `ok`, `error_code`, `duration_ms` |
@@ -202,7 +203,7 @@ Transport `/mcp` (HTTP streamable) et stdio `rpg-gm-agents mcp`.
 | `consult_arbiter` | lecture : propose une résolution citée, ne modifie rien |
 | `consult_narrator` | lecture : propose une narration |
 | `suggest_scene` | lecture : propose médias/mise en scène |
-| `generate_content` | crée un **brouillon** codex (jamais publié) |
+| `generate_content` | crée un **brouillon local** (`GenerationJob`), jamais écrit dans codex ni publié |
 
 Descriptions rédigées pour un agent MJ. Erreurs métier `isError=true` avec
 code commun. Attribution (`license`, `attribution`/`sources`) dans chaque
@@ -227,8 +228,9 @@ sur REST et MCP (logique partagée).
   `gm-agents:consult`, `gm-agents:generate`. Règle unique : seul le **MJ de la
   campagne** (claim `campaigns` = `gm`) crée/clôture une session ; un
   **joueur de la campagne** (claim `player`) peut soumettre un tour dont
-  `actor.character_ref` est **son propre PJ** (propriétaire vérifié via
-  characters `get_character`), dans une session `open` de cette campagne.
+  `actor.character_ref` est **son propre PJ** (propriétaire vérifié par `get_character` avec le jeton `rpg-characters` de
+  l'**utilisateur** appelant, jamais celui du service : un non-propriétaire
+  reçoit 404/403), dans une session `open` de cette campagne.
   Un utilisateur hors campagne : 404. `mode=human_gm` n'est autorisé qu'au MJ. Les écritures re-vérifient l'appartenance au
   hub quand il existe (sinon refus en production, contrat identité).
 - Appels sortants : jeton de service par audience (`rpg-rules`,
@@ -252,11 +254,12 @@ L'architecte ne produit qu'un `GenerationJob.draft` stocké localement. La
 **publication** (`POST /generate/{job}/publish`) est une action humaine : elle
 exige le JWT **de l'utilisateur** propriétaire de l'univers (ou MJ autorisé
 par délégation codex) ; le service relaie les créations vers codex
-(`create_entity`) avec **le jeton utilisateur** transmis (jeton dédié à
-l'audience `rpg-codex`, obtenu via le hub), jamais avec ses droits de service.
-Sans identité utilisateur valable : 403. Les entités sont créées en statut
-brouillon côté codex si le contrat codex le permet, sinon la publication
-reste la seule écriture.
+(`create_entity`) avec un jeton `rpg-codex` **au nom de l'utilisateur**
+(échange de jeton hub, dépendance Q6), jamais avec ses droits de service.
+Tant que le hub ne fournit pas cet échange : 503 `service_unavailable`
+(`publish_unavailable`) ; sans identité utilisateur valable : 403. Le brouillon
+reste consultable. Le statut brouillon côté codex n'est pas supposé : la
+publication est la seule écriture dans codex.
 
 ## 9. Visibilité et révélations
 
@@ -314,6 +317,7 @@ Prix par modèle : table de tarifs configurable ; coût inconnu → refus
 | Q2 | Modèle par rôle par défaut | rôle léger (router, director) et rôle fort (arbiter, narrator, architect), noms réglés par `.env` ; aucune clé commitée | Julien |
 | Q3 | Un joueur peut-il déclencher un tour sans MJ connecté ? | oui, sur son PJ, si la session `ai_gm` est ouverte | Julien |
 | Q4 | Effets sur PNJ avant table | émis non appliqués (`applicable=false`) | revue avec rpg-table |
+| Q6 | Échange de jeton utilisateur → `rpg-codex` pour publier les brouillons | publication indisponible (503) jusqu'à fourniture par le hub | plateforme/hub |
 | Q5 | Journal des tours côté hub | stocké localement ici ; export hub à la tâche d'intégration | plateforme |
 
 Aucune question ne bloque le développement : aucune n'est passée en
