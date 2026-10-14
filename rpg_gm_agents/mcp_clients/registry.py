@@ -24,6 +24,20 @@ MAX_RESULT_CHARS = 12_000
 MAX_ATTRIBUTION_CHARS = 1_500
 MAX_TRACES = 10_000
 ATTRIBUTION_KEYS = ("license", "attribution", "sources", "lang")
+GM_ONLY_KEYS = frozenset({"gm_notes", "gm_only", "gm_secrets", "secrets", "secret", "gm_note"})
+GM_ONLY_VISIBILITY = frozenset({"gm", "secret", "private", "hidden"})
+
+
+def scrub_for_players(node: Any) -> Any:
+    """Défense en profondeur (le codex filtre déjà selon le jeton) : en vue joueur, on retire aussi toute clé ou
+    ressource marquée MJ qui aurait traversé, avant que le moindre texte n'atteigne un prompt."""
+    if isinstance(node, dict):
+        if str(node.get("visibility", "")).lower() in GM_ONLY_VISIBILITY:
+            return None
+        return {k: scrub_for_players(v) for k, v in node.items() if k not in GM_ONLY_KEYS}
+    if isinstance(node, list):
+        return [x for x in (scrub_for_players(v) for v in node) if x is not None]
+    return node
 
 
 @dataclass(frozen=True)
@@ -232,6 +246,8 @@ class ToolRegistry:
                 view = ctx.view if d.audience_view else "gm"
                 token = await self._tokens.token(d.audience, [d.scope], view=view)
                 res = await backend.call(d.name, args, token=token, request_id=ctx.request_id)
+                if d.audience_view and view == "player" and res.ok:
+                    res = ToolResult(True, scrub_for_players(res.data) or {})
             ok, error_code = res.ok, res.error_code
             return res
         except GMError as e:

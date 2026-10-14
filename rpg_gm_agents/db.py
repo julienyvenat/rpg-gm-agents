@@ -1,0 +1,124 @@
+"""Stockage SQLModel (SQLite en dev, Postgres en prod) : sessions, tours, événements, mémoire, traces."""
+from __future__ import annotations
+
+import os
+import secrets
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+from sqlalchemy import JSON, Column, UniqueConstraint, event
+from sqlmodel import Field, SQLModel, create_engine
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+class GameSession(SQLModel, table=True):
+    __tablename__ = "game_session"
+    id: str = Field(default_factory=new_id, primary_key=True)
+    campaign_ref: str
+    universe_ref: str
+    edition_id: str
+    owner_sub: str
+    seed: str = Field(default_factory=lambda: secrets.token_hex(16), repr=False)  # secrète : jamais sérialisée
+    status: str = "open"  # open | closed
+    lang: str = "en"
+    budget_tokens: int = 200_000
+    budget_eur: float = 5.0
+    spent_tokens: int = 0
+    spent_eur: float = 0.0
+    created_at: datetime = Field(default_factory=utcnow)
+    closed_at: Optional[datetime] = None
+
+
+class Turn(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("session_id", "seq"), UniqueConstraint("session_id", "operation_id"))
+    id: str = Field(default_factory=new_id, primary_key=True)
+    session_id: str = Field(foreign_key="game_session.id", index=True)
+    seq: int
+    operation_id: str
+    actor_ref: str
+    input_hash: str  # jamais le texte brut dans les logs ; le texte vit dans MemoryMessage
+    intent: Optional[str] = None
+    status: str = "running"  # running | completed | failed
+    usage: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class TurnEvent(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("turn_id", "seq"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    turn_id: str = Field(foreign_key="turn.id", index=True)
+    seq: int
+    event: str
+    visibility: str = "all"  # all | gm
+    data: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+
+
+class MemoryMessage(SQLModel, table=True):
+    __table_args__ = (UniqueConstraint("session_id", "seq"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    session_id: str = Field(foreign_key="game_session.id", index=True)
+    seq: int
+    role: str  # player | gm | system
+    visibility: str = "all"  # all | gm
+    text: str
+    turn_id: Optional[str] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class MemorySummary(SQLModel, table=True):
+    """Résumé glissant par portée : `all` ne résume que les messages publics, `gm` résume tout."""
+
+    __table_args__ = (UniqueConstraint("session_id", "scope"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    session_id: str = Field(foreign_key="game_session.id", index=True)
+    scope: str  # all | gm
+    upto_seq: int = 0
+    text: str = ""
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class ToolTraceRow(SQLModel, table=True):
+    __tablename__ = "tool_trace"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    session_id: str = Field(index=True)
+    turn_id: str = Field(index=True)
+    role: str
+    tool: str
+    upstream: str
+    args_hash: str
+    ok: bool
+    error_code: Optional[str] = None
+    duration_ms: int = 0
+
+
+def database_url() -> str:
+    return os.environ.get("GM_AGENTS_DATABASE_URL", "sqlite:///./var/gm-agents.sqlite")
+
+
+def make_engine(url: str | None = None):
+    url = url or database_url()
+    kwargs: dict[str, Any] = {}
+    if url.startswith("sqlite"):
+        kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
+        if ":memory:" in url or url == "sqlite://":
+            from sqlalchemy.pool import StaticPool
+            kwargs["poolclass"] = StaticPool
+        else:
+            path = url.split("///", 1)[-1]
+            if os.path.dirname(path):
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+    engine = create_engine(url, **kwargs)
+    if url.startswith("sqlite"):
+        @event.listens_for(engine, "connect")
+        def _fk(dbapi, _):  # clés étrangères actives en SQLite
+            dbapi.execute("PRAGMA foreign_keys=ON")
+    SQLModel.metadata.create_all(engine)
+    return engine
