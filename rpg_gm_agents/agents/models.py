@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 RULE_REF = re.compile(r"rules:(?:section/[a-z0-9]+(?:[_/-][a-z0-9]+)*|[a-z0-9]+(?:[_-][a-z0-9]+)*/[a-z0-9]+(?:[_-][a-z0-9]+)*)\Z")
 EFFECT_KINDS = ("damage", "heal", "spend_slot", "add_condition")
 MAX_AMOUNT = 1_000_000
+CONDITION_REF = re.compile(r"(?:rules:)?(condition/[a-z0-9]+(?:[_-][a-z0-9]+)*)\Z")
 
 
 @dataclass
@@ -23,11 +24,13 @@ class EffectDraft(BaseModel):
     kind: Literal["damage", "heal", "spend_slot", "add_condition"]
     target_kind: Literal["pc", "npc"] = Field(description="pc = player character of the session; npc = anyone else")
     target: str = Field(description="character UUID for a pc, a name for an npc")
-    amount: Optional[int] = Field(description="HP amount (damage/heal), positive")
+    roll_ids: list[str] = Field(description="damage/heal: ids of the roll_dice results that make the amount (summed)")
+    fraction: Literal["full", "half"] = Field(description="half = half the rolled total, rounded down (successful save)")
+    damage_type: Optional[str] = Field(description="damage type (fire, slashing…), informational")
     pool: Optional[Literal["spellcasting", "pact"]] = Field(description="slot pool for spend_slot")
     level: Optional[int] = Field(description="slot level 1..9 for spend_slot")
-    condition: Optional[str] = Field(description="rules condition ref (e.g. rules:condition/poisoned)")
-    rule_refs: list[str] = Field(description="rules refs justifying this effect, each really consulted")
+    condition: Optional[str] = Field(description="condition id (condition/poisoned) for add_condition")
+    rule_refs: list[str] = Field(description="rules refs justifying this effect, each really read with get_entity/get_section")
     note: str
 
 
@@ -54,10 +57,14 @@ class Effect:
     rule_refs: list[str]
     applicable: bool
     note: str = ""
+    roll_ids: list[str] = field(default_factory=list)
+    fraction: str = "full"
+    damage_type: Optional[str] = None
 
     def proposed_event(self) -> dict[str, Any]:
         return {"effect_id": self.effect_id, "kind": self.kind, "target_kind": self.target_kind, "target": self.target,
-                "params": self.params, "rule_refs": self.rule_refs, "applicable": self.applicable, "note": self.note}
+                "params": self.params, "rule_refs": self.rule_refs, "applicable": self.applicable, "note": self.note,
+                "roll_ids": self.roll_ids, "fraction": self.fraction, "damage_type": self.damage_type}
 
 
 @dataclass
@@ -71,3 +78,8 @@ class Resolution:
     effects: list[Effect] = field(default_factory=list)
     refused: Optional[str] = None  # code : rule_citation_missing, insufficient_data, …
     dropped: list[str] = field(default_factory=list)  # éléments LLM rejetés par la validation (pour le banc)
+
+    @property
+    def suspect(self) -> bool:
+        """Des effets annoncés par le modèle ont été rejetés : le résumé peut mentionner des dégâts non retenus."""
+        return any(d.startswith("effect:") for d in self.dropped)

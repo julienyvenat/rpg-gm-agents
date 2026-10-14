@@ -244,7 +244,7 @@ class ToolRegistry:
             self.traces.append(tr)
             if self._sink:
                 self._sink(tr)
-            log_event("tool.call", tool=tr.tool, service=service, role=role, ok=ok, error_code=error_code,
+            log_event("tool.call", tool=tr.tool, upstream=service, role=role, ok=ok, error_code=error_code,
                       duration_ms=tr.duration_ms, request_id=ctx.request_id, session_id=ctx.session_id,
                       turn_id=ctx.turn_id)
 

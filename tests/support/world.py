@@ -22,8 +22,10 @@ ENTITIES = {
                           "concentration": True},
     "spell/cure-wounds": {"name": {"en": "Cure Wounds", "fr": "Soins"}, "level": 1, "text": "1d8 + modifier HP"},
     "condition/poisoned": {"name": {"en": "Poisoned", "fr": "Empoisonné"}},
+    "condition/petrified": {"name": {"en": "Petrified", "fr": "Pétrifié"}},
     "monster/goblin": {"name": {"en": "Goblin", "fr": "Gobelin"}, "ac": 15, "hp": 7},
 }
+CATALOG_CONDITIONS = {"condition/poisoned", "condition/blinded", "condition/petrified"}
 SECTIONS = {"spells/casting-spells": "Concentration: a Constitution saving throw, DC 10 or half the damage taken.",
             "playing-the-game/d20-tests": "d20 Test: roll d20 + modifiers vs DC or AC; Advantage/Disadvantage."}
 
@@ -83,9 +85,9 @@ class FakeCharacters:
         if self.conflicts_to_inject > 0:
             self.conflicts_to_inject -= 1
             sheet["version"] += 1  # quelqu'un d'autre a modifié la fiche entre-temps
-            return ToolResult(False, {"error": {"code": "conflict"}}, "conflict")
+            return ToolResult(False, {"error": {"code": "version_conflict"}}, "version_conflict")
         if args["expected_version"] != sheet["version"]:
-            return ToolResult(False, {"error": {"code": "conflict"}}, "conflict")
+            return ToolResult(False, {"error": {"code": "version_conflict"}}, "version_conflict")
         st = sheet["state"]
         if tool == "apply_damage":
             st["hp_current"] = max(0, st["hp_current"] - args["amount"])
@@ -94,9 +96,11 @@ class FakeCharacters:
         elif tool == "spend_slot":
             lvl = str(args["level"])
             if st["spell_slots"].get(lvl, 0) < 1:
-                return ToolResult(False, {"error": {"code": "conflict"}}, "conflict")
+                return ToolResult(False, {"error": {"code": "validation_error"}}, "validation_error")
             st["spell_slots"][lvl] -= 1
         elif tool == "add_condition":
+            if args["ref"] not in CATALOG_CONDITIONS:  # clés du catalogue characters : condition/<slug>, sans « rules: »
+                return ToolResult(False, {"error": {"code": "validation_error"}}, "validation_error")
             st["conditions"].append(args["ref"])
         sheet["version"] += 1
         out = {"id": sheet["id"], "version": sheet["version"], "state": copy.deepcopy(st), "receipt": op}

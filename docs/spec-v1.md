@@ -81,9 +81,10 @@ garanti :
 | `intent` | `intent`, `summary`, `target`, `action_type` |
 | `roll` | `roll_id`, `expression`, `dice`, `modifier`, `total`, `reason` (jamais produit par le LLM) |
 | `rule.cited` | `ref` (`rules:spell/fireball`, ou `rules:section/spells/casting-spells` pour une section), `edition_id`, `excerpt` court, `license`, `attribution` |
-| `effect.proposed` | `effect_id`, `kind` (`damage`, `heal`, `spend_slot`, `add_condition`), cible, paramètres, `rule_refs` |
+| `effect.proposed` | `effect_id` (`a<action>.e<i>`, unique par tour), `kind` (`damage`, `heal`, `spend_slot`, `add_condition`), cible, `params` (montant **calculé par le code** depuis `roll_ids` et `fraction` full/half, jamais fourni par le LLM), `damage_type`, `rule_refs`, `applicable` |
+| `resolution.warning` | `code=effects_dropped`, `count` ; visibilité `gm` : des effets annoncés par le modèle ont été rejetés par la validation |
 | `resolution.refused` | `code` (`insufficient_data`, `rule_citation_missing`…), sans effet ni jet supplémentaire |
-| `effect.applied` / `effect.rejected` | `effect_id`, résultat du MCP characters (`receipt`) ou `code` d'erreur |
+| `effect.applied` / `effect.rejected` | `effect_id`, `receipt` du MCP characters (+ `at_zero_hp` et `concentration_dc` pour des dégâts) ou `code` (`version_conflict`, `slot_unavailable`, `prerequisite_failed`, `state_not_initialized`…) |
 | `narration` | `text` (un événement final ; `narration.delta` pour le flux), `lang`, `visibility` |
 | `media.requested` | `job_id` (id du job media), `kind` (`image`/`speech`), `status=queued` ; non bloquant. Le client suit le job via `GET /sessions/{id}/media/{job_id}` (relai de `get_job`/`get_asset`, droits media conservés) ; seule cette route fait foi pour le résultat (`asset_id`) : le flux du tour est clos après `turn.completed`, aucun `media.ready` n'y est émis |
 | `turn.completed` | `turn_id`, `usage` (jetons, coût estimé), `duration_ms` |
@@ -107,15 +108,15 @@ courte, sans effet) et `turn.completed`.
 ### 3.3 Propositions vs effets appliqués
 
 1. Le LLM propose des effets (`effect.proposed`).
-2. Le code valide : type connu, cible = PJ de la campagne, montants entiers
-   positifs bornés, au moins une règle citée, ressource disponible.
+2. Le code valide : type connu, cible = PJ de la session, règle citée **lue** (`get_entity`/`get_section`, une simple recherche ne compte pas), montant de dégâts/soins = somme des totaux des `roll_ids` réels (moitié arrondie à l'inférieur si `half`), condition infligée = condition lue (clé catalogue `condition/<slug>`, sans préfixe `rules:`). La disponibilité d'un emplacement est tranchée par characters (`slot_unavailable`).
 3. Mode `ai_gm` : appel MCP characters (`apply_damage`, `heal`,
    `spend_slot`, `add_condition`) avec `expected_version` lu juste avant et
    `operation_id` dérivé de `(turn_id, effect_id)` → rejouable sans double
    application. Succès → `effect.applied` ; refus → `effect.rejected`,
    la narration est alors produite **à partir des effets réellement
    appliqués**, jamais des propositions refusées.
-   Paramètres par `kind` : `damage` / `heal` : `amount` entier 1..1000000 ;
+   Ordre d'application : les `spend_slot` d'abord ; si le coût échoue, les autres effets de la résolution sont rejetés (`prerequisite_failed`).
+   Paramètres par `kind` : `damage` / `heal` : `amount` entier 1..1000000 (dérivé des jets) ;
    `spend_slot` : `pool` (`spellcasting`|`pact`) et `level` 1..9 ;
    `add_condition` : `ref` du catalogue rules. `operation_id` = UUIDv5 de
    `turn_id:effect_id`. `expected_version` (≥ 1) est relu (`get_character`)
@@ -147,8 +148,7 @@ Tant que `table` n'est pas disponible, `roll_dice` est un outil local :
   réponse REST/MCP ou un log) et ne peut être fixée que par le MJ/opérateur
   en mode évaluation (`GM_AGENTS_ENV=dev`, option `seed` refusée en
   production). Sinon un joueur pourrait prédire ses jets.
-- chaque jet est un événement `roll` persisté avec `reason` et rattaché au
-  tour ; il n'est pas modifiable par le LLM.
+- chaque jet est un événement `roll` persisté avec `reason`, `natural` et `crit` (20/1 naturel d'un 1d20) et rattaché au tour ; il n'est pas modifiable par le LLM. Une `reason` est obligatoire et **unique par tour** (pas de relance pour choisir le meilleur), 10 jets au plus par tour ; **tous** les jets du tour sont émis, cités ou non.
 - quand `table` existera, l'outil délègue au service table (même
   signature) ; la graine ne s'applique plus qu'au mode local/évaluation.
 
@@ -309,6 +309,8 @@ Prix par modèle : table de tarifs configurable ; coût inconnu → refus
   (`DiceRoller`, `JournalSink`).
 - Voix en temps réel, tour parallèle multi-joueurs, fine-tuning.
 - Recherche sémantique propre : tout le lore passe par `search_lore`.
+
+Limites assumées de l'arbitre v1 (ne pas les raconter comme faites) : attaques de PNJ/monstres contre les PJ, résistances/vulnérabilités/immunités, PV temporaires, mort instantanée, jets de mort et stabilisation, retrait d'un état, concentration (le DD `max(10, dégâts/2)` est fourni dans le reçu mais le suivi de la concentration n'existe pas), objets/munitions consommés, ressources de classe et repos, PV des PNJ (le code orchestrateur peut en fournir un `scene_context`). Le banc (tâche 10) mesure la fidélité SRD du vrai modèle sur ces situations.
 
 ## 13. Questions ouvertes (non bloquantes, défaut retenu)
 

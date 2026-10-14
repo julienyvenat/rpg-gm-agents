@@ -9,7 +9,7 @@ from typing import Any
 from rpg_gm_agents.errors import ValidationFailed
 
 EXPR = re.compile(r"([0-9]{1,3})d([0-9]{1,4})([+-][0-9]{1,4})?(?: (adv|dis))?")
-MAX_DICE, MAX_SIDES = 100, 1000
+MAX_DICE, MAX_SIDES, MAX_ROLLS_PER_TURN = 100, 1000, 10
 
 
 @dataclass(frozen=True)
@@ -22,10 +22,13 @@ class Roll:
     total: int
     reason: str
     mode: str = "normal"  # normal | adv | dis
+    natural: int | None = None  # valeur du d20 retenu (1d20 seulement)
+    crit: str | None = None  # "crit" (20 naturel) | "fumble" (1 naturel) | None
 
     def event_data(self) -> dict[str, Any]:
         return {"roll_id": self.roll_id, "expression": self.expression, "dice": self.dice, "kept": self.kept,
-                "modifier": self.modifier, "total": self.total, "reason": self.reason, "mode": self.mode}
+                "modifier": self.modifier, "total": self.total, "reason": self.reason, "mode": self.mode,
+                "natural": self.natural, "crit": self.crit}
 
 
 @dataclass
@@ -37,6 +40,14 @@ class DiceRoller:
     rolls: list[Roll] = field(default_factory=list)
 
     def roll(self, expression: str, reason: str = "") -> Roll:
+        """Un jet par raison : pas de relance pour « choisir le meilleur » ; au plus MAX_ROLLS_PER_TURN par tour."""
+        reason = (reason or "").strip()
+        if not reason:
+            raise ValidationFailed("A roll needs a reason", reason="roll_reason_required")
+        if len(self.rolls) >= MAX_ROLLS_PER_TURN:
+            raise ValidationFailed("Too many rolls this turn", reason="too_many_rolls")
+        if any(r.reason == reason[:200] for r in self.rolls):
+            raise ValidationFailed("This roll was already made", reason="duplicate_roll_reason")
         m = EXPR.fullmatch((expression or "").strip().lower())
         if not m:
             raise ValidationFailed("Invalid dice expression", reason="invalid_dice_expression")
@@ -47,8 +58,10 @@ class DiceRoller:
         rng = random.Random(f"{self.seed}:{self.turn_seq}:{idx}")
         dice = [rng.randint(1, sides) for _ in range(2 if adv else n)]
         kept = [max(dice) if adv == "adv" else min(dice)] if adv else list(dice)
+        natural = kept[0] if (n, sides) == (1, 20) else None
+        crit = {20: "crit", 1: "fumble"}.get(natural) if natural else None
         r = Roll(f"r{idx}", f"{n}d{sides}{mod:+d}" if mod else f"{n}d{sides}", dice, kept, mod, sum(kept) + mod,
-                 (reason or "")[:200], adv and ("adv" if adv == "adv" else "dis") or "normal")
+                 reason[:200], adv and ("adv" if adv == "adv" else "dis") or "normal", natural, crit)
         self.rolls.append(r)
         return r
 

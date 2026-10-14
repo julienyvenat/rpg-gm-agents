@@ -1,4 +1,4 @@
-"""Application des effets validés sur characters (mode ai_gm seulement) : idempotente, versionnée, sans dépassement."""
+"""Application des effets validés sur characters (mode ai_gm seulement) : idempotente, versionnée, ordonnée."""
 from __future__ import annotations
 
 import uuid
@@ -10,10 +10,13 @@ from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext, ToolRegistry
 
 NAMESPACE = uuid.UUID("6f1c5d0e-3b0e-4f43-9d52-2d7a7c3a9b11")
 TOOL_FOR_KIND = {"damage": "apply_damage", "heal": "heal", "spend_slot": "spend_slot", "add_condition": "add_condition"}
+CONFLICT_CODES = {"conflict", "version_conflict"}  # code réel de characters : version_conflict (HTTP 409)
 
 
 def operation_id(turn_id: str, effect_id: str) -> str:
-    """UUIDv5 déterministe : rejouer le même tour ne ré-applique jamais un effet."""
+    """UUIDv5 déterministe : rejouer le même tour ne ré-applique jamais un effet ; `effect_id` est unique par tour."""
+    if not turn_id or not effect_id:
+        raise GMError("An effect needs a turn id", reason="turn_id_required")
     return str(uuid.uuid5(NAMESPACE, f"{turn_id}:{effect_id}"))
 
 
@@ -26,14 +29,23 @@ async def _version(registry: ToolRegistry, ctx: CallContext, ident: str) -> tupl
 
 
 async def apply_effects(effects: list[Effect], registry: ToolRegistry, ctx: CallContext, *, mode: str) -> list[Event]:
-    """`ai_gm` : applique les effets PJ un par un (version relue avant chacun). Autres modes : rien (propositions)."""
+    """`ai_gm` : applique les effets PJ un par un (version relue avant chacun). Autres modes : rien (propositions).
+
+    Les `spend_slot` passent en premier : si le coût d'un sort n'est pas payé, ses effets ne sont pas appliqués.
+    """
     if mode != "ai_gm":
         return []
+    todo = [e for e in effects if e.applicable]  # PNJ/monstre : pas d'état de table en v1, la proposition reste seule
+    todo.sort(key=lambda e: e.kind != "spend_slot")  # tri stable : l'ordre relatif des autres est conservé
     events: list[Event] = []
-    for e in effects:
-        if not e.applicable:
-            continue  # PNJ/monstre : pas d'état de table en v1, la proposition reste seule
-        events.append(await _apply_one(e, registry, ctx))
+    slot_failed = False
+    for e in todo:
+        if slot_failed:
+            events.append(_reject(e, "prerequisite_failed"))
+            continue
+        ev = await _apply_one(e, registry, ctx)
+        events.append(ev)
+        slot_failed = slot_failed or (e.kind == "spend_slot" and ev.event == "effect.rejected")
     return events
 
 
@@ -56,14 +68,22 @@ async def _apply_one(e: Effect, registry: ToolRegistry, ctx: CallContext) -> Eve
             return _reject(e, exc.reason or exc.code)
         if res.ok:
             return Event("effect.applied", {"effect_id": e.effect_id, "kind": e.kind, "target": e.target,
-                                            "receipt": _receipt(res.data)})
-        if res.error_code == "conflict" and attempt == 0:
+                                            "receipt": _receipt(res.data, e)})
+        if res.error_code in CONFLICT_CODES and attempt == 0:
             continue
-        return _reject(e, "version_conflict" if res.error_code == "conflict" else (res.error_code or "rejected"))
+        if res.error_code in CONFLICT_CODES:
+            return _reject(e, "version_conflict")
+        if e.kind == "spend_slot" and res.error_code == "validation_error":
+            return _reject(e, "slot_unavailable")
+        return _reject(e, res.error_code or "rejected")
     return _reject(e, "version_conflict")
 
 
-def _receipt(data: dict[str, Any]) -> dict[str, Any]:
+def _receipt(data: dict[str, Any], e: Effect) -> dict[str, Any]:
     state = data.get("state") if isinstance(data.get("state"), dict) else {}
-    return {"version": data.get("version"), "hp_current": state.get("hp_current"),
-            "receipt": data.get("receipt")}
+    hp = state.get("hp_current")
+    out = {"version": data.get("version"), "hp_current": hp, "receipt": data.get("receipt")}
+    if e.kind == "damage":
+        out["at_zero_hp"] = hp == 0  # jets de mort / stabilisation hors v1 : le narrateur doit le raconter
+        out["concentration_dc"] = max(10, e.params["amount"] // 2)  # si le PJ se concentre (non suivi en v1)
+    return out

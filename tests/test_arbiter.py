@@ -1,4 +1,8 @@
-"""Situations SRD : attaque, sauvegarde, sort à concentration, états, ressources ; validation anti-hallucination."""
+"""Situations SRD : attaque, sauvegarde, sort à concentration, états, ressources ; validation anti-hallucination.
+
+Le LLM est un script : ces tests vérifient l'ENVELOPPE (jets réels, montants dérivés des jets, citations lues,
+effets appliqués dans le bon ordre). La fidélité au SRD d'un vrai modèle est mesurée par le banc (tâche 10).
+"""
 import asyncio
 import json
 import uuid
@@ -9,6 +13,7 @@ from rpg_gm_agents.agents.arbiter import Arbiter, ArbiterRequest, register_dice_
 from rpg_gm_agents.agents.effects import apply_effects, operation_id
 from rpg_gm_agents.config import Limits, Settings
 from rpg_gm_agents.dice import DiceRoller
+from rpg_gm_agents.errors import BudgetExceeded, GMError
 from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.llm.client import LLMClient
 from rpg_gm_agents.llm.fake import FakeProvider
@@ -27,21 +32,32 @@ def out(**kw):
 
 
 def effect(kind, target, target_kind="pc", refs=("rules:weapon/longsword",), **kw):
-    base = {"kind": kind, "target_kind": target_kind, "target": target, "amount": None, "pool": None, "level": None,
-            "condition": None, "rule_refs": list(refs), "note": ""}
+    base = {"kind": kind, "target_kind": target_kind, "target": target, "roll_ids": [], "fraction": "full",
+            "damage_type": None, "pool": None, "level": None, "condition": None, "rule_refs": list(refs), "note": ""}
     base.update(kw)
     return base
 
 
+def read(type_, slug):
+    return ("get_entity", {"type": type_, "slug_or_name": slug})
+
+
+def roll(expr, reason):
+    return ("roll_dice", {"expression": expr, "reason": reason})
+
+
 class Setup:
-    def __init__(self, script, seed="seed-A", **pc):
+    """`final` peut être un callable(setup) -> dict pour référencer l'UUID du PJ."""
+
+    def __init__(self, steps, final, seed="seed-A", **pc):
         self.world = World()
         self.pc = self.world.characters.add_pc(**pc)
         register_dice_tool(self.world.registry)
-        self.provider = FakeProvider(script)
+        self.provider = FakeProvider([calls(*steps), "done", final(self) if callable(final) else final])
         s = Settings(provider="fake", limits=Limits(max_tokens_per_turn=100_000, max_tokens_per_session=1_000_000))
         self.llm = LLMClient(self.provider, s)
         self.budget = SessionBudget(s.limits).new_turn()
+        self.seed = seed
         self.roller = DiceRoller(seed, 1)
         self.ctx = self.world.ctx(self.pc)
         self.arbiter = Arbiter(self.llm, self.world.registry)
@@ -49,156 +65,200 @@ class Setup:
     def go(self, text="I attack", **kw):
         return run(self.arbiter.resolve(ArbiterRequest(self.pc, text, **kw), self.ctx, self.budget, self.roller))
 
+    def apply(self, res, mode="ai_gm"):
+        return run(apply_effects(res.effects, self.world.registry, self.ctx, mode=mode))
 
-def expected_total(seed, expr):
-    return DiceRoller(seed, 1).roll(expr).total
+    @property
+    def sheet(self):
+        return self.world.characters.sheets[self.pc]
 
 
-# ---------- 1. attaque réussie (arme, jet contre CA, dégâts) ----------
-def test_melee_attack_hits_and_damages_npc_without_applying():
-    goblin = "Gobelin"
-    s = Setup([calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"}),
-                     ("get_entity", {"type": "monster", "slug_or_name": "goblin"}),
-                     ("roll_dice", {"expression": "1d20+5", "reason": "attack"}),
-                     ("roll_dice", {"expression": "1d8+3", "reason": "damage"})),
-               "done",
-               out(roll_ids=["r0", "r1"], rule_refs=["rules:weapon/longsword", "rules:monster/goblin"],
-                   effects=[effect("damage", goblin, "npc", amount=9)])])
+def total(seed, *rolls):
+    r = DiceRoller(seed, 1)
+    return [r.roll(e, f"r{i}").total for i, (e, _) in enumerate(rolls)]
+
+
+# ---------- 1. attaque de mêlée : jets réels, citations, dégâts PNJ proposés non appliqués ----------
+def test_melee_attack_on_npc_proposes_damage_derived_from_the_roll():
+    s = Setup([read("weapon", "longsword"), read("monster", "goblin"), roll("1d20+5", "attack"), roll("1d8+3", "damage")],
+              out(roll_ids=["r0", "r1"], rule_refs=["rules:weapon/longsword", "rules:monster/goblin"],
+                  effects=[effect("damage", "Gobelin", "npc", roll_ids=["r1"], damage_type="slashing")]))
     res, events = s.go(summary="attack goblin", target="goblin")
-    assert res.refused is None and [r.roll_id for r in res.rolls] == ["r0", "r1"]
-    assert res.rolls[0].total == expected_total("seed-A", "1d20+5")  # jet fait par le code, pas par le LLM
-    names = [e.event for e in events]
-    assert names == ["roll", "roll", "rule.cited", "rule.cited", "effect.proposed"]
-    cited = [e.data for e in events if e.event == "rule.cited"]
-    assert cited[0]["ref"] == "rules:weapon/longsword" and cited[0]["edition_id"] == "dnd5e-srd-5.2.1"
-    assert cited[0]["license"] == "CC-BY-4.0" and "SRD" in cited[0]["attribution"]
+    atk, dmg = total("seed-A", ("1d20+5", 0), ("1d8+3", 0))
+    assert [r.total for r in res.rolls] == [atk, dmg]  # jets faits par le code
+    assert [e.event for e in events] == ["roll", "roll", "rule.cited", "rule.cited", "effect.proposed"]
+    cited = events[2].data
+    assert cited["ref"] == "rules:weapon/longsword" and cited["edition_id"] == "dnd5e-srd-5.2.1"
+    assert cited["license"] == "CC-BY-4.0" and "SRD" in cited["attribution"] and cited["excerpt"] == "Longsword"
     prop = events[-1].data
-    assert prop["applicable"] is False and prop["target_kind"] == "npc" and prop["params"] == {"amount": 9}
-    assert s.world.chars.calls == [{"tool": "get_character", "arguments": {"ident": s.pc, "lang": "en"},
-                                    "token": "T", "request_id": s.ctx.request_id}]  # seule lecture, aucune mutation
-    # les outils vus par le modèle : pas de mutation, le dé est local
+    assert prop["applicable"] is False and prop["params"] == {"amount": dmg} and prop["damage_type"] == "slashing"
+    assert [c["tool"] for c in s.world.chars.calls] == ["get_character"]  # aucune mutation
     tools = {t.name for t in s.provider.requests[0].tools}
     assert "roll_dice" in tools and "apply_damage" not in tools and "search_lore" not in tools
+    assert "natural" in events[0].data and events[0].data["crit"] in (None, "crit", "fumble")
 
 
 # ---------- 2. attaque ratée ----------
 def test_attack_miss_has_no_damage_effect():
-    s = Setup([calls(("get_entity", {"type": "weapon", "slug_or_name": "longbow"}),
-                     ("roll_dice", {"expression": "1d20+5", "reason": "attack"})),
-               "miss", out(success=False, roll_ids=["r0"], rule_refs=["rules:weapon/longbow"])])
+    s = Setup([read("weapon", "longbow"), roll("1d20+5", "attack")],
+              out(success=False, roll_ids=["r0"], rule_refs=["rules:weapon/longbow"]))
     res, events = s.go()
     assert res.success is False and res.effects == [] and [e.event for e in events] == ["roll", "rule.cited"]
 
 
-# ---------- 3. sauvegarde : boule de feu sur le groupe ----------
-def test_fireball_save_damages_pc_and_costs_slot():
-    s = Setup([calls(("get_entity", {"type": "spell", "slug_or_name": "fireball"}),
-                     ("roll_dice", {"expression": "8d6", "reason": "fireball damage"}),
-                     ("roll_dice", {"expression": "1d20+2", "reason": "Dex save"})),
-               "ok",
-               out(action_type="spell", roll_ids=["r0", "r1"], rule_refs=["rules:spell/fireball"], effects=[])])
-    # le script final dépend de l'UUID du PJ : on le construit après coup
-    s.provider.script[-1] = out(action_type="spell", roll_ids=["r0", "r1"], rule_refs=["rules:spell/fireball"], effects=[
-        effect("damage", s.pc, refs=["rules:spell/fireball"], amount=14),
-        effect("spend_slot", s.pc, refs=["rules:spell/fireball"], pool="spellcasting", level=3)])
-    res, events = s.go()
-    assert [e.kind for e in res.effects] == ["damage", "spend_slot"] and all(e.applicable for e in res.effects)
-    applied = run(apply_effects(res.effects, s.world.registry, s.ctx, mode="ai_gm"))
-    assert [e.event for e in applied] == ["effect.applied", "effect.applied"]
-    sheet = s.world.characters.sheets[s.pc]
-    assert sheet["state"]["hp_current"] == 6 and sheet["state"]["spell_slots"]["3"] == 1 and sheet["version"] == 4
-    assert applied[0].data["receipt"]["hp_current"] == 6
-
-
-# ---------- 4. sort à concentration : sauvegarde de Constitution ----------
-def test_concentration_check_cites_a_section():
-    s = Setup([calls(("get_section", {"section_id": "spells/casting-spells"}),
-                     ("get_entity", {"type": "spell", "slug_or_name": "hold-person"}),
-                     ("roll_dice", {"expression": "1d20+2", "reason": "CON save DC 10"})),
-               "done",
-               out(action_type="save", roll_ids=["r0"], success=True,
-                   rule_refs=["rules:section/spells/casting-spells", "rules:spell/hold-person"],
-                   summary="CON save vs DC 10")])
-    res, events = s.go()
-    refs = [c["ref"] for c in res.citations]
-    assert refs == ["rules:section/spells/casting-spells", "rules:spell/hold-person"] and res.success is True
-
-
-# ---------- 5. état : empoisonné ----------
-def test_condition_applied_through_characters():
-    s = Setup([calls(("get_entity", {"type": "condition", "slug_or_name": "poisoned"})), "ok", ""])
-    s.provider.script[-1] = out(action_type="other", rule_refs=["rules:condition/poisoned"], effects=[
-        effect("add_condition", s.pc, refs=["rules:condition/poisoned"], condition="rules:condition/poisoned")])
+# ---------- 3. sauvegarde : boule de feu, demi-dégâts calculés par le code, emplacement payé d'abord ----------
+def test_fireball_half_damage_computed_by_code_and_slot_spent_first():
+    s = Setup([read("spell", "fireball"), roll("8d6", "fireball damage"), roll("1d20+2", "Dex save Elarion")],
+              lambda s: out(action_type="spell", roll_ids=["r0", "r1"], rule_refs=["rules:spell/fireball"], effects=[
+                  effect("damage", s.pc, refs=["rules:spell/fireball"], roll_ids=["r0"], fraction="half",
+                         damage_type="fire"),
+                  effect("spend_slot", s.pc, refs=["rules:spell/fireball"], pool="spellcasting", level=3)]))
     res, _ = s.go()
-    applied = run(apply_effects(res.effects, s.world.registry, s.ctx, mode="ai_gm"))
-    assert applied[0].event == "effect.applied"
-    assert s.world.characters.sheets[s.pc]["state"]["conditions"] == ["rules:condition/poisoned"]
+    dmg = total("seed-A", ("8d6", 0))[0]
+    assert res.effects[0].params == {"amount": dmg // 2}  # demi-dégâts, arrondi inférieur, par le code
+    applied = s.apply(res)
+    assert [e.event for e in applied] == ["effect.applied"] * 2
+    assert [op[0] for op in s.world.characters.ops] == ["spend_slot", "apply_damage"]  # le coût d'abord
+    assert s.sheet["state"]["hp_current"] == 20 - dmg // 2 and s.sheet["state"]["spell_slots"]["3"] == 1
+    receipt = applied[1].data["receipt"]
+    assert receipt["concentration_dc"] == max(10, dmg // 4) and receipt["at_zero_hp"] is False
+
+
+def test_failed_slot_blocks_the_rest_of_the_spell():
+    s = Setup([read("spell", "fireball"), roll("8d6", "dmg")],
+              lambda s: out(rule_refs=["rules:spell/fireball"], roll_ids=["r0"], effects=[
+                  effect("damage", s.pc, refs=["rules:spell/fireball"], roll_ids=["r0"]),
+                  effect("spend_slot", s.pc, refs=["rules:spell/fireball"], pool="spellcasting", level=3)]),
+              slots={"3": 0})
+    res, _ = s.go()
+    ev = s.apply(res)
+    assert [(e.event, e.data["code"]) for e in ev] == [("effect.rejected", "slot_unavailable"),
+                                                       ("effect.rejected", "prerequisite_failed")]
+    assert s.sheet["state"]["hp_current"] == 20 and [o[0] for o in s.world.characters.ops] == ["spend_slot"]
+
+
+# ---------- 4. concentration : DD fourni par le code après dégâts ; section citée ----------
+def test_concentration_check_cites_a_section():
+    s = Setup([("get_section", {"section_id": "spells/casting-spells"}), read("spell", "hold-person"),
+               roll("1d20+2", "CON save DC 10")],
+              out(action_type="save", roll_ids=["r0"], rule_refs=["rules:section/spells/casting-spells",
+                                                                  "rules:spell/hold-person"]))
+    res, _ = s.go()
+    assert [c["ref"] for c in res.citations] == ["rules:section/spells/casting-spells", "rules:spell/hold-person"]
+    assert "Constitution" in res.citations[0]["excerpt"]
+
+
+# ---------- 5. état ----------
+def test_condition_uses_catalog_key_without_rules_prefix_and_must_be_read():
+    s = Setup([read("condition", "poisoned")],
+              lambda s: out(action_type="other", rule_refs=["rules:condition/poisoned"], effects=[
+                  effect("add_condition", s.pc, refs=["rules:condition/poisoned"], condition="rules:condition/poisoned")]))
+    res, _ = s.go()
+    assert res.effects[0].params == {"ref": "condition/poisoned"}
+    assert s.apply(res)[0].event == "effect.applied" and s.sheet["state"]["conditions"] == ["condition/poisoned"]
+    # une condition jamais lue ne peut pas être infligée, même avec une autre règle lue
+    s2 = Setup([read("weapon", "longsword")],
+               lambda s: out(rule_refs=["rules:weapon/longsword"], effects=[
+                   effect("add_condition", s.pc, condition="condition/petrified")]))
+    res2, ev2 = s2.go()
+    assert res2.effects == [] and res2.dropped == ["effect:a0.e0:condition_not_read"] and res2.suspect
+    assert ev2[-1].event == "resolution.warning" and ev2[-1].visibility == "gm"
 
 
 # ---------- 6. soin ----------
-def test_healing_is_capped_by_characters_not_the_arbiter():
-    s = Setup([calls(("get_entity", {"type": "spell", "slug_or_name": "cure-wounds"}),
-                     ("roll_dice", {"expression": "1d8+4"})), "ok", ""], hp=20)
-    s.world.characters.sheets[s.pc]["state"]["hp_current"] = 18
-    s.provider.script[-1] = out(action_type="spell", roll_ids=["r0"], rule_refs=["rules:spell/cure-wounds"],
-                                effects=[effect("heal", s.pc, refs=["rules:spell/cure-wounds"], amount=9)])
+def test_healing_amount_comes_from_the_roll_and_is_capped_by_characters():
+    s = Setup([read("spell", "cure-wounds"), roll("1d8+4", "healing")],
+              lambda s: out(roll_ids=["r0"], rule_refs=["rules:spell/cure-wounds"], effects=[
+                  effect("heal", s.pc, refs=["rules:spell/cure-wounds"], roll_ids=["r0"])]), hp=20)
+    s.sheet["state"]["hp_current"] = 18
     res, _ = s.go()
-    run(apply_effects(res.effects, s.world.registry, s.ctx, mode="ai_gm"))
-    assert s.world.characters.sheets[s.pc]["state"]["hp_current"] == 20
+    s.apply(res)
+    assert s.sheet["state"]["hp_current"] == 20
 
 
 # ---------- 7. anti-hallucination ----------
-def test_citation_not_consulted_is_dropped_and_mechanical_without_citation_is_refused():
-    s = Setup([calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"}),
-                     ("roll_dice", {"expression": "1d20"})), "ok",
-               out(roll_ids=["r0"], rule_refs=["rules:spell/wish", "rules:weapon/longsword", "garbage"])])
+def test_unread_citations_dropped_and_mechanical_without_citation_refused_but_rolls_kept():
+    s = Setup([read("weapon", "longsword"), roll("1d20", "a")],
+              out(roll_ids=["r0"], rule_refs=["rules:spell/wish", "rules:weapon/longsword", "garbage"]))
     res, _ = s.go()
     assert [c["ref"] for c in res.citations] == ["rules:weapon/longsword"]
     assert set(res.dropped) == {"ref:rules:spell/wish", "ref:garbage"}
-    s2 = Setup([calls(("roll_dice", {"expression": "1d20"})), "ok", out(roll_ids=["r0"], rule_refs=["rules:spell/wish"])])
+    s2 = Setup([roll("1d20", "a")], out(roll_ids=["r0"], rule_refs=["rules:spell/wish"]))
     res2, ev2 = s2.go()
-    assert res2.refused == "rule_citation_missing" and res2.rolls == [] and res2.effects == []
-    assert [e.event for e in ev2] == ["resolution.refused"] and ev2[0].data == {"code": "rule_citation_missing"}
+    assert res2.refused == "rule_citation_missing" and res2.effects == []
+    assert [e.event for e in ev2] == ["roll", "resolution.refused"]  # le jet tiré reste journalisé
 
 
-def test_invented_roll_ids_are_dropped():
-    s = Setup([calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"})), "ok",
-               out(roll_ids=["r0", "r7", "../x"], rule_refs=["rules:weapon/longsword"])])
+def test_search_alone_never_makes_a_rule_citable():
+    s = Setup([("search_rules", {"query": "fireball"}), roll("1d20", "a")],
+              out(roll_ids=["r0"], rule_refs=["rules:spell/fireball", "rules:section/spell/fireball"]))
     res, _ = s.go()
-    assert res.rolls == [] and set(res.dropped) == {"roll:r0", "roll:r7", "roll:../x"}
+    assert res.refused == "rule_citation_missing"
 
 
-def test_effects_without_consulted_rule_or_with_bad_params_are_dropped():
-    s = Setup([calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"})), "ok", ""])
+def test_invented_roll_ids_dropped_and_uncited_rolls_still_emitted():
+    s = Setup([read("weapon", "longsword"), roll("1d20", "a"), roll("1d20", "b")],
+              out(roll_ids=["r0", "r7", "../x"], rule_refs=["rules:weapon/longsword"]))
+    res, events = s.go()
+    assert set(res.dropped) == {"roll:r7", "roll:../x", "roll_uncited:r1"}
+    assert [e.event for e in events].count("roll") == 2  # tous les jets du tour sont visibles
+
+
+def test_no_reroll_shopping_the_tool_refuses_a_second_roll_with_same_reason():
+    s = Setup([read("weapon", "longsword"), roll("1d20+5", "attack"), roll("1d20+5", "attack"),
+               roll("1d20+5", "attack again")],
+              out(roll_ids=["r1"], rule_refs=["rules:weapon/longsword"]))
+    res, _ = s.go()
+    assert [r.reason for r in res.rolls] == ["attack", "attack again"]
+    errs = [json.loads(m.content) for m in s.provider.requests[1].messages if m.role == "tool"]
+    assert "error" in errs[2] and errs[2]["error"]["reason"] == "duplicate_roll_reason"
+
+
+def test_effect_validation_amount_must_come_from_real_rolls():
     other = str(uuid.uuid4())
-    s.provider.script[-1] = out(rule_refs=["rules:weapon/longsword"], effects=[
-        effect("damage", s.pc, refs=["rules:spell/wish"], amount=5),  # règle non consultée
-        effect("damage", s.pc, amount=0),  # montant invalide
-        effect("damage", s.pc, amount=2_000_000),
-        effect("damage", s.pc, amount=None),
-        effect("spend_slot", s.pc, pool="spellcasting", level=10),
-        effect("add_condition", s.pc, condition="not a ref"),
-        effect("damage", other, amount=3),  # PJ hors session
-        effect("damage", "../etc/passwd", amount=3),
-        effect("damage", s.pc, amount=4)])
+    s = Setup([read("weapon", "longsword"), roll("1d6", "dmg")],
+              lambda s: out(rule_refs=["rules:weapon/longsword"], roll_ids=["r0"], effects=[
+                  effect("damage", s.pc, refs=["rules:spell/wish"], roll_ids=["r0"]),  # règle non lue
+                  effect("damage", s.pc),  # aucun jet
+                  effect("damage", s.pc, roll_ids=["r9"]),  # jet inventé
+                  effect("damage", s.pc, roll_ids=[]),
+                  effect("spend_slot", s.pc, pool="spellcasting", level=10),
+                  effect("add_condition", s.pc, condition="not a ref"),
+                  effect("damage", other, roll_ids=["r0"]),  # PJ hors session
+                  effect("damage", "../etc/passwd", roll_ids=["r0"]),
+                  effect("damage", s.pc, roll_ids=["r0"])]))
     res, _ = s.go()
-    assert [e.params for e in res.effects] == [{"amount": 4}] and len(res.dropped) == 8
+    assert len(res.effects) == 1 and res.effects[0].params["amount"] == res.rolls[0].total
+    assert sum(d.startswith("effect:") for d in res.dropped) == 8
+    # moitié d'un jet de 1 = 0 : rejeté plutôt qu'un dégât nul
+    s2 = Setup([read("weapon", "longsword"), roll("1d2-1", "x")],
+               lambda s: out(rule_refs=["rules:weapon/longsword"], roll_ids=["r0"], effects=[
+                   effect("damage", s.pc, roll_ids=["r0"], fraction="half")]))
+    r2, _ = s2.go()
+    assert r2.effects == [] and r2.dropped == ["effect:a0.e0:bad_amount"]
 
 
-def test_refusal_and_unreadable_sheet():
-    s = Setup([calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"})), "ok",
-               out(mechanical=False, success=None, refusal="no spell slots left")])
+def test_refusal_and_unreadable_or_oversized_sheet():
+    s = Setup([read("weapon", "longsword")], out(mechanical=False, success=None, refusal="no spell slots left"))
     res, ev = s.go()
     assert res.refused == "insufficient_data" and [e.event for e in ev] == ["resolution.refused"]
-    bad = Setup([])
+    bad = Setup([], out())
     bad.world.characters.sheets.clear()
     res, ev = bad.go()
     assert res.refused == "insufficient_data" and bad.provider.requests == []
+    big = Setup([], out())
+    big.sheet["derived"]["huge"] = "x" * 7000  # l'essentiel ne tient pas : refus net, pas de JSON tronqué
+    res, _ = big.go()
+    assert res.refused == "insufficient_data" and big.provider.requests == []
+    mid = Setup([read("weapon", "longsword")], out(mechanical=False, success=None))
+    mid.sheet["data"]["notes"] = "y" * 7000  # `data` optionnelle : omise entière
+    mid.go()
+    prompt = mid.provider.requests[0].messages[1].content
+    assert '"derived"' in prompt and "yyyy" not in prompt and prompt.count("{") == prompt.count("}")
 
 
 def test_failed_tools_do_not_crash_and_unknown_entity_cannot_be_cited():
-    s = Setup([calls(("get_entity", {"type": "spell", "slug_or_name": "no-such-spell"})), "ok",
-               out(mechanical=False, success=None, rule_refs=["rules:spell/no-such-spell"])])
+    s = Setup([read("spell", "no-such-spell")], out(mechanical=False, success=None, rule_refs=["rules:spell/no-such-spell"]))
     res, _ = s.go()
     assert res.refused is None and res.citations == [] and res.dropped == ["ref:rules:spell/no-such-spell"]
     tool_msg = next(m for m in s.provider.requests[1].messages if m.role == "tool")
@@ -206,90 +266,90 @@ def test_failed_tools_do_not_crash_and_unknown_entity_cannot_be_cited():
 
 
 def test_arbiter_cannot_use_other_roles_tools_or_pick_edition():
-    s = Setup([calls(("search_lore", {"q": "x"}), ("apply_damage", {"ident": "x"}),
-                     ("get_entity", {"type": "weapon", "slug_or_name": "longsword", "edition": "evil"})),
-               "ok", out(mechanical=False, success=None)])
+    s = Setup([("search_lore", {"q": "x"}), ("apply_damage", {"ident": "x"}),
+               ("get_entity", {"type": "weapon", "slug_or_name": "longsword", "edition": "evil"})],
+              out(mechanical=False, success=None))
     s.go()
-    msgs = s.provider.requests[1].messages
-    errs = [json.loads(m.content).get("error", {}).get("code") for m in msgs if m.role == "tool"]
+    errs = [json.loads(m.content).get("error", {}).get("code") for m in s.provider.requests[1].messages if m.role == "tool"]
     assert errs[:2] == ["tool_not_allowed", "tool_not_allowed"] and errs[2] is None
     assert s.world.rules.calls[0]["arguments"]["edition"] == "dnd5e-srd-5.2.1"
     assert not s.world.codex.calls and all(c["tool"] == "get_character" for c in s.world.chars.calls)
 
 
 # ---------- application des effets ----------
-def test_apply_is_idempotent_and_replayable_with_same_operation_id():
-    s = Setup([calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"})), "ok", ""])
-    s.provider.script[-1] = out(rule_refs=["rules:weapon/longsword"], effects=[effect("damage", s.pc, amount=5)])
+def simple_damage(**kw):
+    return Setup([read("weapon", "longsword"), roll("1d6+1", "dmg")],
+                 lambda s: out(rule_refs=["rules:weapon/longsword"], roll_ids=["r0"], effects=[
+                     effect("damage", s.pc, roll_ids=["r0"])]), **kw)
+
+
+def test_apply_is_idempotent_and_ids_are_unique_per_action():
+    s = simple_damage()
     res, _ = s.go()
-    first = run(apply_effects(res.effects, s.world.registry, s.ctx, mode="ai_gm"))
-    version_after = s.world.characters.sheets[s.pc]["version"]
-    assert s.world.characters.ops[0][1]["operation_id"] == operation_id("turn-1", "e0")
-    # nouvelle tentative du même tour : le version attendu a changé, mais le receipt idempotent évite le double effet
-    again = run(apply_effects(res.effects, s.world.registry, s.ctx, mode="ai_gm"))
+    amount = res.effects[0].params["amount"]
+    first = s.apply(res)
+    assert s.world.characters.ops[0][1]["operation_id"] == operation_id("turn-1", "a0.e0")
+    again = s.apply(res)  # même tour rejoué : receipt restitué, pas de double dégât
     assert first[0].event == again[0].event == "effect.applied"
-    assert s.world.characters.sheets[s.pc]["state"]["hp_current"] == 15 and s.world.characters.sheets[s.pc]["version"] == version_after
-    assert operation_id("turn-1", "e0") != operation_id("turn-2", "e0") and uuid.UUID(operation_id("t", "e"))
+    assert s.sheet["state"]["hp_current"] == 20 - amount
+    assert operation_id("turn-1", "a0.e0") != operation_id("turn-1", "a1.e0") != operation_id("turn-2", "a0.e0")
+    with pytest.raises(GMError):
+        operation_id("", "a0.e0")
+    ctx_no_turn = s.world.ctx(s.pc, turn_id="")
+    with pytest.raises(GMError):
+        run(apply_effects(res.effects, s.world.registry, ctx_no_turn, mode="ai_gm"))
 
 
-def test_version_conflict_retries_once_then_rejects():
-    s = Setup([calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"})), "ok", ""])
-    s.provider.script[-1] = out(rule_refs=["rules:weapon/longsword"], effects=[effect("damage", s.pc, amount=5)])
+def test_version_conflict_retries_once_then_rejects_with_the_real_error_code():
+    s = simple_damage()
     res, _ = s.go()
     s.world.characters.conflicts_to_inject = 1
-    ev = run(apply_effects(res.effects, s.world.registry, s.ctx, mode="ai_gm"))
-    assert ev[0].event == "effect.applied"
-    s2 = Setup([calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"})), "ok", ""])
-    s2.provider.script[-1] = out(rule_refs=["rules:weapon/longsword"], effects=[effect("damage", s2.pc, amount=5)])
+    assert s.apply(res)[0].event == "effect.applied"
+    s2 = simple_damage()
     res2, _ = s2.go()
     s2.world.characters.conflicts_to_inject = 2
-    ev2 = run(apply_effects(res2.effects, s2.world.registry, s2.ctx, mode="ai_gm"))
+    ev2 = s2.apply(res2)
     assert ev2[0].event == "effect.rejected" and ev2[0].data["code"] == "version_conflict"
-    assert s2.world.characters.sheets[s2.pc]["state"]["hp_current"] == 20
+    assert s2.sheet["state"]["hp_current"] == 20
 
 
 def test_uninitialized_state_is_rejected_without_write():
-    s = Setup([calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"})), "ok", ""], state=False)
-    s.provider.script[-1] = out(rule_refs=["rules:weapon/longsword"], effects=[effect("damage", s.pc, amount=5)])
+    s = simple_damage(state=False)
     res, _ = s.go()
-    ev = run(apply_effects(res.effects, s.world.registry, s.ctx, mode="ai_gm"))
-    assert ev[0].event == "effect.rejected" and ev[0].data["code"] == "state_not_initialized"
-    assert s.world.characters.ops == []
+    ev = s.apply(res)
+    assert ev[0].data["code"] == "state_not_initialized" and s.world.characters.ops == []
 
 
 def test_human_gm_and_consult_modes_never_apply():
-    s = Setup([calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"})), "ok", ""])
-    s.provider.script[-1] = out(rule_refs=["rules:weapon/longsword"], effects=[effect("damage", s.pc, amount=5)])
+    s = simple_damage()
     res, events = s.go()
     for mode in ("human_gm", "consult", "anything"):
-        assert run(apply_effects(res.effects, s.world.registry, s.ctx, mode=mode)) == []
+        assert s.apply(res, mode) == []
     assert s.world.characters.ops == [] and events[-1].event == "effect.proposed"
 
 
-def test_multiple_effects_reread_version_between_each():
-    s = Setup([calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"})), "ok", ""])
-    s.provider.script[-1] = out(rule_refs=["rules:weapon/longsword"], effects=[
-        effect("damage", s.pc, amount=3), effect("damage", s.pc, amount=4), effect("damage", s.pc, amount=5)])
+def test_multiple_effects_reread_version_and_zero_hp_is_flagged():
+    s = Setup([read("weapon", "longsword"), roll("1d20+30", "a"), roll("1d20+30", "b")],
+              lambda s: out(rule_refs=["rules:weapon/longsword"], roll_ids=["r0", "r1"], effects=[
+                  effect("damage", s.pc, roll_ids=["r0"]), effect("damage", s.pc, roll_ids=["r1"])]), hp=20)
     res, _ = s.go()
-    ev = run(apply_effects(res.effects, s.world.registry, s.ctx, mode="ai_gm"))
-    assert [e.event for e in ev] == ["effect.applied"] * 3
-    assert [op[1]["expected_version"] for op in s.world.characters.ops] == [2, 3, 4]
-    assert s.world.characters.sheets[s.pc]["state"]["hp_current"] == 8
+    ev = s.apply(res)
+    assert [e.event for e in ev] == ["effect.applied"] * 2
+    assert [op[1]["expected_version"] for op in s.world.characters.ops] == [2, 3]
+    assert ev[0].data["receipt"]["at_zero_hp"] is True and s.sheet["state"]["hp_current"] == 0
 
 
-# ---------- budget et déterminisme ----------
+# ---------- déterminisme et budget ----------
 def test_same_seed_same_resolution_rolls():
     def play(seed):
-        s = Setup([calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"}),
-                         ("roll_dice", {"expression": "1d20+5"})), "ok",
-                   out(roll_ids=["r0"], rule_refs=["rules:weapon/longsword"])], seed=seed)
+        s = Setup([read("weapon", "longsword"), roll("1d20+5", "attack")],
+                  out(roll_ids=["r0"], rule_refs=["rules:weapon/longsword"]), seed=seed)
         return s.go()[0].rolls[0].total
     assert play("A") == play("A") and len({play(str(i)) for i in range(8)}) > 1
 
 
 def test_llm_budget_exhaustion_propagates():
-    from rpg_gm_agents.errors import BudgetExceeded
-    s = Setup([calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"})), "ok", out()])
+    s = Setup([read("weapon", "longsword")], out())
     s.budget.session.limits = Limits(max_tokens_per_turn=5, max_tokens_per_session=5)
     with pytest.raises(BudgetExceeded):
         s.go()
