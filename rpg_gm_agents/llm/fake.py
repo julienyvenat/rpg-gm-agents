@@ -1,6 +1,7 @@
 """Fournisseur factice scriptable : rejoue une liste de réponses, enregistre les requêtes."""
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, Callable, Union
 
@@ -35,6 +36,7 @@ class FakeProvider:
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
         self.requests.append(request)
+        await asyncio.sleep(0)  # point de suspension réaliste : permet de tester la concurrence
         if not self.script:
             raise LLMUnavailable("Fake provider script exhausted", reason="fake_script_exhausted")
         item = self.script.pop(0)

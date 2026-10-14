@@ -272,3 +272,124 @@ def test_schema_helpers():
 def test_make_client_fake_default():
     c = make_client(Settings.from_env({}))
     assert c.provider.name == "fake"
+
+
+# ---------- non-régression de la revue 02 ----------
+from typing import Dict, Literal  # noqa: E402
+
+from rpg_gm_agents.llm.types import LLMResponse, Usage  # noqa: E402
+
+
+def test_concurrent_calls_cannot_exceed_turn_cap():
+    c, sb = priced_client(["x"] * 5, max_tokens_per_turn=1500, max_tokens_per_session=10_000)
+    turn = sb.new_turn()
+
+    async def many():
+        return await asyncio.gather(*[c.complete("arbiter", [Message("user", "hi")], turn, max_tokens=1000)
+                                      for _ in range(5)], return_exceptions=True)
+
+    results = run(many())
+    ok = [r for r in results if not isinstance(r, Exception)]
+    refused = [r for r in results if isinstance(r, BudgetExceeded)]
+    assert len(ok) + len(refused) == 5 and len(refused) >= 3
+    # le pire cas cumulé des appels partis ne dépasse jamais le plafond du tour
+    assert sum(r.max_tokens + 1 for r in c.provider.requests) <= 1500 + len(c.provider.requests)
+    assert turn.reserved_tokens == 0 and sb.reserved_tokens == 0  # tout est libéré ensuite
+
+
+def test_concurrent_turns_share_session_cap():
+    c, sb = priced_client(["x"] * 4, max_tokens_per_turn=1000, max_tokens_per_session=1500)
+
+    async def many():
+        return await asyncio.gather(*[c.complete("arbiter", [Message("user", "hi")], sb.new_turn(), max_tokens=1000)
+                                      for _ in range(4)], return_exceptions=True)
+
+    results = run(many())
+    assert sum(not isinstance(r, Exception) for r in results) <= 2
+    assert sb.spent_tokens + sb.reserved_tokens <= 1500 + 30
+
+
+def test_missing_usage_is_charged_worst_case():
+    c, sb = priced_client([LLMResponse(content="x", usage=None)] * 3, max_tokens_per_turn=500)
+    turn = sb.new_turn()
+    run(c.complete("arbiter", [Message("user", "hi")], turn, max_tokens=300))
+    assert turn.tokens >= 300  # jamais zéro
+    with pytest.raises(BudgetExceeded):
+        run(c.complete("arbiter", [Message("user", "hi")], turn, max_tokens=300))
+    c2, sb2 = priced_client([LLMResponse(content="x", usage=Usage(0, 0))])
+    run(c2.complete("arbiter", [Message("user", "hi")], sb2.new_turn(), max_tokens=100))
+    assert sb2.spent_tokens > 0
+
+
+def test_big_tool_definitions_count_as_input():
+    c, sb = priced_client(["x"], max_tokens_per_turn=1500)
+    huge = ToolSpec("t", "d" * 40_000, {"type": "object", "properties": {}})
+    with pytest.raises(BudgetExceeded):
+        run(c.complete("arbiter", [Message("user", "hi")], sb.new_turn(), tools=[huge], max_tokens=100))
+    assert not c.provider.requests
+
+
+def test_overrun_after_call_raises():
+    c, sb = priced_client([LLMResponse(content="x", usage=Usage(10, 5000))], max_tokens_per_turn=1000)
+    with pytest.raises(BudgetExceeded):
+        run(c.complete("arbiter", [Message("user", "hi")], sb.new_turn(), max_tokens=100))
+
+
+def test_failed_call_releases_reservation():
+    c, sb = priced_client([LLMUnavailable()], max_tokens_per_turn=1000)
+    turn = sb.new_turn()
+    with pytest.raises(LLMUnavailable):
+        run(c.complete("arbiter", [Message("user", "hi")], turn, max_tokens=500))
+    assert turn.reserved_tokens == 0 and sb.reserved_tokens == 0 and turn.tokens == 0
+
+
+def test_gemini_thought_tokens_are_counted():
+    p = GeminiProvider(SECRET, client=mock_client(lambda r: httpx.Response(200, json={
+        "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2, "thoughtsTokenCount": 100},
+        "candidates": [{"content": {"parts": [{"text": "x"}]}}]})))
+    resp = run(p.complete(LLMRequest("m", [Message("user", "u")])))
+    assert resp.usage.output_tokens == 102
+
+
+class WithDefaultProp(BaseModel):
+    default: str = "x"
+    title: str = "t"
+    properties: str = "p"
+
+
+def test_strict_schema_keeps_properties_named_like_keywords():
+    s = strict_schema(WithDefaultProp.model_json_schema())
+    assert set(s["properties"]) == {"default", "title", "properties"}
+    assert s["required"] == ["default", "title", "properties"]
+
+
+class FreeForm(BaseModel):
+    data: Dict[str, int]
+
+
+class Lit(BaseModel):
+    kind: Literal["a"]
+
+
+def test_free_form_dict_rejected_and_const_becomes_enum():
+    with pytest.raises(ValueError):
+        strict_schema(FreeForm.model_json_schema())
+    assert strict_schema(Lit.model_json_schema())["properties"]["kind"]["enum"] == ["a"]
+    assert gemini_schema(Lit.model_json_schema())["properties"]["kind"]["enum"] == ["a"]
+
+
+def test_openai_reasoning_models_get_no_temperature():
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    p = OpenAICompatProvider("openai", SECRET, client=mock_client(handler))
+    run(p.complete(LLMRequest("gpt-5-mini", [Message("user", "u")])))
+    run(p.complete(LLMRequest("gpt-4.1", [Message("user", "u")])))
+    assert "temperature" not in seen[0] and seen[1]["temperature"] == 0.2
+
+
+def test_provider_repr_hides_key():
+    assert SECRET not in repr(GeminiProvider(SECRET)) and SECRET not in repr(OpenAICompatProvider("openai", SECRET))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import httpx
@@ -10,6 +11,7 @@ from rpg_gm_agents.errors import InvalidModelOutput, LLMUnavailable
 from rpg_gm_agents.llm.schema import strict_schema
 from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, Message, ToolCall, Usage
 
+_REASONING = re.compile(r"^(o\d|gpt-5)")
 DEFAULT_URLS = {"openai": "https://api.openai.com/v1", "openrouter": "https://openrouter.ai/api/v1"}
 
 
@@ -35,8 +37,10 @@ class OpenAICompatProvider:
         self._client = client or httpx.AsyncClient(timeout=timeout)
 
     def build_body(self, r: LLMRequest) -> dict[str, Any]:
-        body: dict[str, Any] = {"model": r.model, "messages": [_message(m) for m in r.messages],
-                                "temperature": r.temperature}
+        body: dict[str, Any] = {"model": r.model, "messages": [_message(m) for m in r.messages]}
+        # Les modèles de raisonnement OpenAI (o*, gpt-5*) refusent une température autre que celle par défaut.
+        if r.temperature is not None and not (self.name == "openai" and _REASONING.match(r.model)):
+            body["temperature"] = r.temperature
         body["max_completion_tokens" if self.name == "openai" else "max_tokens"] = r.max_tokens
         if r.tools:
             body["tools"] = [{"type": "function", "function": {"name": t.name, "description": t.description,
@@ -64,11 +68,15 @@ class OpenAICompatProvider:
             calls = [ToolCall(id=c["id"], name=c["function"]["name"],
                               arguments=json.loads(c["function"]["arguments"] or "{}"))
                      for c in msg.get("tool_calls") or []]
-            usage = data.get("usage") or {}
+            u = data.get("usage")
+            usage = Usage(int(u.get("prompt_tokens", 0)), int(u.get("completion_tokens", 0))) if u else None
             return LLMResponse(content=msg.get("content"), tool_calls=calls, model=data.get("model", request.model),
-                               usage=Usage(int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))))
+                               usage=usage)
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise InvalidModelOutput() from None
+
+    def __repr__(self) -> str:
+        return f"OpenAICompatProvider({self.name})"
 
     async def aclose(self) -> None:
         await self._client.aclose()

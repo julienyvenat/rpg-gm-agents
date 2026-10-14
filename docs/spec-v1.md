@@ -189,6 +189,7 @@ enveloppe d'erreur unique `{error:{code,message,details},request_id}`,
 Pas de code d'erreur hors table commune : le motif précis va dans
 `details[{code}]` — `budget_exceeded` → 429 `rate_limited`,
 `llm_unavailable` / `upstream_unavailable` → 503 `service_unavailable`,
+`llm_rejected` (requête refusée par le fournisseur) et `invalid_model_output` (sortie non conforme après relance) → 503 `service_unavailable`,
 `rule_citation_missing` → 422 `validation_error` (consultation ; en tour,
 repli sur un refus propre), `session_closed` et `turn_in_progress` → 409
 `conflict`. Les `error` SSE reprennent la même enveloppe.

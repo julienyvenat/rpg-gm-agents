@@ -1,6 +1,7 @@
 """Passerelle LLM : modèle par rôle, budget, sortie structurée validée, boucle d'outils."""
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional, Type, TypeVar
@@ -15,6 +16,18 @@ from rpg_gm_agents.llm.types import LLMProvider, LLMRequest, LLMResponse, Messag
 T = TypeVar("T", bound=BaseModel)
 ToolExecutor = Callable[[str, dict], Awaitable[str]]
 FREE = Price(0.0, 0.0)
+
+
+def estimate_input_tokens(messages: list[Message], tools: list[ToolSpec], schema: dict | None) -> int:
+    """Estimation prudente (1 jeton pour 3 caractères) : messages, appels d'outils, outils et schéma."""
+    chars = 0
+    for m in messages:
+        chars += len(m.content or "") + 16
+        chars += sum(len(c.name) + len(json.dumps(c.arguments)) for c in m.tool_calls)
+    chars += sum(len(t.name) + len(t.description) + len(json.dumps(t.parameters)) for t in tools)
+    if schema is not None:
+        chars += len(json.dumps(schema))
+    return max(1, chars // 3 + 1)
 
 
 @dataclass
@@ -42,15 +55,23 @@ class LLMClient:
                        max_tokens: int = 1024, temperature: float = 0.2) -> LLMResponse:
         model = self.settings.model_for(role)
         price = self._price(model)
-        est_input = max(1, sum(len(m.content or "") for m in messages) // 4)
-        allowed = budget.authorize(price, est_input, max_tokens)
+        schema = response_model.model_json_schema() if response_model else None
+        est_input = estimate_input_tokens(messages, tools or [], schema)
+        res = budget.reserve(price, est_input, max_tokens)
         req = LLMRequest(model=model, messages=messages, tools=tools or [], role=role, temperature=temperature,
-                         max_tokens=allowed,
-                         response_schema=response_model.model_json_schema() if response_model else None)
+                         max_tokens=res.max_tokens, response_schema=schema)
         t0 = time.monotonic()
-        resp = await self.provider.complete(req)
-        assert price is not None
-        cost = budget.record(price, resp.usage)
+        try:
+            resp = await self.provider.complete(req)
+        except BaseException:
+            budget.cancel(res)
+            raise
+        usage = resp.usage
+        if usage is None or usage.total <= 0:
+            # Fournisseur muet sur la consommation : on impute le pire cas réservé (jamais zéro).
+            usage = Usage(res.est_input, res.max_tokens)
+        cost = budget.record(res, usage)
+        resp.usage = usage
         self.calls.append(CallRecord(role, model, resp.usage, cost, int((time.monotonic() - t0) * 1000)))
         return resp
 

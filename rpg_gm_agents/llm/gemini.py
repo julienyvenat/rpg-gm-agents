@@ -79,11 +79,16 @@ class GeminiProvider:
             calls = [ToolCall(id=f"call_{i}", name=p["functionCall"]["name"],
                               arguments=dict(p["functionCall"].get("args") or {}))
                      for i, p in enumerate(p for p in parts if "functionCall" in p)]
-            u = data.get("usageMetadata") or {}
-            return LLMResponse(content=text, tool_calls=calls, model=request.model,
-                               usage=Usage(int(u.get("promptTokenCount", 0)), int(u.get("candidatesTokenCount", 0))))
+            u = data.get("usageMetadata")
+            # Les jetons de réflexion sont facturés comme de la sortie mais absents de candidatesTokenCount.
+            usage = Usage(int(u.get("promptTokenCount", 0)),
+                          int(u.get("candidatesTokenCount", 0)) + int(u.get("thoughtsTokenCount", 0))) if u else None
+            return LLMResponse(content=text, tool_calls=calls, model=request.model, usage=usage)
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise InvalidModelOutput() from None
+
+    def __repr__(self) -> str:
+        return "GeminiProvider()"
 
     async def aclose(self) -> None:
         await self._client.aclose()

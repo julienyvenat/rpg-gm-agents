@@ -50,7 +50,7 @@ class LLMRequest:
     tools: list[ToolSpec] = field(default_factory=list)
     response_schema: Optional[dict[str, Any]] = None  # JSON Schema de la sortie structurée
     max_tokens: int = 1024
-    temperature: float = 0.2
+    temperature: Optional[float] = 0.2
     role: str = ""
 
 
@@ -58,7 +58,7 @@ class LLMRequest:
 class LLMResponse:
     content: Optional[str] = None
     tool_calls: list[ToolCall] = field(default_factory=list)
-    usage: Usage = field(default_factory=Usage)
+    usage: Optional[Usage] = None  # None : le fournisseur n'a pas rapporté la consommation
     model: str = ""
 
 
