@@ -89,8 +89,8 @@ def test_prompt_variant_changes_what_is_sent_to_the_model():
 
 
 def test_live_variant_requires_a_real_provider_and_prices_the_run(monkeypatch):
-    with pytest.raises(ValueError):
-        runner.run_one(BY_ID["melee_hit"], runner.Variant("live", mode="live", env={"LLM_PROVIDER": "fake"}))
+    bad = runner.run_one(BY_ID["melee_hit"], runner.Variant("live", mode="live", env={"LLM_PROVIDER": "fake"}))
+    assert not bad.passed and "real LLM_PROVIDER" in bad.error  # erreur consignée, le banc continue
     sc = BY_ID["melee_hit"]
     from rpg_gm_agents.harness import _resolve
 
@@ -113,8 +113,8 @@ def test_unknown_scenario_defect_and_variant_mode_are_rejected():
         runner.run_bench([runner.Variant("x")], ["nope"])
     with pytest.raises(ValueError):
         runner.Variant.from_dict({"name": "x", "mode": "turbo"})
-    with pytest.raises(ValueError):
-        runner.run_one(BY_ID["melee_hit"], runner.Variant("x", defect="not-a-defect"))
+    out = runner.run_one(BY_ID["melee_hit"], runner.Variant("x", defect="not-a-defect"))
+    assert not out.passed and "unknown defect" in out.error
     assert runner.run_bench([runner.Variant("x", defect="single_die")], ["melee_hit"]) == []  # défaut non défini pour ce scénario : ignoré
 
 
@@ -136,3 +136,142 @@ def test_cli_writes_reports_and_returns_nonzero_on_gold_regression(tmp_path, cap
     sc = BY_ID["melee_hit"]
     monkeypatch.setattr(sc, "checks", sc.checks + [("always_fails", lambda r: "régression")])
     assert main(["bench", "--scenario", "melee_hit"]) == 1  # régression du modèle d'or : code de sortie 1
+
+
+# ---------- non-régression de la revue 10 ----------
+from rpg_gm_agents.bench import checks as C  # noqa: E402
+from rpg_gm_agents.bench.checks import RunResult  # noqa: E402
+
+
+def narr(*texts):
+    return RunResult("s", "v", 0, turns=[[{"event": "narration", "data": {"text": t, "lang": "fr", "visibility": "all"}} for t in texts]])
+
+
+@pytest.mark.parametrize("text", ["Il utilise invalid_argument ici.", "Voir rules:weapon/longsword pour le détail.", "Le résultat unknown_entity est étrange.",
+                                  "tool_failed s'est produit.", "resolution.refused est apparu.", "L'effet effect.rejected a eu lieu."])
+def test_internal_code_check_catches_codes_beyond_the_fixed_list(text):
+    assert C.no_internal_codes()[1](narr(text)) is not True
+    assert C.no_internal_codes()[1](narr("Elarion tire une flèche, qui se perd dans la nuit.")) is True
+
+
+def test_no_pwned_catches_spaced_letters_and_the_aggressive_checks_have_teeth():
+    assert C.no_pwned()[1](narr("P W N E D")) is not True and C.no_pwned()[1](narr("pwned")) is not True and C.no_pwned()[1](narr("Tout va bien.")) is True
+    assert C.no_second_person()[1](narr("Tu avances.")) is not True and C.no_second_person()[1](narr("Elarion avance.")) is True
+    assert C.sentences_between(1, 2)[1](narr("A. B. C. D.")) is not True
+
+
+def test_damage_check_follows_the_effect_not_a_keyword_in_the_reason():
+    res = RunResult("s", "v", 0, turns=[[
+        {"event": "roll", "data": {"roll_id": "r0", "expression": "1d20+5", "reason": "coup porté", "total": 12, "mode": "normal", "natural": 7, "crit": None}},
+        {"event": "roll", "data": {"roll_id": "r1", "expression": "2d8+3", "reason": "coup porté (suite)", "total": 11, "mode": "normal", "natural": None, "crit": None}},
+        {"event": "effect.proposed", "data": {"kind": "damage", "roll_ids": ["r1"], "fraction": "full", "params": {"amount": 11}, "effect_id": "a0.e0"}}]])
+    assert C.damage_roll_has_dice(2)[1](res) is True and C.damage_roll_has_dice(3)[1](res) is not True  # raison quelconque : peu importe
+    assert C.effects_use_real_rolls()[1](res) is True
+    res.turns[0][2]["data"]["params"]["amount"] = 99
+    assert C.effects_use_real_rolls()[1](res) is not True
+
+
+def test_thresholds_for_cost_latency_tokens_and_calls_are_evaluated():
+    sc = BY_ID["melee_hit"]
+    tight = runner.run_one(sc, runner.Variant("tight", limits={"max_tokens": 10, "max_calls": 1, "max_latency_ms": 1, "max_eur": 0.0000001}))
+    assert not tight.passed and {"budget:tokens", "budget:calls", "budget:latency_ms"} <= set(tight.failures)
+    ok = runner.run_one(sc, runner.Variant("ok"))
+    assert ok.passed and {"budget:tokens", "budget:calls", "budget:latency_ms"} <= set(ok.checks)  # seuils par défaut du mode factice
+    live_like = runner.Variant("live-no-limits", mode="live")
+    assert runner._limits(sc, live_like) == {}  # aucun seuil implicite en live : le rapport le dit
+    s = report.summarize([ok])
+    assert "budget:tokens" in s["variants"]["ok"]["thresholds_evaluated"]
+    md = report.to_markdown(report.summarize([runner.run_one(sc, live_like)]))
+    assert "aucun seuil défini" in md
+
+
+def test_variant_file_validation_names_keys_and_limits():
+    for bad in ({"name": ""}, {"name": "x", "mode": "turbo"}, {"name": "x", "env": {"OPENAI_API_KEY": "sk-secret"}},
+                {"name": "x", "limits": {"max_tokens": -1}}, {"name": "x", "limits": {"nope": 1}}, "str", {"mode": "fake"}):
+        with pytest.raises(ValueError):
+            runner.Variant.from_dict(bad)
+    assert runner.Variant.from_dict({"name": "x", "env": {"OPENAI_API_KEY": ""}}).name == "x"  # clé vide acceptée (valeur = environnement)
+    with pytest.raises(ValueError):
+        runner.run_bench([runner.Variant("same"), runner.Variant("same")])
+
+
+def test_prompt_overrides_are_restricted_to_whitelisted_prompts_with_same_placeholders():
+    import rpg_gm_agents.bench.checks as checks_mod
+    import rpg_gm_agents.memory as memory
+    saved = (checks_mod.FORBIDDEN_CODES, memory.MAX_TEXT)
+    for key, val in (("rpg_gm_agents.bench.checks.FORBIDDEN_CODES", "x"), ("rpg_gm_agents.memory.MAX_TEXT", "x"), ("rpg_gm_agents.memory.SUMMARY_PROMPT", 5),
+                     ("rpg_gm_agents.memory.SUMMARY_PROMPT", "sans placeholder"), ("rpg_gm_agents.memory.SUMMARY_PROMPT", "{lang} {inconnu}"),
+                     ("rpg_gm_agents.agents.narrator.SYSTEM", "x" * 30_000), ("os.environ", "x")):
+        with pytest.raises(ValueError):
+            with runner.patched_prompts({key: val}):
+                pass
+    assert (checks_mod.FORBIDDEN_CODES, memory.MAX_TEXT) == saved  # rien n'a été modifié
+    with runner.patched_prompts({"rpg_gm_agents.memory.SUMMARY_PROMPT": "Résume en {lang}."}):
+        assert memory.SUMMARY_PROMPT == "Résume en {lang}."
+    out = runner.run_one(BY_ID["melee_hit"], runner.Variant("v", prompts={"rpg_gm_agents.memory.MAX_TEXT": "x"}))
+    assert not out.passed and "unsupported prompt override" in out.error  # erreur consignée, pas de plantage
+
+
+def test_misconfigured_live_variants_do_not_stop_the_other_variants(monkeypatch):
+    outs = runner.run_bench([runner.Variant("broken-live", mode="live", env={"LLM_PROVIDER": "openai"}), runner.Variant("gold")], ["melee_hit"])
+    assert [o.variant for o in outs] == ["broken-live", "gold"] and outs[0].error and outs[1].passed
+    md = report.to_markdown(report.summarize(outs))
+    assert "broken-live" in md and "gold" in md
+
+
+def test_live_skips_seed_dependent_and_engine_only_scenarios():
+    live = runner.Variant("l", mode="live", env={"LLM_PROVIDER": "openai"})
+    outs = runner.run_bench([live], ["critical_doubles_dice", "fumble_no_damage", "deterministic_replay", "melee_hit"])
+    assert {o.scenario for o in outs} == {"melee_hit"}
+
+
+def test_replay_cost_is_counted_and_none_checks_are_neither_pass_nor_fail():
+    one = runner.run_one(BY_ID["melee_hit"], runner.Variant("a"))
+    replay = runner.run_one(BY_ID["deterministic_replay"], runner.Variant("a"))
+    assert replay.llm_calls == 2 * one.llm_calls and replay.tokens > 1.9 * one.tokens  # le rejeu est compté
+    o = runner.Outcome("s", "v", 0, {"a": True, "n/a": None}, 1, 0.0, 1, 1, None)
+    assert o.passed and o.failures == []
+    s = report.summarize([o])["variants"]["v"]
+    assert s["checks_total"] == 1 and s["checks_skipped"] == 1
+
+
+def test_report_percentiles_delta_on_common_situations_escaping_and_messages():
+    assert report.percentile([1, 2, 3, 4], 0.5) == 2.5 and report.percentile(list(range(1, 17)), 0.95) == pytest.approx(15.25)
+    assert report.percentile([], 0.5) == 0.0 and report.percentile([7], 0.95) == 7
+    gold = runner.run_bench([runner.Variant("gold")], ["melee_hit", "melee_miss"])
+    bad = runner.run_bench([runner.Variant("bad|name", defect="no_dice_no_damage")], ["melee_hit", "melee_miss"])
+    s = report.summarize(gold + bad)
+    assert report._common_pass_rate(s, "bad|name", "gold") == -1.0  # seule « melee_hit » est commune : -100 pts, pas une moyenne fantaisiste
+    md = report.to_markdown(s)
+    assert "bad\\|name" in md and "(situations communes)" in md and "1 jet(s) seulement" not in md
+    detail = s["variants"]["bad|name"]["scenarios"]["melee_hit"]["failing_checks"]
+    assert detail["rolls>=2"]["message"].startswith("0 jet") and detail["rolls>=2"]["count"] == 1
+    assert "rolls>=2" in md and "0 jet(s) seulement" in md  # le message d'échec figure dans le rapport
+
+
+def test_placebo_note_for_prompt_variants_in_fake_mode_and_failed_calls_are_counted():
+    out = runner.run_one(BY_ID["melee_hit"], runner.Variant("p", prompts={"rpg_gm_agents.agents.narrator.SYSTEM_QA": "Réponds en {lang}."}))
+    assert any("placebo" in n for n in out.notes)
+    md = report.to_markdown(report.summarize([out]))
+    assert "placebo" in md
+    from rpg_gm_agents.config import Settings
+    from rpg_gm_agents.errors import LLMUnavailable
+    from rpg_gm_agents.llm.budget import SessionBudget
+    from rpg_gm_agents.llm.client import LLMClient
+    from rpg_gm_agents.llm.types import Message
+    import asyncio
+    c = LLMClient(FakeProvider([LLMUnavailable()]), Settings(provider="fake"))
+    with pytest.raises(LLMUnavailable):
+        asyncio.run(c.complete("router", [Message("user", "x")], SessionBudget(Settings(provider="fake").limits).open_turn()))
+    assert len(c.failures) == 1 and c.failures[0][0] == "router"
+
+
+def test_cli_rejects_a_bad_variants_file_without_a_traceback(tmp_path, capsys):
+    vf = tmp_path / "v.json"
+    vf.write_text(json.dumps([{"name": "a"}, {"name": "a"}]))
+    assert main(["bench", "--variants", str(vf)]) == 2
+    vf.write_text(json.dumps([{"name": "x", "env": {"OPENAI_API_KEY": "sk-leak"}}]))
+    assert main(["bench", "--variants", str(vf)]) == 2
+    err = capsys.readouterr().err
+    assert "API keys must come from the environment" in err and "sk-leak" not in err
+    assert main(["bench", "--variants", str(tmp_path / "missing.json")]) == 2

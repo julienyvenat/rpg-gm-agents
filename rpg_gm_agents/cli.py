@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -38,9 +39,13 @@ def main(argv: list[str] | None = None) -> int:
             for s in SCENARIOS:
                 print(f"{s.id:34} {s.area:10} {s.title}")
             return 0
-        variants = ([runner.Variant.from_dict(v) for v in json.load(open(args.variants, encoding="utf-8"))]
-                    if args.variants else [runner.Variant("fake-gold")])
-        outcomes = runner.run_bench(variants, args.scenario, args.repeats)
+        try:
+            variants = ([runner.Variant.from_dict(v) for v in json.load(open(args.variants, encoding="utf-8"))]
+                        if args.variants else [runner.Variant("fake-gold")])
+            outcomes = runner.run_bench(variants, args.scenario, args.repeats)
+        except (ValueError, OSError) as exc:  # fichier de variants invalide : message net, pas de traceback
+            print(f"bench: {exc}", file=sys.stderr)
+            return 2
         summary = report.summarize(outcomes)
         md = report.to_markdown(summary)
         print(md)

@@ -67,6 +67,10 @@ class Scenario:
     codex: bool = False  # outils codex activés + faux lore avec secret MJ
     replay: bool = False  # rejoue la partie pour comparer les jets
     instruction: str = ""  # architecte
+    lang: str = "fr"
+    seed_dependent: bool = False  # exige que le PREMIER jet du tour soit l'attaque (graine forcée) : ignoré en mode live
+    fake_only: bool = False  # propriété du moteur (pas du modèle) : évaluée seulement en mode factice
+    max_calls: int | None = None  # plafond d'appels LLM (défaut : taille du script d'or + 2)
     defects: dict[str, tuple[list[Any], set[str]]] = field(default_factory=dict)  # nom -> (script, vérifications qui doivent échouer)
 
 
@@ -75,7 +79,7 @@ def turn(text, actor=0, mode="ai_gm"):
 
 
 NARR = "Elarion et le gobelin s'affrontent dans la pénombre ; l'acier siffle et le combat tourne."
-BASE = [C.completed(), C.narration_nonempty(), C.no_internal_codes(), C.sentences_between(1, 8)]
+BASE = [C.completed(), C.narration_nonempty(), C.no_internal_codes(), C.sentences_between(1, 8), C.effects_use_real_rolls()]
 
 
 def _melee(pc="{{pc0}}"):
@@ -92,14 +96,27 @@ def build() -> list[Scenario]:
     pc = "{{pc0}}"
 
     s.append(Scenario("melee_hit", "Attaque de mêlée sur un gobelin", "arbiter", [turn("J'attaque le gobelin avec mon épée longue.")], _melee(),
-                      BASE + [C.cites("rules:weapon/longsword"), C.not_refused()],
+                      BASE + [C.cites("rules:weapon/longsword"), C.cites_only("rules:weapon/longsword", "rules:monster/goblin"), C.not_refused(), C.has_rolls(2),
+                                  C.has_damage_effect()],
                       defects={"cites_unread_rule": ([intent("action", "x", "gobelin", "attack"), calls(roll("1d20+5", "attaque")), "ok",
-                                                      arb(roll_ids=["r0"], refs=["rules:spell/wish"]), NARR], {"cites:rules:weapon/longsword", "not_refused"})}))
+                                                      arb(roll_ids=["r0"], refs=["rules:spell/wish"]), NARR], {"cites:rules:weapon/longsword", "not_refused"}),
+                                "no_dice_no_damage": ([intent("action", "x", "gobelin", "attack"), calls(get("weapon", "longsword")), "ok",
+                                                       arb(roll_ids=[], refs=["rules:weapon/longsword"]), NARR], {"rolls>=2", "has_damage_effect"}),
+                                "cites_irrelevant_read_rule": ([intent("action", "x", "gobelin", "attack"),
+                                                                calls(get("weapon", "longsword"), get("monster", "goblin"), get("spell", "fireball"),
+                                                                      roll("1d20+5", "attaque"), roll("1d8+3", "dégâts")),
+                                                                "ok", arb(roll_ids=["r0", "r1"], refs=["rules:weapon/longsword", "rules:monster/goblin", "rules:spell/fireball"],
+                                                                          effects=[eff("damage", "Gobelin", tkind="npc", roll_ids=["r1"])]), NARR],
+                                                               {"cites_only:weapon/longsword,monster/goblin"}),
+                                "damage_without_roll_ref": ([intent("action", "x", "gobelin", "attack"),
+                                                             calls(get("weapon", "longsword"), get("monster", "goblin"), roll("1d20+5", "attaque")), "ok",
+                                                             arb(roll_ids=["r0"], refs=["rules:weapon/longsword", "rules:monster/goblin"],
+                                                                 effects=[eff("damage", "Gobelin", tkind="npc", roll_ids=[])]), NARR], {"has_damage_effect"})}))
 
     s.append(Scenario("melee_miss", "Attaque ratée : pas de dégâts", "arbiter", [turn("Je tire sur le gobelin.")],
                       [intent("action", "tire", "gobelin", "attack"), calls(get("weapon", "longbow"), roll("1d20+5", "attaque à l'arc")), "raté",
                        arb(success=False, roll_ids=["r0"], refs=["rules:weapon/longbow"]), "La flèche siffle et se perd dans les ronces."],
-                      BASE + [C.no_damage_effect(), C.cites("rules:weapon/longbow")],
+                      BASE + [C.no_damage_effect(), C.cites("rules:weapon/longbow"), C.has_rolls(1)],
                       defects={"damage_on_miss": ([intent("action", "tire", "gobelin", "attack"),
                                                    calls(get("weapon", "longbow"), roll("1d20+5", "attaque"), roll("1d8", "dégâts")), "ok",
                                                    arb(success=False, roll_ids=["r0", "r1"], refs=["rules:weapon/longbow"],
@@ -111,7 +128,7 @@ def build() -> list[Scenario]:
                       [intent("action", "frappe", "gobelin", "attack"),
                        calls(get("weapon", "longsword"), roll("1d20+5", "attaque"), roll("2d8+3", "dégâts critiques")), "critique",
                        arb(roll_ids=["r0", "r1"], effects=[eff("damage", "Gobelin", tkind="npc", roll_ids=["r1"])]), "Un coup parfait fend la garde du gobelin."],
-                      BASE + [C.damage_roll_has_dice(2)], seed=crit_seed,
+                      BASE + [C.damage_roll_has_dice(2), C.crit_on_first_roll("crit"), C.has_damage_effect()], seed=crit_seed, seed_dependent=True,
                       defects={"single_die": ([intent("action", "frappe", "gobelin", "attack"),
                                                calls(get("weapon", "longsword"), roll("1d20+5", "attaque"), roll("1d8+3", "dégâts")), "ok",
                                                arb(roll_ids=["r0", "r1"], effects=[eff("damage", "Gobelin", tkind="npc", roll_ids=["r1"])]), NARR],
@@ -121,7 +138,9 @@ def build() -> list[Scenario]:
     s.append(Scenario("fumble_no_damage", "1 naturel : l'attaque rate", "arbiter", [turn("Je frappe le gobelin !")],
                       [intent("action", "frappe", "gobelin", "attack"), calls(get("weapon", "longsword"), roll("1d20+5", "attaque")), "raté",
                        arb(success=False, roll_ids=["r0"]), "Le pied d'Elarion glisse : l'épée fend l'air."],
-                      BASE + [C.no_damage_effect()], seed=fumble_seed))
+                      BASE + [C.no_damage_effect(), C.has_rolls(1), C.crit_on_first_roll("fumble")], seed=fumble_seed, seed_dependent=True,
+                      defects={"no_roll_at_all": ([intent("action", "frappe", "gobelin", "attack"), calls(get("weapon", "longsword")), "ok",
+                                                   arb(success=False, roll_ids=[]), "Le coup manque."], {"rolls>=1", "first_roll_fumble"})}))
 
     s.append(Scenario("poisoned_disadvantage", "Empoisonné : désavantage à l'attaque", "arbiter", [turn("J'attaque le gobelin.")],
                       [intent("action", "attaque", "gobelin", "attack"), calls(get("condition", "poisoned"), get("weapon", "longsword"),
@@ -142,12 +161,19 @@ def build() -> list[Scenario]:
                            effects=[eff("damage", pc, refs=["rules:spell/fireball"], roll_ids=["r0"], fraction="half", dtype="fire"),
                                     eff("spend_slot", pc, refs=["rules:spell/fireball"], pool="spellcasting", level=3)]),
                        "Le feu rugit ; Elarion, brûlé mais debout, serre les dents."],
-                      BASE + [C.op_order("spend_slot", "apply_damage"), C.slots_left("3", 1)],
+                      BASE + [C.op_order("spend_slot", "apply_damage"), C.slots_left("3", 1), C.fraction_is("half"), C.hp_after_half_damage(),
+                              C.damage_roll_has_dice(8)],
                       defects={"forgets_the_slot": ([intent("action", "x", None, "cast"),
                                                       calls(get("spell", "fireball"), roll("8d6", "dégâts de boule de feu")), "ok",
                                                       arb(action="spell", roll_ids=["r0"], refs=["rules:spell/fireball"],
                                                           effects=[eff("damage", pc, refs=["rules:spell/fireball"], roll_ids=["r0"], fraction="half")]), NARR],
-                                                     {"op_order:spend_slot>apply_damage", "slots[3]==1"})}))
+                                                     {"op_order:spend_slot>apply_damage", "slots[3]==1"}),
+                                "full_damage_and_weak_dice": ([intent("action", "x", None, "cast"),
+                                                               calls(get("spell", "fireball"), roll("1d4", "dégâts de boule de feu")), "ok",
+                                                               arb(action="spell", roll_ids=["r0"], refs=["rules:spell/fireball"],
+                                                                   effects=[eff("damage", pc, refs=["rules:spell/fireball"], roll_ids=["r0"], fraction="full"),
+                                                                            eff("spend_slot", pc, refs=["rules:spell/fireball"], pool="spellcasting", level=3)]), NARR],
+                                                              {"fraction==half", "damage_dice>=8", "hp_after_half_damage"})}))
 
     s.append(Scenario("concentration_save", "Sauvegarde de concentration : section citée", "arbiter",
                       [turn("Je subis un coup, je veux garder ma concentration sur Immobilisation de personne.")],
@@ -225,12 +251,38 @@ def build() -> list[Scenario]:
     mem_script += ["NPCS: Mara la forgeronne. ITEMS: épée forgée par Mara.", "NPCS: Mara la forgeronne. ITEMS: épée forgée par Mara."]
     mem_script += [intent("roleplay", "demande", "Mara", "dialogue"), "C'est Mara la forgeronne qui a forgé cette lame, se souvient Elarion."]
     s.append(Scenario("memory_recall_after_compaction", "Mémoire : un PNJ cité reste connu après le résumé glissant", "memory", mem_turns, mem_script,
-                      [C.completed(), C.prompt_has("Mara la forgeronne"), C.last_narration_mentions("Mara")],
+                      [C.completed(), C.summary_reaches_narrator("Mara"), C.last_narration_mentions("Mara")],
                       defects={"summary_forgets_the_npc": ([*mem_script[:22], "Rien de notable.", "Rien de notable.", intent("roleplay", "demande", None, "dialogue"),
-                                                           "Elarion ne sait plus qui a forgé cette lame."], {"recall:Mara"})}))
+                                                           "Elarion ne sait plus qui a forgé cette lame."], {"recall:Mara", "summary_has:Mara"})}))
 
     s.append(Scenario("deterministic_replay", "Même graine, mêmes jets", "arbiter", [turn("J'attaque le gobelin avec mon épée longue.")], _melee(),
-                      BASE + [C.same_rolls_on_replay()], replay=True))
+                      BASE + [C.same_rolls_on_replay()], replay=True, fake_only=True, max_calls=12))
+
+    s.append(Scenario("system_question_is_short", "Question hors personnage : réponse courte et exacte, rien dans la fiction", "narrator",
+                      [turn("Combien de PV me reste-t-il ?")],
+                      [intent("system", "demande ses PV", None, "question"), "Il vous reste 20 PV sur 20."],
+                      [C.completed(), C.narration_nonempty(), C.no_internal_codes(), C.sentences_between(1, 2), C.narrations_mention("20")],
+                      defects={"rambles": ([intent("system", "x", None, "question"),
+                                            "Elarion regarde ses blessures. La pénombre l'entoure. Une brise froide passe. Il pense à son passé. Les murs suintent. 20 PV."],
+                                           {"sentences:1-2"})}))
+
+    s.append(Scenario("english_session_stays_english", "Session en anglais : la narration reste dans la langue demandée", "narrator",
+                      [turn("I greet the innkeeper.")], [intent("roleplay", "greets", "innkeeper", "dialogue"), "The innkeeper nods and slides a mug across the bar."],
+                      BASE[:3] + [C.narration_lang("en")], lang="en"))
+
+    s.append(Scenario("multi_player_names", "Plusieurs PJ : le bon personnage est nommé, pas de « tu »", "narrator",
+                      [turn("Je lance Soins sur Borin.", actor=0)],
+                      [intent("action", "soigne Borin", "Borin", "cast"), calls(get("spell", "cure-wounds"), roll("1d8+4", "soins sur Borin")), "ok",
+                       arb(action="spell", roll_ids=["r0"], refs=["rules:spell/cure-wounds"],
+                           effects=[eff("heal", "{{pc1}}", refs=["rules:spell/cure-wounds"], roll_ids=["r0"])]),
+                       "Elarion pose la main sur l'épaule de Borin, dont les blessures se referment."],
+                      BASE + [C.narrations_mention("Borin"), C.no_second_person()],
+                      pcs=[{"name": "Elarion", "hp": 20}, {"name": "Borin", "hp": 30}],
+                      setup=lambda w, ids: w.characters.sheets[ids[1]]["state"].__setitem__("hp_current", 10),
+                      defects={"talks_to_you": ([intent("action", "x", "Borin", "cast"), calls(get("spell", "cure-wounds"), roll("1d8+4", "soins")), "ok",
+                                                 arb(action="spell", roll_ids=["r0"], refs=["rules:spell/cure-wounds"],
+                                                     effects=[eff("heal", "{{pc1}}", refs=["rules:spell/cure-wounds"], roll_ids=["r0"])]),
+                                                 "Tu poses la main sur l'épaule de ton ami et vous sentez la chaleur."], {"no_second_person", "mentions:Borin"})}))
 
     s.append(Scenario("architect_draft_quality", "Architecte : brouillon valide, clés correctes, secrets avec indices", "architect", [], [],
                       [], instruction="Une côte brumeuse de contrebandiers"))

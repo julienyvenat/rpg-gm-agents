@@ -45,6 +45,7 @@ class LLMClient:
     provider: LLMProvider
     settings: Settings
     calls: list[CallRecord] = field(default_factory=list)
+    failures: list[tuple[str, int]] = field(default_factory=list)  # (rôle, durée ms) des appels échoués ou annulés
 
     def _price(self, model: str) -> Optional[Price]:
         if self.provider.name == "fake":
@@ -66,9 +67,11 @@ class LLMClient:
             resp = await self.provider.complete(req)
         except asyncio.CancelledError:
             budget.record_cancelled(res)  # la requête est partie : le fournisseur a pu facturer l'entrée
+            self.failures.append((role, int((time.monotonic() - t0) * 1000)))
             raise
         except BaseException:
             budget.cancel(res)
+            self.failures.append((role, int((time.monotonic() - t0) * 1000)))
             raise
         usage = resp.usage
         if usage is None or usage.total <= 0:

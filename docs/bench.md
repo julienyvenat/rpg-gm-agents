@@ -1,6 +1,6 @@
 # Banc d'évaluation
 
-Non-régression des prompts et des modèles : parties scriptées rejouables (16 situations : règles de l'arbitre, citations, cohérence
+Non-régression des prompts et des modèles : parties scriptées rejouables (19 situations : règles de l'arbitre, citations, cohérence
 narrative, secrets MJ, routeur, mémoire, injection, rejouabilité, architecte) évaluées par **code** (jamais par comparaison de texte
 libre, jamais par un juge LLM), avec coût (EUR, jetons) et latence mesurés sur les vrais appels du modèle.
 
@@ -17,13 +17,19 @@ rpg-gm-agents bench --variants docs/bench-variants.example.json --repeats 5 --re
   situation. Le monde (rules, characters) est la fixture mémoire du dépôt : on mesure le comportement du modèle, pas la couverture
   des règles ; la partie contre les vrais MCP se joue avec `rpg-gm-agents play` (harnais).
 
+## Seuils (coût, jetons, latence, appels)
+Chaque essai évalue des **seuils** : `limits` du variant (`max_tokens`, `max_eur`, `max_latency_ms`, `max_calls`) ; un dépassement
+est un échec (`budget:*`). Mode factice : seuils par défaut (100 000 jetons, 10 s, appels = taille du script + 2). Mode live sans
+`limits` : aucun seuil implicite, le rapport l'indique (« aucun seuil défini »). Les appels échoués ou annulés sont comptés.
+Le rejeu de `deterministic_replay` est compté dans les coûts.
+
 ## Variants
 ```json
 [{"name": "baseline", "mode": "live", "env": {"LLM_PROVIDER": "openrouter", "OPENROUTER_API_KEY": "…", "MODEL_ARBITER": "…", "MODEL_NARRATOR": "…", "MODEL_ROUTER": "…", "MODEL_DIRECTOR": "…", "MODEL_ARCHITECT": "…", "LLM_PRICES": "{…}"}},
  {"name": "narrateur-v2", "mode": "live", "env": {…}, "prompts": {"rpg_gm_agents.agents.narrator.SYSTEM": "…{lang}…{audience}…{audience_rule}…"}}]
 ```
-`prompts` remplace des constantes de module (`rpg_gm_agents.<module>.<CONSTANTE>`, majuscules) le temps du passage, puis restaure.
-Le premier variant sert de référence au rapport (colonne « Δ réussite »).
+`prompts` remplace un prompt de la **liste blanche** (`narrator.SYSTEM/SYSTEM_QA`, `arbiter.SYSTEM`, `router.SYSTEM`, `director.DECISION_SYSTEM/PROMPT_SYSTEM`, `architect.SYSTEM`, `memory.SUMMARY_PROMPT/SHORTEN_PROMPT`, `consult.SCENE_SYSTEM`) le temps du passage, puis restaure ; la valeur doit garder exactement les mêmes champs `{…}`. Les clés API ne se mettent JAMAIS dans le fichier (refusées) : variables d'environnement. En mode factice une variante de prompt est un placebo (le script ignore le prompt) : le rapport l'avertit. Les situations dépendant de la graine (20/1 naturel) ou du seul moteur (rejeu) ne sont jouées qu'en mode factice. Une erreur de configuration d'un variant est consignée dans son rapport sans arrêter les autres.
+Les noms de variants sont uniques. Le premier variant sert de référence ; le Δ de réussite est calculé sur les situations **communes** aux deux variants.
 
 ## Rapport
 `report.md` (synthèse par variant : réussite, vérifications OK, jetons, EUR, latence p50/p95 ; réussite par situation ; échecs détaillés)

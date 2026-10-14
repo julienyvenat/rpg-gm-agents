@@ -27,19 +27,32 @@ from rpg_gm_agents.services import build_services
 from rpg_gm_agents.testing.world import World
 
 
+LIMIT_KEYS = ("max_tokens", "max_eur", "max_latency_ms", "max_calls")
+DEFAULT_FAKE_LIMITS = {"max_tokens": 100_000, "max_latency_ms": 10_000}  # seuils du mode factice (les appels sont déterministes)
+
+
 @dataclass
 class Variant:
     name: str
     mode: str = "fake"  # fake | live
     defect: str | None = None  # fake : joue le script défaillant du scénario (doit faire échouer ses vérifications)
-    env: dict[str, str] = field(default_factory=dict)  # live : LLM_PROVIDER, MODEL_<ROLE>, <PROVIDER>_API_KEY, LLM_PRICES…
+    env: dict[str, str] = field(default_factory=dict)  # live : LLM_PROVIDER, MODEL_<ROLE>, LLM_PRICES… (clés API : environnement)
     prompts: dict[str, str] = field(default_factory=dict)  # « module.CONSTANTE » -> texte (variante de prompt)
+    limits: dict[str, float] = field(default_factory=dict)  # seuils par essai : max_tokens, max_eur, max_latency_ms, max_calls
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Variant":
+        if not isinstance(d, dict) or not isinstance(d.get("name"), str) or not d["name"].strip():
+            raise ValueError("a variant needs a name")
         if d.get("mode", "fake") not in ("fake", "live"):
             raise ValueError("variant mode must be fake or live")
-        return cls(d["name"], d.get("mode", "fake"), d.get("defect"), dict(d.get("env", {})), dict(d.get("prompts", {})))
+        env = {str(k): str(v) for k, v in dict(d.get("env", {})).items()}
+        if any(k.endswith("_API_KEY") and v for k, v in env.items()):
+            raise ValueError("API keys must come from the environment, never from the variants file")
+        limits = dict(d.get("limits", {}))
+        if set(limits) - set(LIMIT_KEYS) or any(not isinstance(v, (int, float)) or v <= 0 for v in limits.values()):
+            raise ValueError(f"limits must be positive numbers among {LIMIT_KEYS}")
+        return cls(d["name"].strip(), d.get("mode", "fake"), d.get("defect"), env, dict(d.get("prompts", {})), limits)
 
 
 class RecordingProvider:
@@ -57,18 +70,35 @@ class RecordingProvider:
         return "\n".join((m.content or "") for r in self.requests for m in r.messages)
 
 
+PROMPTS = {  # liste blanche : seuls les prompts peuvent être remplacés (jamais une limite, une vérification ou un module)
+    "rpg_gm_agents.agents.narrator": {"SYSTEM", "SYSTEM_QA"}, "rpg_gm_agents.agents.arbiter": {"SYSTEM"},
+    "rpg_gm_agents.agents.router": {"SYSTEM"}, "rpg_gm_agents.agents.director": {"DECISION_SYSTEM", "PROMPT_SYSTEM"},
+    "rpg_gm_agents.agents.architect": {"SYSTEM"}, "rpg_gm_agents.memory": {"SUMMARY_PROMPT", "SHORTEN_PROMPT"},
+    "rpg_gm_agents.consult": {"SCENE_SYSTEM"},
+}
+MAX_PROMPT_CHARS = 20_000
+
+
+def _fields(text: str) -> set[str]:
+    import string
+    return {f for _, f, _, _ in string.Formatter().parse(text) if f}
+
+
 @contextmanager
 def patched_prompts(overrides: dict[str, str]):
-    """Variante de prompt : remplace des constantes de module (« rpg_gm_agents.agents.narrator.SYSTEM ») le temps du passage."""
+    """Variante de prompt : remplace une constante de prompt de la liste blanche le temps du passage, puis la restaure.
+    La valeur doit être une chaîne et garder exactement les mêmes champs `{…}` que l'original (sinon le formatage casserait)."""
     saved: list[tuple[Any, str, Any]] = []
     try:
         for key, text in overrides.items():
             mod_name, _, attr = key.rpartition(".")
-            if not mod_name.startswith("rpg_gm_agents.") or not attr.isupper():
+            if attr not in PROMPTS.get(mod_name, set()):
                 raise ValueError(f"unsupported prompt override: {key}")
+            if not isinstance(text, str) or not text.strip() or len(text) > MAX_PROMPT_CHARS:
+                raise ValueError(f"invalid prompt text for {key}")
             mod = importlib.import_module(mod_name)
-            if not hasattr(mod, attr):
-                raise ValueError(f"unknown prompt: {key}")
+            if _fields(text) != _fields(getattr(mod, attr)):
+                raise ValueError(f"prompt {key} must keep the same placeholders {sorted(_fields(getattr(mod, attr)))}")
             saved.append((mod, attr, getattr(mod, attr)))
             setattr(mod, attr, text)
         yield
@@ -111,7 +141,7 @@ async def _play(sc: Scenario, variant: Variant) -> RunResult:
     res = RunResult(sc.id, variant.name, 0, world=world, pcs=ids)
     t0 = time.monotonic()
     try:
-        transcript = await play_script({"turns": sc.turns, "seed": sc.seed, "lang": "fr"}, svc, ids, [p["name"] for p in sc.pcs])
+        transcript = await play_script({"turns": sc.turns, "seed": sc.seed, "lang": sc.lang}, svc, ids, [p["name"] for p in sc.pcs])
         res.turns = [t["events"] for t in transcript]
     except Exception as exc:  # noqa: BLE001
         res.error = f"{type(exc).__name__}: {str(exc)[:200]}"
@@ -121,6 +151,9 @@ async def _play(sc: Scenario, variant: Variant) -> RunResult:
     res.llm_calls = len(llm.calls)
     res.tokens = sum(c.usage.total for c in llm.calls)
     res.eur = sum(c.cost_eur for c in llm.calls)
+    res.failures = len(llm.failures)
+    narrator_reqs = [q for q in rec.requests if q.role == "narrator"]
+    res.last_narrator_prompt = "\n".join(m.content or "" for m in narrator_reqs[-1].messages) if narrator_reqs else ""
     return res
 
 
@@ -162,6 +195,7 @@ async def _architect(sc: Scenario, variant: Variant) -> RunResult:
         res.error = f"{type(exc).__name__}: {str(exc)[:200]}"
     res.latency_ms = int((time.monotonic() - t0) * 1000)
     res.llm_calls, res.tokens, res.eur = len(llm.calls), sum(c.usage.total for c in llm.calls), sum(c.cost_eur for c in llm.calls)
+    res.failures = len(llm.failures)
     return res
 
 
@@ -182,7 +216,7 @@ def architect_checks(r: RunResult) -> dict[str, "bool | str"]:
     out["no_dangling"] = not [x for x in w if x["code"] == "dangling_reference"] or "références pendantes"
     mod = _codex_schemas()
     if mod is None:
-        out["codex_schema_valid"] = True  # codex absent : non évalué
+        out["codex_schema_valid"] = None  # codex absent : non évalué (ni réussite ni échec)
     else:
         try:
             for _, payload in entities:
@@ -204,39 +238,80 @@ class Outcome:
     latency_ms: int
     llm_calls: int
     error: str | None
+    llm_failures: int = 0
+    notes: list[str] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
-        return self.error is None and all(v is True for v in self.checks.values())
+        """Réussi : aucune erreur et aucune vérification en échec (None = non évaluée, ne compte pas)."""
+        return self.error is None and all(v is True or v is None for v in self.checks.values())
 
     @property
     def failures(self) -> list[str]:
-        return [k for k, v in self.checks.items() if v is not True]
+        return [k for k, v in self.checks.items() if v is not True and v is not None]
+
+
+def _limits(sc: Scenario, variant: Variant) -> dict[str, float]:
+    lim: dict[str, float] = dict(variant.limits)
+    if variant.mode == "fake":
+        for k, v in DEFAULT_FAKE_LIMITS.items():
+            lim.setdefault(k, v)
+        lim.setdefault("max_calls", sc.max_calls or len(sc.gold) + 2)
+    return lim
+
+
+def threshold_checks(res: RunResult, limits: dict[str, float]) -> dict[str, "bool | str | None"]:
+    """Coût, jetons, latence et nombre d'appels : seuils réellement évalués (échec si dépassés)."""
+    out: dict[str, bool | str | None] = {}
+    for key, value, label in (("max_calls", res.llm_calls, "appels"), ("max_tokens", res.tokens, "jetons"),
+                              ("max_eur", res.eur, "EUR"), ("max_latency_ms", res.latency_ms, "ms")):
+        if key in limits:
+            out[f"budget:{key[4:]}"] = value <= limits[key] or f"{value:g} {label} > {limits[key]:g}"
+    return out
 
 
 def run_one(sc: Scenario, variant: Variant, repeat: int = 0) -> Outcome:
-    with patched_prompts(variant.prompts):
-        if sc.area == "architect":
-            res = asyncio.run(_architect(sc, variant))
-            checks = architect_checks(res)
-        else:
-            res = asyncio.run(_play(sc, variant))
-            if sc.replay and res.error is None:
-                again = asyncio.run(_play(sc, variant))
-                res.extra["replay_rolls"] = [x["total"] for x in again.events("roll")]
-            checks = {}
-            if res.error:
-                checks["no_exception"] = res.error
-            for name, fn in sc.checks:
-                try:
-                    checks[name] = fn(res)
-                except Exception as exc:  # noqa: BLE001 - une vérification cassée est un échec, pas un arrêt du banc
-                    checks[name] = f"vérification en erreur : {type(exc).__name__}"
+    """Un essai. Toute erreur (configuration, fournisseur, vérification) est consignée dans l'Outcome : le banc continue."""
+    notes: list[str] = []
+    if variant.mode == "fake" and variant.prompts:
+        notes.append("prompts : placebo en mode factice (le script ignore le prompt)")
+    res = RunResult(sc.id, variant.name, repeat)
+    checks: dict[str, bool | str | None] = {}
+    try:
+        with patched_prompts(variant.prompts):
+            if sc.area == "architect":
+                res = asyncio.run(_architect(sc, variant))
+                checks = architect_checks(res)
+            else:
+                res = asyncio.run(_play(sc, variant))
+                if sc.replay and res.error is None:
+                    again = asyncio.run(_play(sc, variant))
+                    res.extra["replay_rolls"] = [x["total"] for x in again.events("roll")]
+                    res.tokens += again.tokens  # le rejeu coûte aussi : compté
+                    res.eur += again.eur
+                    res.llm_calls += again.llm_calls
+                    res.latency_ms += again.latency_ms
+                    res.failures += again.failures
+                if res.error:
+                    checks["no_exception"] = res.error
+                for name, fn in sc.checks:
+                    try:
+                        checks[name] = fn(res)
+                    except Exception as exc:  # noqa: BLE001 - une vérification cassée est un échec, pas un arrêt du banc
+                        checks[name] = f"vérification en erreur : {type(exc).__name__}"
+        checks.update(threshold_checks(res, _limits(sc, variant)))
+        err = None
+    except Exception as exc:  # noqa: BLE001 - configuration invalide, fournisseur indisponible, prompt refusé…
+        err = f"{type(exc).__name__}: {str(exc)[:160]}"
     res.repeat = repeat
-    return Outcome(sc.id, variant.name, repeat, checks, res.tokens, res.eur, res.latency_ms, res.llm_calls, res.error)
+    return Outcome(sc.id, variant.name, repeat, checks, res.tokens, res.eur, res.latency_ms, res.llm_calls, err or res.error,
+                   res.failures, notes)
 
 
 def run_bench(variants: list[Variant], scenario_ids: list[str] | None = None, repeats: int = 1) -> list[Outcome]:
+    names = [v.name for v in variants]
+    if len(set(names)) != len(names):
+        raise ValueError("variant names must be unique")
     chosen = [s for s in SCENARIOS if not scenario_ids or s.id in scenario_ids]
     if scenario_ids and len(chosen) != len(set(scenario_ids)):
         raise ValueError("unknown scenario id")
@@ -245,6 +320,8 @@ def run_bench(variants: list[Variant], scenario_ids: list[str] | None = None, re
         for sc in chosen:
             if v.defect and v.defect not in sc.defects:
                 continue  # un variant défaillant ne joue que les scénarios qui le définissent
+            if v.mode == "live" and (sc.seed_dependent or sc.fake_only):
+                continue  # propriété de la graine/du moteur, pas du modèle : évaluée en mode factice seulement
             for i in range(repeats if v.mode == "live" else 1):  # le mode factice est déterministe : un seul essai
                 out.append(run_one(sc, v, i))
     return out
