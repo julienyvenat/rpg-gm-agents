@@ -18,3 +18,6 @@ python3.10 -m venv .venv
 .venv/bin/rpg-gm-agents play docs/scenarios/demo-fake.json --fake         # modèle et MCP factices, sans réseau
 .venv/bin/rpg-gm-agents play ma-partie.json                               # vrais MCP (RULES_MCP_URL, CHARACTERS_MCP_URL…) et vrai modèle
 ```
+
+## Banc d'évaluation
+`rpg-gm-agents bench` : 16 situations rejouables, vérifications par code, rapport comparatif modèle/prompt. Voir [docs/bench.md](docs/bench.md).

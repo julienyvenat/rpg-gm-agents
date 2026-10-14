@@ -10,6 +10,12 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     sub.add_parser("mcp", help="servir les outils MCP en stdio")
+    bench = sub.add_parser("bench", help="banc d'évaluation (non-régression des prompts et des modèles)")
+    bench.add_argument("--variants", help="JSON : liste de variants {name, mode: fake|live, defect?, env?, prompts?}")
+    bench.add_argument("--scenario", action="append", help="id de situation (répétable) ; défaut : toutes")
+    bench.add_argument("--repeats", type=int, default=3, help="essais par situation en mode live (défaut 3)")
+    bench.add_argument("--report", help="dossier de sortie (report.md + report.json)")
+    bench.add_argument("--list", action="store_true", help="lister les situations")
     play = sub.add_parser("play", help="jouer une partie scriptée de bout en bout (harnais)")
     play.add_argument("script", help="fichier JSON de la partie")
     play.add_argument("--fake", action="store_true", help="modèle et MCP factices, sans réseau")
@@ -23,6 +29,29 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "mcp":
         from rpg_gm_agents.mcp.server import create_mcp
         create_mcp().run("stdio")
+    elif args.cmd == "bench":
+        import json
+        import pathlib
+        from rpg_gm_agents.bench import report, runner
+        from rpg_gm_agents.bench.scenarios import SCENARIOS
+        if args.list:
+            for s in SCENARIOS:
+                print(f"{s.id:34} {s.area:10} {s.title}")
+            return 0
+        variants = ([runner.Variant.from_dict(v) for v in json.load(open(args.variants, encoding="utf-8"))]
+                    if args.variants else [runner.Variant("fake-gold")])
+        outcomes = runner.run_bench(variants, args.scenario, args.repeats)
+        summary = report.summarize(outcomes)
+        md = report.to_markdown(summary)
+        print(md)
+        if args.report:
+            out = pathlib.Path(args.report)
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "report.md").write_text(md, encoding="utf-8")
+            (out / "report.json").write_text(report.to_json(summary), encoding="utf-8")
+        gold_failed = any(not o.passed for o in outcomes if not any(v.defect for v in variants if v.name == o.variant) and
+                          next(v for v in variants if v.name == o.variant).mode == "fake")
+        return 1 if gold_failed else 0  # une régression du mode factice (modèle d'or) fait échouer la commande
     elif args.cmd == "play":
         import json
         from rpg_gm_agents import harness

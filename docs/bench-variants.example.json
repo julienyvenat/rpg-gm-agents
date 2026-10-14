@@ -1,0 +1,9 @@
+[
+  {"name": "baseline", "mode": "live",
+   "env": {"LLM_PROVIDER": "openrouter", "OPENROUTER_API_KEY": "", "MODEL_ROUTER": "", "MODEL_ARBITER": "", "MODEL_NARRATOR": "",
+           "MODEL_DIRECTOR": "", "MODEL_ARCHITECT": "", "LLM_PRICES": "{}"}},
+  {"name": "narrateur-sans-ambiance", "mode": "live",
+   "env": {"LLM_PROVIDER": "openrouter", "OPENROUTER_API_KEY": "", "MODEL_ROUTER": "", "MODEL_ARBITER": "", "MODEL_NARRATOR": "",
+           "MODEL_DIRECTOR": "", "MODEL_ARCHITECT": "", "LLM_PRICES": "{}"},
+   "prompts": {"rpg_gm_agents.agents.narrator.SYSTEM_QA": "Réponds en {lang}, une phrase, uniquement avec les faits fournis."}}
+]
