@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 import uuid
 from collections import deque
@@ -24,17 +25,26 @@ MAX_RESULT_CHARS = 12_000
 MAX_ATTRIBUTION_CHARS = 1_500
 MAX_TRACES = 10_000
 ATTRIBUTION_KEYS = ("license", "attribution", "sources", "lang")
-GM_ONLY_KEYS = frozenset({"gm_notes", "gm_only", "gm_secrets", "secrets", "secret", "gm_note"})
-GM_ONLY_VISIBILITY = frozenset({"gm", "secret", "private", "hidden"})
+GM_ONLY_KEYS = frozenset({"gmnotes", "gmnote", "gmonly", "gmsecrets", "gmcontent", "secrets", "secret", "dmnotes",
+                          "dmonly", "notesmj", "mjnotes", "privatenotes", "hiddennotes"})
+PUBLIC_VISIBILITY = frozenset({"all", "public", "players", "revealed"})
+_NORM = re.compile(r"[^a-z0-9]")
+
+
+def _norm(value: Any) -> str:
+    return _NORM.sub("", str(value).lower())
 
 
 def scrub_for_players(node: Any) -> Any:
-    """Défense en profondeur (le codex filtre déjà selon le jeton) : en vue joueur, on retire aussi toute clé ou
-    ressource marquée MJ qui aurait traversé, avant que le moindre texte n'atteigne un prompt."""
+    """Défense en profondeur (le codex filtre déjà selon le jeton) : en vue joueur, on retire aussi toute clé marquée MJ
+    (comparaison normalisée : casse, séparateurs) et toute ressource dont `visibility` n'est pas explicitement publique
+    (liste blanche), avant que le moindre texte n'atteigne un prompt. `None` = nœud supprimé."""
     if isinstance(node, dict):
-        if str(node.get("visibility", "")).lower() in GM_ONLY_VISIBILITY:
-            return None
-        return {k: scrub_for_players(v) for k, v in node.items() if k not in GM_ONLY_KEYS}
+        for k, v in node.items():
+            if _norm(k) == "visibility" and (isinstance(v, (list, dict)) or _norm(v) not in PUBLIC_VISIBILITY):
+                return None
+        return {k: scrub_for_players(v) for k, v in node.items()
+                if _norm(k) not in GM_ONLY_KEYS and not _norm(k).startswith("gm")}
     if isinstance(node, list):
         return [x for x in (scrub_for_players(v) for v in node) if x is not None]
     return node

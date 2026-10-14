@@ -26,7 +26,7 @@ class GameSession(SQLModel, table=True):
     universe_ref: str
     edition_id: str
     owner_sub: str
-    seed: str = Field(default_factory=lambda: secrets.token_hex(16), repr=False)  # secrète : jamais sérialisée
+    seed: str = Field(default_factory=lambda: secrets.token_hex(16), repr=False, exclude=True)  # secrète : jamais sérialisée
     status: str = "open"  # open | closed
     lang: str = "en"
     budget_tokens: int = 200_000
@@ -67,7 +67,7 @@ class MemoryMessage(SQLModel, table=True):
     session_id: str = Field(foreign_key="game_session.id", index=True)
     seq: int
     role: str  # player | gm | system
-    visibility: str = "all"  # all | gm
+    visibility: str = "gm"  # all | gm : par défaut la plus restrictive
     text: str
     turn_id: Optional[str] = None
     created_at: datetime = Field(default_factory=utcnow)
