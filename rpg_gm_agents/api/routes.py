@@ -117,6 +117,7 @@ class GenerateBody(Strict):
 
 class PublishBody(Strict):
     confirm_reviewed: bool  # l'humain atteste avoir relu le brouillon
+    draft_hash: str = Field(min_length=8, max_length=64)  # empreinte du brouillon relu (GET/PUT) : liée au contenu publié
 
 
 class TurnSummary(Strict):
@@ -323,7 +324,9 @@ def build_router(svc: Services) -> APIRouter:
     @r.get("/generate/{job_id}")
     async def get_generation(job_id: str, p: P):
         p.require_scope("gm-agents:generate")
-        return architect.view(architect.load(job_id, p.sub))
+        job = architect.load(job_id, p.sub)
+        await gm_of(job.campaign_ref, p)  # un MJ exclu de la campagne ne relit plus ses brouillons (secrets inclus)
+        return architect.view(job)
 
     @r.put("/generate/{job_id}/draft")
     async def put_draft(job_id: str, draft: WorldDraft, p: P, size: Literal["small", "medium"] = "medium"):
@@ -345,7 +348,7 @@ def build_router(svc: Services) -> APIRouter:
                 raise Forbidden("A codex token of the same user is required", reason="codex_token_required")
         except GMError as e:
             raise Forbidden("A codex token of the same user is required", reason="codex_token_required") from None
-        return await architect.publish(job_id, p.sub, x_codex_token)
+        return await architect.publish(job_id, p.sub, x_codex_token, body.draft_hash)
 
     def media_out(m) -> MediaOut:
         return MediaOut(job_id=m.job_id, turn_id=m.turn_id, kind=m.kind, status=m.status, asset_ids=list(m.asset_ids or []),

@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlmodel import Session, select
 
 from rpg_gm_agents.agents.architect import SIZES, WorldDraft, generate_draft, to_entities, validate_draft
@@ -15,8 +16,10 @@ from rpg_gm_agents.db import GenerationJob, utcnow
 from rpg_gm_agents.errors import BudgetExceeded, Conflict, Forbidden, GMError, NotFound, UpstreamUnavailable, ValidationFailed
 from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.mcp_clients.backend import ToolResult
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 
+MAX_DRAFT_BYTES = 120_000
 ERROR_STATUS = {"forbidden": 403, "not_found": 404, "validation_error": 422, "conflict": 409}
 
 
@@ -35,10 +38,10 @@ class ArchitectService:
             db.expunge(job)
             return job
 
-    @staticmethod
-    def view(job: GenerationJob) -> dict[str, Any]:
+    def view(self, job: GenerationJob) -> dict[str, Any]:
         return {"job_id": job.id, "status": job.status, "campaign_ref": job.campaign_ref, "universe_ref": job.universe_ref,
-                "edition_id": job.edition_id, "lang": job.lang, "draft": job.draft or None, "warnings": job.warnings,
+                "edition_id": job.edition_id, "lang": job.lang, "draft": job.draft or None, "draft_hash": self.draft_hash(job.draft) if job.draft else None,
+                "warnings": job.warnings,
                 "published": job.published, "error_code": job.error_code,
                 "usage": {"tokens": job.tokens, "eur": round(job.eur, 6)}, "created_at": job.created_at.isoformat()}
 
@@ -54,7 +57,10 @@ class ArchitectService:
             today = db.exec(select(func.count()).select_from(GenerationJob).where(
                 GenerationJob.campaign_ref == campaign_ref,
                 GenerationJob.created_at >= utcnow() - timedelta(days=1))).one()
-            if running >= cfg.architect_max_running_per_user or today >= cfg.architect_max_per_day_per_campaign:
+            per_user = db.exec(select(func.count()).select_from(GenerationJob).where(
+                GenerationJob.created_by == sub, GenerationJob.created_at >= utcnow() - timedelta(days=1))).one()
+            if (running >= cfg.architect_max_running_per_user or today >= cfg.architect_max_per_day_per_campaign
+                    or per_user >= cfg.architect_max_per_day_per_user):
                 raise BudgetExceeded("Too many generations", reason="too_many_generations")
             job = GenerationJob(created_by=sub, campaign_ref=campaign_ref, universe_ref=universe_ref, edition_id=edition_id,
                                 lang=lang, instruction_hash=hashlib.sha256(instruction.encode()).hexdigest())
@@ -116,15 +122,28 @@ class ArchitectService:
                 log_event("architect.finalize_failed", error_type=type(exc).__name__)
 
     # ---------- relecture : édition humaine du brouillon ----------
+    @staticmethod
+    def draft_hash(draft: dict[str, Any]) -> str:
+        """Empreinte du brouillon relu : la publication n'est valable que pour CE contenu."""
+        return hashlib.sha256(json.dumps(draft, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
     async def replace_draft(self, job_id: str, sub: str, raw: WorldDraft, size: str) -> GenerationJob:
         job = self.load(job_id, sub)
-        if job.status != "ready":
-            raise Conflict("Only a ready draft can be edited", reason="draft_not_editable")
+        if job.status != "ready" or job.published:
+            raise Conflict("The draft is locked", reason="draft_locked")  # publication entamée : plus d'édition
+        cfg = self.s.settings
+        if job.edits >= cfg.architect_max_edits:
+            raise BudgetExceeded("Too many edits", reason="too_many_edits")
+        encoded = raw.model_dump_json()
+        if len(encoded) > MAX_DRAFT_BYTES or len(raw.npcs) > 2 * SIZES[size]["npcs"] + 5 or len(raw.locations) > 2 * SIZES[size]["locations"] + 5:
+            raise ValidationFailed("The draft is too large", reason="draft_too_large")
         draft, warnings = await validate_draft(raw, lang=job.lang, size=size, edition=job.edition_id,
                                                registry=self.s.registry, ctx=self._ctx(job))
         with Session(self.s.engine) as db:
             row = db.get(GenerationJob, job_id)
-            row.draft, row.warnings = draft, warnings
+            if row.status != "ready" or row.published:
+                raise Conflict("The draft is locked", reason="draft_locked")
+            row.draft, row.warnings, row.edits = draft, warnings, row.edits + 1
             db.add(row)
             db.commit()
             db.refresh(row)
@@ -132,40 +151,75 @@ class ArchitectService:
         return row
 
     # ---------- publication (action humaine, au nom de l'utilisateur) ----------
-    async def publish(self, job_id: str, sub: str, codex_token: str) -> dict[str, Any]:
-        job = self.load(job_id, sub)
-        if job.status not in ("ready",):
-            raise Conflict("Only a ready draft can be published", reason="draft_not_publishable")
-        entities = to_entities(job.draft, job.universe_ref, job.edition_id)
+    def _claim(self, job_id: str, draft_hash: str) -> GenerationJob:
+        """Transition atomique ready → publishing liée à l'empreinte relue : deux publications simultanées ne coexistent pas."""
+        with Session(self.s.engine) as db:
+            row = db.get(GenerationJob, job_id)
+            if row is None or row.status != "ready":
+                raise Conflict("Only a ready draft can be published", reason="draft_not_publishable")
+            if self.draft_hash(row.draft) != draft_hash:
+                raise Conflict("The draft changed since it was reviewed", reason="draft_changed")
+            res = db.execute(update(GenerationJob).where(GenerationJob.id == job_id, GenerationJob.status == "ready")
+                             .values(status="publishing"))
+            db.commit()
+            if res.rowcount != 1:
+                raise Conflict("A publication is already running", reason="publish_in_progress")
+            db.refresh(row)
+            db.expunge(row)
+            return row
+
+    async def publish(self, job_id: str, sub: str, codex_token: str, draft_hash: str) -> dict[str, Any]:
+        self.load(job_id, sub)
+        job = self._claim(job_id, draft_hash)
+        entities, patches = to_entities(job.draft, job.universe_ref, job.edition_id, job.id.replace("-", "")[:6])
         ctx = self._ctx(job)
         ctx.user_tokens = {"rpg-codex": codex_token}
         created = dict(job.published)
         failure: dict[str, Any] | None = None
-        for local_id, payload in entities:
-            if local_id in created:
-                continue  # reprise après échec partiel : jamais de doublon
-            try:
+        unavailable = False
+        try:
+            for local_id, payload in entities:
+                if local_id in created:
+                    continue  # reprise après échec partiel : jamais de doublon
                 res = await self.s.registry.call(ENGINE, "create_entity", {"body": payload}, ctx)
-            except GMError as e:
-                failure = {"id": local_id, "code": e.reason or e.code}
-                break
-            if not res.ok:
-                if res.error_code == "tool_unavailable":  # le serveur codex ne publie pas (encore) create_entity
-                    raise UpstreamUnavailable("Publication is not available yet", reason="publish_unavailable")
-                failure = {"id": local_id, "code": res.error_code or "rejected"}
-                break
-            created[local_id] = str(res.data.get("id") or local_id)
-            self._save_progress(job_id, created)
-        with Session(self.s.engine) as db:
-            row = db.get(GenerationJob, job_id)
-            row.published = created
-            if failure is None:
-                row.status = "published"
-            db.add(row)
-            db.commit()
+                if not res.ok and res.error_code == "conflict":
+                    # ids propres à ce job : un conflit ne peut venir que d'une création précédente dont l'accusé s'est perdu
+                    res = ToolResult(True, {"id": local_id, "revision": 1})
+                if not res.ok:
+                    if res.error_code == "tool_unavailable":
+                        unavailable = True
+                    failure = {"id": local_id, "code": res.error_code or "rejected"}
+                    break
+                created[local_id] = str(res.data.get("revision") or 1)  # révision courante (pour les mises à jour)
+                self._save_progress(job_id, created)
+            if failure is None:  # liens entre scènes, posés quand toutes les scènes existent
+                payloads = dict(entities)
+                for scene_id, data in patches:
+                    if f"patch:{scene_id}" in created:
+                        continue
+                    body = {"id": scene_id, "universe_id": job.universe_ref,
+                            "expected_revision": int(created.get(scene_id, "1")), "data": data}
+                    res = await self.s.registry.call(ENGINE, "update_entity", {"body": body}, ctx)
+                    if not res.ok:
+                        failure = {"id": scene_id, "code": res.error_code or "rejected"}
+                        unavailable = res.error_code == "tool_unavailable"
+                        break
+                    created[f"patch:{scene_id}"] = "1"
+                    self._save_progress(job_id, created)
+        except GMError as e:
+            failure = {"id": "", "code": e.reason or e.code}
+        finally:
+            with Session(self.s.engine) as db:
+                row = db.get(GenerationJob, job_id)
+                row.published = created
+                row.status = "published" if failure is None else "ready"  # échec : retour à `ready`, reprise possible
+                db.add(row)
+                db.commit()
+        if unavailable:
+            raise UpstreamUnavailable("Publication is not available yet", reason="publish_unavailable")
         if failure is not None:
             raise Conflict("Publication interrupted; retry to resume", reason=f"publish_failed:{failure['code']}"[:60])
-        return {"job_id": job_id, "status": "published", "created": created}
+        return {"job_id": job_id, "status": "published", "created": [k for k in created if not k.startswith("patch:")]}
 
     def _save_progress(self, job_id: str, created: dict[str, str]) -> None:
         with Session(self.s.engine) as db:

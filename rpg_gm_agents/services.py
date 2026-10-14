@@ -99,4 +99,20 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
                         arbiter=arbiter, narrator=narrator, media=media, budgets=budgets)
     turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
+    _recover_jobs(engine)
     return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets)
+
+
+def _recover_jobs(engine) -> None:
+    """Générations/publications d'architecte interrompues par un arrêt brutal (voir ArchitectService.recover_interrupted)."""
+    from sqlmodel import select as _select
+    from rpg_gm_agents.db import GenerationJob
+
+    with Session(engine) as s:
+        for job in s.exec(_select(GenerationJob).where(GenerationJob.status.in_(("running", "publishing")))).all():
+            if job.status == "running":
+                job.status, job.error_code = "failed", "interrupted"
+            else:
+                job.status = "ready"
+            s.add(job)
+        s.commit()

@@ -48,6 +48,8 @@ class Settings:
     architect_max_eur: float = 0.60
     architect_max_running_per_user: int = 2
     architect_max_per_day_per_campaign: int = 20
+    architect_max_per_day_per_user: int = 30
+    architect_max_edits: int = 30
 
     def model_for(self, role: str) -> str:
         if role not in ROLES:

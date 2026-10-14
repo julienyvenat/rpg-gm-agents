@@ -178,6 +178,8 @@ CATALOG: tuple[ToolDef, ...] = (
     # le serveur MCP du codex ne publie pas encore `create_entity` (spec codex §7).
     ToolDef("create_entity", "codex", "codex:write", "Create a codex entity (publication of a reviewed draft).",
             _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), {}, planned=True, user_token=True),
+    ToolDef("update_entity", "codex", "codex:write", "Update a codex entity (links of a published draft).",
+            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), {}, planned=True, user_token=True),
 )
 BY_NAME: dict[str, ToolDef] = {t.name: t for t in CATALOG}
 LocalHandler = Callable[[dict[str, Any], CallContext], Awaitable[dict[str, Any]]]

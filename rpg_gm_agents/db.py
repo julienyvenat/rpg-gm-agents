@@ -129,13 +129,14 @@ class GenerationJob(SQLModel, table=True):
     edition_id: str
     lang: str = "en"
     instruction_hash: str
-    status: str = "running"  # running | ready | failed | published
+    status: str = "running"  # running | ready | publishing | failed | published
     draft: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     warnings: list[Any] = Field(default_factory=list, sa_column=Column(JSON))
     published: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))  # clé du brouillon -> id codex
     error_code: Optional[str] = None
     tokens: int = 0
     eur: float = 0.0
+    edits: int = 0
     created_at: datetime = Field(default_factory=utcnow)
 
 
