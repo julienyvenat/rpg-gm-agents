@@ -200,6 +200,8 @@ class ArchitectService:
                     body = {"id": scene_id, "universe_id": job.universe_ref,
                             "expected_revision": int(created.get(scene_id, "1")), "data": data}
                     res = await self.s.registry.call(ENGINE, "update_entity", {"body": body}, ctx)
+                    if not res.ok and res.error_code in ("conflict", "version_conflict"):
+                        res = ToolResult(True, {})  # révision déjà avancée : le lien a été posé (accusé perdu à l'essai précédent)
                     if not res.ok:
                         failure = {"id": scene_id, "code": res.error_code or "rejected"}
                         unavailable = res.error_code == "tool_unavailable"

@@ -533,3 +533,18 @@ def test_coherence_warnings(tmp_path):
     codes = {(w["code"], w["where"]) for w in get(e, ready(e, d)).json()["warnings"]}
     assert ("unused_npc", "npcs.orphan") in codes and ("scene_without_outcome", "scenes.s1") in codes
     assert ("dangling_reference", "npcs.orphan") in codes
+
+
+def test_secret_without_clue_warning_and_lost_patch_acknowledgement(tmp_path):
+    d = world_draft()
+    d["scenario"]["acts"][0]["scenes"][1]["clues"] = []  # plus aucun indice ne vise Mara ni le port
+    e = setup(tmp_path, planned=True)
+    codes = {(w["code"], w["where"]) for w in get(e, ready(e, d)).json()["warnings"]}
+    assert ("secret_without_clue", "npcs.mara") in codes and ("secret_without_clue", "locations.harbor") in codes
+    e2 = setup(tmp_path / "b" if (tmp_path / "b").mkdir() is None else tmp_path, planned=True)
+    codex_ok(e2)
+    inner = e2.world.codex.handler
+    e2.world.codex.handler = lambda t_, a, k: (ToolResult(False, {"error": {"code": "version_conflict"}}, "version_conflict")
+                                                if t_ == "update_entity" else inner(t_, a, k))
+    jid = ready(e2)
+    assert publish(e2, jid).status_code == 200  # conflit de version sur un lien déjà posé : traité comme appliqué

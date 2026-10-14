@@ -24,6 +24,10 @@ ENTITIES = {
     "condition/poisoned": {"name": {"en": "Poisoned", "fr": "Empoisonné"}},
     "condition/petrified": {"name": {"en": "Petrified", "fr": "Pétrifié"}},
     "monster/goblin": {"name": {"en": "Goblin", "fr": "Gobelin"}, "ac": 15, "hp": 7},
+    "monster/bandit": {"name": {"en": "Bandit", "fr": "Bandit"}, "ac": 12, "hp": 11},
+    "spell/magic-missile": {"name": {"en": "Magic Missile", "fr": "Projectile magique"}, "level": 1,
+                            "text": "Three darts of force, 1d4+1 each, no attack roll"},
+    "condition/prone": {"name": {"en": "Prone", "fr": "À terre"}},
 }
 CATALOG_CONDITIONS = {"condition/poisoned", "condition/blinded", "condition/petrified"}
 SECTIONS = {"spells/casting-spells": "Concentration: a Constitution saving throw, DC 10 or half the damage taken.",

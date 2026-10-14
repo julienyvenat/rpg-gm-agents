@@ -335,6 +335,11 @@ async def validate_draft(draft: WorldDraft, *, lang: str, size: str, edition: st
                                           "encounters": encounters, "clues": clues})
                 scenario["acts"].append(act)
             out["scenario"] = scenario
+    targeted = {k for a in (out["scenario"] or {}).get("acts", []) for s in a["scenes"] for c in s["clues"] for k in c["target_keys"]}
+    for kind, items in (("npcs", out["npcs"]), ("locations", out["locations"])):
+        for x in items:  # un secret sans indice n'est pas découvrable par les joueurs
+            if x.get("gm_secret") and x["key"] not in targeted:
+                w.append({"code": "secret_without_clue", "where": f"{kind}.{x['key']}"})
     for n in out["npcs"]:
         if out["scenario"] and n["key"] not in used_npcs:
             w.append({"code": "unused_npc", "where": f"npcs.{n['key']}"})
