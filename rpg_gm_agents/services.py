@@ -8,6 +8,7 @@ from typing import Any, Mapping
 from sqlmodel import Session
 
 from rpg_gm_agents.agents.arbiter import Arbiter, register_dice_tool
+from rpg_gm_agents.agents.director import MediaDirector
 from rpg_gm_agents.agents.narrator import Narrator
 from rpg_gm_agents.auth import Authenticator, HubMembership, JwksProvider, StaticMembership
 from rpg_gm_agents.config import Settings
@@ -90,7 +91,8 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     register_dice_tool(registry)
     memory = SessionMemory(engine)
     arbiter, narrator = Arbiter(llm, registry), Narrator(llm, registry, memory)
+    media = MediaDirector(llm, registry, engine, settings)
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
-                        arbiter=arbiter, narrator=narrator)
+                        arbiter=arbiter, narrator=narrator, media=media)
     turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
     return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens)

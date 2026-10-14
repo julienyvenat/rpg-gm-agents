@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -71,9 +71,10 @@ def visible_to(ev: StoredEvent, viewer_role: str) -> bool:
 
 class TurnService:
     def __init__(self, *, engine, settings: Settings, llm: LLMClient, registry: ToolRegistry, memory: SessionMemory,
-                 arbiter: Arbiter, narrator: Narrator):
+                 arbiter: Arbiter, narrator: Narrator, media=None):
         self.engine, self.settings, self.llm, self.registry = engine, settings, llm, registry
         self.memory, self.arbiter, self.narrator = memory, arbiter, narrator
+        self.media = media  # MediaDirector | None : jamais attendu par le tour
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task] = set()
 
@@ -167,12 +168,14 @@ class TurnService:
         t0 = time.monotonic()
         counter = [0]
         human = req.mode == "human_gm"
-        state: dict[str, Any] = {"status": "failed", "intent": None, "sb": None, "budget": None}
+        state: dict[str, Any] = {"status": "failed", "intent": None, "sb": None, "budget": None, "media": None}
 
         def emit(ev: Event) -> None:
             # mode MJ humain : tout le contenu du tour est réservé au MJ (propositions à relire avant partage)
             self._emit(turn_id, queue, counter, ev, "gm" if human and ev.event not in ("turn.started", "turn.completed") else None)
 
+        ctx_holder: dict[str, Any] = {}
+        limits_holder: dict[str, Any] = {}
         try:
             with Session(self.engine) as s:
                 sess = s.get(GameSession, req.session_id)
@@ -181,11 +184,13 @@ class TurnService:
                 sb = SessionBudget(limits, spent_tokens=sess.spent_tokens, spent_eur=sess.spent_eur)
                 data = dict(campaign=sess.campaign_ref, universe=sess.universe_ref, edition=sess.edition_id,
                             seed=sess.seed, pcs=list(sess.character_ids), names=dict(sess.character_names))
+            limits_holder["limits"] = limits
             budget = sb.new_turn()
             state["sb"], state["budget"] = sb, budget
             ctx = CallContext(view="gm" if human else "player", session_id=req.session_id, turn_id=turn_id,
                               campaign_ref=data["campaign"], universe_ref=data["universe"], edition_id=data["edition"],
                               lang=req.lang, character_ids=frozenset(data["pcs"]), request_id=req.request_id)
+            ctx_holder["ctx"] = ctx
             roller = DiceRoller(data["seed"], seq)
             emit(Event("turn.started", {"turn_id": turn_id, "session_id": req.session_id, "mode": req.mode}))
             actor = character_id(req.actor_ref)
@@ -196,7 +201,7 @@ class TurnService:
             emit(Event("intent", {"intent": player_intent.intent, "summary": player_intent.summary[:300],
                                   "target": player_intent.target, "action_type": player_intent.action_type}))
             if player_intent.intent != "ignore":
-                await self._play(req, ctx, budget, roller, emit, actor, data["names"], player_intent, sb)
+                await self._play(req, ctx, budget, roller, emit, actor, data["names"], player_intent, sb, state)
                 await self._compact(req, budget)
             state["status"] = "completed"
             emit(Event("turn.completed", {"turn_id": turn_id, "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)},
@@ -211,6 +216,7 @@ class TurnService:
             lock.release()  # toujours : la session n'est jamais bloquée
             if not lock.locked() and self._locks.get(req.session_id) is lock:
                 self._locks.pop(req.session_id, None)  # pas de croissance non bornée du dictionnaire de verrous
+            self._safe(self._launch_media, state, req, turn_id, seq, ctx_holder.get("ctx"), limits_holder.get("limits"))
 
     @staticmethod
     def _safe(fn, *args) -> None:
@@ -220,11 +226,9 @@ class TurnService:
             log_event("turn.finalize_failed", error_type=type(exc).__name__)
 
     def _checkpoint(self, session_id: str, sb: SessionBudget) -> None:
-        with Session(self.engine) as s:
-            g = s.get(GameSession, session_id)
-            g.spent_tokens, g.spent_eur = sb.spent_tokens, sb.spent_eur
-            s.add(g)
-            s.commit()
+        """Persiste la dépense par DELTA atomique (`UPDATE … SET x = x + d`) : un tour et une tâche média concurrents
+        ne s'écrasent jamais."""
+        add_spend(self.engine, session_id, sb)
 
     def recover_interrupted(self) -> int:
         """Au démarrage : un tour resté `running` (arrêt brutal) devient `failed`, son operation_id peut être rejoué."""
@@ -258,13 +262,12 @@ class TurnService:
             t.status, t.intent = status, intent
             t.usage = {"tokens": budget.tokens, "eur": round(budget.eur, 6)} if budget else {}
             s.add(t)
-            if sb is not None:
-                g = s.get(GameSession, session_id)
-                g.spent_tokens, g.spent_eur = sb.spent_tokens, sb.spent_eur
-                s.add(g)
             s.commit()
+        if sb is not None:
+            add_spend(self.engine, session_id, sb)
 
-    async def _play(self, req, ctx: CallContext, budget, roller, emit, actor: str, names: dict[str, str], intent, sb) -> None:
+    async def _play(self, req, ctx: CallContext, budget, roller, emit, actor: str, names: dict[str, str], intent, sb,
+                    state: dict[str, Any]) -> None:
         human = req.mode == "human_gm"
         scene = ""  # scene_context : fourni par l'intégrateur (hub/table) ; vide tant que ces services n'existent pas
         nreq = NarrationRequest(actor_name=req.actor_name, player_text=req.text, intent=intent.intent, lang=req.lang,
@@ -289,6 +292,38 @@ class TurnService:
         emit(Event("narration", {"text": narration.text, "lang": narration.lang, "visibility": narration.visibility},
                    narration.visibility))
         self.narrator.remember(ctx, nreq, narration)
+        refused = bool(nreq.resolution and nreq.resolution.refused)
+        if self.media and self.media.eligible(mode=req.mode, intent=intent.intent, refused=refused, narration=narration.text) \
+                and narration.visibility == "all":
+            state["media"] = narration.text
+
+    def _launch_media(self, state, req, turn_id, seq, ctx, limits) -> None:
+        """Après le tour (verrou relâché, flux fermé) : le directeur de scène tourne en tâche de fond, jamais attendu."""
+        if not (self.media and state.get("media") and state["status"] == "completed" and ctx is not None):
+            return
+        sb = state["sb"]
+        task = asyncio.create_task(self.media.run(
+            session_id=req.session_id, turn_id=turn_id, turn_seq=seq, narration=state["media"], lang=req.lang, ctx=ctx,
+            budget_limits=limits, spent_tokens=sb.spent_tokens, spent_eur=sb.spent_eur))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def drain(self) -> None:
+        """Attend les tâches de fond (tests, arrêt propre)."""
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+
+
+def add_spend(engine, session_id: str, sb: SessionBudget) -> None:
+    """Applique à la base la dépense de `sb` non encore persistée (delta depuis le dernier appel)."""
+    dt, de = sb.spent_tokens - sb.committed_tokens, sb.spent_eur - sb.committed_eur
+    if dt <= 0 and de <= 0:
+        return
+    with Session(engine) as s:
+        s.execute(update(GameSession).where(GameSession.id == session_id).values(
+            spent_tokens=GameSession.spent_tokens + dt, spent_eur=GameSession.spent_eur + de))
+        s.commit()
+    sb.committed_tokens, sb.committed_eur = sb.spent_tokens, sb.spent_eur
 
 
 def _hash(text: str) -> str:

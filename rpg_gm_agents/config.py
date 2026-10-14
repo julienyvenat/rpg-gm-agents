@@ -38,6 +38,12 @@ class Settings:
     env: str = "dev"
     timeout_s: float = 60.0
     base_urls: Mapping[str, str] = field(default_factory=dict)
+    media_mode: str = "off"  # off | images | images+speech : la génération de médias coûte, elle est désactivée par défaut
+    media_min_turns: int = 3  # au plus une image tous les N tours
+    media_max_per_session: int = 20
+    media_image_provider: str = "openrouter-image"
+    media_speech_provider: str = "openrouter-speech"
+    media_voice_id: str = "alloy"
 
     def model_for(self, role: str) -> str:
         if role not in ROLES:
@@ -86,7 +92,20 @@ class Settings:
         if min(limits.max_tokens_per_turn, limits.max_tokens_per_session) <= 0 or \
                 min(limits.max_eur_per_turn, limits.max_eur_per_session) <= 0:
             raise ConfigError("Budget limits must be positive", reason="bad_limits")
+        media = e.get("GM_AGENTS_MEDIA", "off").strip().lower()
+        if media not in ("off", "images", "images+speech"):
+            raise ConfigError("GM_AGENTS_MEDIA must be off, images or images+speech", reason="bad_media_mode")
+        try:
+            media_min, media_max = int(e.get("GM_AGENTS_MEDIA_MIN_TURNS", "3")), int(e.get("GM_AGENTS_MEDIA_MAX", "20"))
+        except ValueError:
+            raise ConfigError("Invalid media limit", reason="bad_limits") from None
+        if media_min < 1 or media_max < 0:
+            raise ConfigError("Invalid media limit", reason="bad_limits")
         return cls(
+            media_mode=media, media_min_turns=media_min, media_max_per_session=media_max,
+            media_image_provider=e.get("MEDIA_IMAGE_PROVIDER", "openrouter-image"),
+            media_speech_provider=e.get("MEDIA_SPEECH_PROVIDER", "openrouter-speech"),
+            media_voice_id=e.get("MEDIA_VOICE_ID", "alloy"),
             provider=provider,
             models={r: e[f"MODEL_{r.upper()}"].strip() for r in ROLES if e.get(f"MODEL_{r.upper()}", "").strip()},
             api_keys={p: e[f"{p.upper()}_API_KEY"] for p in ("openrouter", "openai", "gemini")

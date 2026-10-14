@@ -114,12 +114,26 @@ class World:
         self.rules = CallableBackend(rules_handler)
         self.chars = CallableBackend(self.characters.handler)
         self.codex = CallableBackend(lambda t, a, k: {"items": [], "total": 0})
-        self.media = CallableBackend(lambda t, a, k: {"job_id": str(uuid.uuid4()), "status": "queued"})
+        self.jobs: dict[str, dict[str, Any]] = {}
+        self.media = CallableBackend(self._media)
         self.registry = ToolRegistry({"rules": self.rules, "characters": self.chars, "codex": self.codex,
                                       "media": self.media},
                                      StaticTokenProvider({"rpg-rules": "T", "rpg-characters": "T", "rpg-codex": "T",
                                                           "rpg-codex:player": "TP", "rpg-media": "T"}),
                                      enable_planned=True)
+
+    def _media(self, tool: str, args: dict[str, Any], token: str | None):
+        """rpg-media factice : jobs en mémoire, styles, statut avançable par les tests (`world.jobs[id]['status']`)."""
+        if tool == "list_styles":
+            return {"items": [{"id": "dark-fantasy", "version": 1}, {"id": "watercolor", "version": 1}], "total": 2}
+        if tool in ("generate_image", "generate_speech"):
+            job = {"id": str(uuid.uuid4()), "status": "queued", "asset_ids": [], "error_code": None, "kind": tool}
+            self.jobs[job["id"]] = job
+            return dict(job)
+        if tool == "get_job":
+            job = self.jobs.get(args["ident"])
+            return dict(job) if job else ToolResult(False, {"error": {"code": "not_found"}}, "not_found")
+        return ToolResult(False, {"error": {"code": "not_found"}}, "not_found")
 
     def ctx(self, *pcs: str, view="player", turn_id="turn-1", **kw) -> CallContext:
         return CallContext(view=view, session_id="sess-1", turn_id=turn_id, campaign_ref="campaign/demo",

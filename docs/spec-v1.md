@@ -86,7 +86,7 @@ garanti :
 | `resolution.refused` | `code` (`insufficient_data`, `rule_citation_missing`…), sans effet ni jet supplémentaire |
 | `effect.applied` / `effect.rejected` | `effect_id`, `receipt` du MCP characters (+ `at_zero_hp` et `concentration_dc` pour des dégâts) ou `code` (`version_conflict`, `slot_unavailable`, `prerequisite_failed`, `state_not_initialized`…) |
 | `narration` | `text` (un seul événement final en v1 ; le flux `narration.delta` est reporté), `lang`, `visibility` |
-| `media.requested` | `job_id` (id du job media), `kind` (`image`/`speech`), `status=queued` ; non bloquant. Le client suit le job via `GET /sessions/{id}/media/{job_id}` (relai de `get_job`/`get_asset`, droits media conservés) ; seule cette route fait foi pour le résultat (`asset_id`) : le flux du tour est clos après `turn.completed`, aucun `media.ready` n'y est émis |
+| `media.requested` (journal du tour, ajouté APRÈS `turn.completed`) | `job_id`, `kind` (`image`/`speech`), `status`. Le directeur de scène tourne en tâche de fond une fois le tour terminé : il n'est jamais attendu et n'apparaît donc pas dans le flux SSE ; il se relit par `GET /sessions/{id}/turns/{turn_id}` et `GET /sessions/{id}/media[/{job_id}]` (relai de `get_job`, état final mémorisé, fichier chez rpg-media). `media.failed` (`code`) sinon |
 | `turn.completed` | `turn_id`, `usage` (jetons, coût estimé), `duration_ms` |
 | `error` | enveloppe d'erreur commune (§6) ; le flux se termine |
 
@@ -321,6 +321,8 @@ Prix par modèle : table de tarifs configurable ; coût inconnu → refus
 Limites assumées de l'arbitre v1 (ne pas les raconter comme faites) : attaques de PNJ/monstres contre les PJ, résistances/vulnérabilités/immunités, PV temporaires, mort instantanée, jets de mort et stabilisation, retrait d'un état, concentration (le DD `max(10, dégâts/2)` est fourni dans le reçu mais le suivi de la concentration n'existe pas), objets/munitions consommés, ressources de classe et repos, PV des PNJ (le code orchestrateur peut en fournir un `scene_context`). Le banc (tâche 10) mesure la fidélité SRD du vrai modèle sur ces situations. Conséquences pour l'orchestrateur (tâche 06) : la narration ne présente jamais comme faite une consommation d'objet ou un effet PNJ non appliqué (elle part des `effect.applied`), et le service annonce un mode « résolutions isolées » (pas de combat suivi tant que rpg-table n'existe pas).
 
 Limites d'exploitation v1 : un seul processus (le verrou « un tour actif par session » est en mémoire ; en multi-workers seules les contraintes uniques en base protègent) ; au plus 5 sessions ouvertes par campagne ; un tour interrompu par un arrêt brutal est marqué `failed` (`turn_interrupted`) au redémarrage et son `operation_id` rejouable ; la dépense est persistée en cours de tour (après routeur, arbitre, narrateur).
+
+Médias (v1) : désactivés par défaut (`GM_AGENTS_MEDIA=off`), `images` ou `images+speech` ; images de type `scene` seulement (portraits/battlemaps hors v1) ; jamais pour un tour `human_gm`, refusé, système ou hors-jeu, ni pour une narration courte ; au plus une image tous les `GM_AGENTS_MEDIA_MIN_TURNS` (3) tours et `GM_AGENTS_MEDIA_MAX` (20) par session ; la dépense LLM du directeur est comptée dans le budget de session (écritures par delta atomique) ; un échec de média n'affecte ni le tour ni la session.
 
 ## 13. Questions ouvertes (non bloquantes, défaut retenu)
 

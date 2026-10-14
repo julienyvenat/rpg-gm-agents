@@ -12,7 +12,7 @@ from sqlalchemy import func
 from sqlmodel import Session, select
 
 from rpg_gm_agents.auth import Principal, require_member
-from rpg_gm_agents.db import GameSession, Turn, utcnow
+from rpg_gm_agents.db import GameSession, MediaRequest, Turn, utcnow
 from rpg_gm_agents.errors import Conflict, Forbidden, GMError, NotFound, UpstreamUnavailable, ValidationFailed
 from rpg_gm_agents.mcp_clients.tokens import unverified_claims
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
@@ -68,6 +68,23 @@ class TurnBody(Strict):
     lang: Optional[Literal["en", "fr"]] = None
     mode: Literal["ai_gm", "human_gm"] = "ai_gm"
     operation_id: uuid.UUID
+
+
+class MediaOut(Strict):
+    job_id: str
+    turn_id: str
+    kind: str
+    status: str
+    asset_ids: list[str]
+    error_code: Optional[str]
+    created_at: datetime
+
+
+class MediaPage(Strict):
+    items: list[MediaOut]
+    total: int
+    limit: int
+    offset: int
 
 
 class TurnSummary(Strict):
@@ -232,5 +249,51 @@ def build_router(svc: Services) -> APIRouter:
             items = [TurnSummary(id=t.id, seq=t.seq, status=t.status, intent=t.intent, created_at=t.created_at)
                      for t in rows]
         return TurnPage(items=items, total=total, limit=limit, offset=offset)
+
+    def media_out(m) -> MediaOut:
+        return MediaOut(job_id=m.job_id, turn_id=m.turn_id, kind=m.kind, status=m.status, asset_ids=list(m.asset_ids or []),
+                        error_code=m.error_code, created_at=m.created_at)
+
+    @r.get("/sessions/{session_id}/media", response_model=MediaPage)
+    async def list_media(session_id: str, p: P, limit: Annotated[int, Query(ge=1, le=200)] = 50,
+                         offset: Annotated[int, Query(ge=0)] = 0):
+        p.require_scope("gm-agents:turn")
+        g = load(session_id)
+        await require_member(p, g.campaign_ref, svc.membership, live=False)
+        with Session(svc.engine) as s:
+            total = s.exec(select(func.count()).select_from(MediaRequest).where(MediaRequest.session_id == session_id)).one()
+            rows = s.exec(select(MediaRequest).where(MediaRequest.session_id == session_id)
+                          .order_by(MediaRequest.id).offset(offset).limit(limit)).all()
+            items = [media_out(m) for m in rows]
+        return MediaPage(items=items, total=total, limit=limit, offset=offset)
+
+    @r.get("/sessions/{session_id}/media/{job_id}", response_model=MediaOut)
+    async def get_media(session_id: str, job_id: str, p: P):
+        """Statut d'un média demandé pour la session (relai de `get_job`). Le fichier se récupère chez rpg-media."""
+        p.require_scope("gm-agents:turn")
+        g = load(session_id)
+        await require_member(p, g.campaign_ref, svc.membership, live=False)
+        with Session(svc.engine) as s:
+            m = s.exec(select(MediaRequest).where(MediaRequest.session_id == session_id,
+                                                  MediaRequest.job_id == job_id)).first()
+            if m is None:
+                raise NotFound("Not found")
+            s.expunge(m)
+        if m.status not in ("done", "failed"):  # état final : plus d'appel amont
+            ctx = CallContext(view="gm", session_id=session_id, campaign_ref=g.campaign_ref, universe_ref=g.universe_ref,
+                              edition_id=g.edition_id, lang=g.lang)
+            res = await svc.registry.call(ENGINE, "get_job", {"ident": job_id}, ctx)
+            if res.ok and res.data.get("status") in ("queued", "running", "done", "failed"):
+                with Session(svc.engine) as s:
+                    row = s.get(MediaRequest, m.id)
+                    row.status = res.data["status"]
+                    row.asset_ids = [a for a in res.data.get("asset_ids", []) if isinstance(a, str)][:20]
+                    row.error_code = res.data.get("error_code") if isinstance(res.data.get("error_code"), str) else None
+                    s.add(row)
+                    s.commit()
+                    s.refresh(row)
+                    m = row
+                    s.expunge(m)
+        return media_out(m)
 
     return r

@@ -35,7 +35,12 @@ class SessionBudget:
     spent_eur: float = 0.0
     reserved_tokens: int = 0
     reserved_eur: float = 0.0
+    committed_tokens: int = field(default=0)  # part déjà persistée en base (voir turns.add_spend)
+    committed_eur: float = field(default=0.0)
     _turn: "TurnBudget | None" = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        self.committed_tokens, self.committed_eur = self.spent_tokens, self.spent_eur  # l'état initial vient de la base
 
     def new_turn(self) -> "TurnBudget":
         self._turn = TurnBudget(self)

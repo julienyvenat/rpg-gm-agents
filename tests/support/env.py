@@ -53,7 +53,7 @@ def action_script(pc, narration="Elarion encaisse le coup."):
 
 
 class Env:
-    def __init__(self, tmp_path, script=None, *, delay=0.0, limits=None, env="dev", members=None, **svc_kw):
+    def __init__(self, tmp_path, script=None, *, delay=0.0, limits=None, env="dev", members=None, settings_over=None, **svc_kw):
         self.issuer = TestIssuer()
         self.jwks_file = self.issuer.write_jwks(tmp_path / "jwks.json")
         self.world = World()
@@ -62,7 +62,8 @@ class Env:
         self.provider = FakeProvider(script or [], delay=delay)
         self.settings = Settings(provider="fake", env=env if env == "dev" else "dev",
                                  limits=limits or Limits(max_tokens_per_turn=100_000, max_tokens_per_session=1_000_000,
-                                                         max_eur_per_turn=1.0, max_eur_per_session=10.0))
+                                                         max_eur_per_turn=1.0, max_eur_per_session=10.0),
+                                 **(settings_over or {}))
         table = members if members is not None else {("user/mj", CAMPAIGN): "gm", ("user/ana", CAMPAIGN): "player",
                                                      ("user/bob", CAMPAIGN): "player"}
         self.membership = StaticMembership(table)
@@ -84,6 +85,11 @@ class Env:
             auth=Authenticator(JwksProvider(file=self.jwks_file), issuer=ISSUER, development=True), **svc_kw)
         self.app = create_app(self.services)
         self.client = TestClient(self.app)
+        self.client.__enter__()  # boucle persistante : les tâches de fond (médias) survivent entre les requêtes
+
+    def drain(self) -> None:
+        """Attend les tâches de fond du service."""
+        self.client.portal.call(self.services.turns.drain)
 
     def token(self, who="mj", scope=("gm-agents:turn",), **kw):
         sub = f"user/{who}"

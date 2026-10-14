@@ -87,6 +87,22 @@ class MemorySummary(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class MediaRequest(SQLModel, table=True):
+    """Média demandé à rpg-media pour un tour (asynchrone : le tour n'attend jamais le média)."""
+
+    __tablename__ = "media_request"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    session_id: str = Field(foreign_key="game_session.id", index=True)
+    turn_id: str = Field(index=True)
+    turn_seq: int = 0
+    job_id: str = Field(index=True)
+    kind: str  # image | speech
+    status: str = "queued"  # queued | running | done | failed
+    asset_ids: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    error_code: Optional[str] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class ToolTraceRow(SQLModel, table=True):
     __tablename__ = "tool_trace"
     id: Optional[int] = Field(default=None, primary_key=True)
