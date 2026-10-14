@@ -13,6 +13,7 @@ from sqlalchemy import func
 from sqlmodel import Session, select
 
 from rpg_gm_agents.auth import Principal, require_member
+from rpg_gm_agents.consult import ConsultService
 from rpg_gm_agents.db import GameSession, MediaRequest, Turn, utcnow
 from rpg_gm_agents.errors import Conflict, Forbidden, GMError, NotFound, UpstreamUnavailable, ValidationFailed
 from rpg_gm_agents.mcp_clients.tokens import unverified_claims
@@ -87,6 +88,20 @@ class MediaPage(Strict):
     total: int
     limit: int
     offset: int
+
+
+class ConsultBase(Strict):
+    session_id: str = Field(min_length=1, max_length=64)
+    text: str = Field(min_length=1, max_length=2000)
+    lang: Optional[Literal["en", "fr"]] = None
+
+
+class ConsultArbiter(ConsultBase):
+    actor_ref: str = Field(pattern=CHAR_REF)
+
+
+class ConsultNarrator(ConsultBase):
+    scene_context: str = Field(default="", max_length=1500)
 
 
 class TurnSummary(Strict):
@@ -252,6 +267,29 @@ def build_router(svc: Services) -> APIRouter:
             items = [TurnSummary(id=t.id, seq=t.seq, status=t.status, intent=t.intent, created_at=t.created_at)
                      for t in rows]
         return TurnPage(items=items, total=total, limit=limit, offset=offset)
+
+    consult = ConsultService(svc)
+
+    async def gm_session(body: ConsultBase, p: Principal) -> GameSession:
+        p.require_scope("gm-agents:consult")
+        g = load(body.session_id)
+        await require_member(p, g.campaign_ref, svc.membership, need_gm=True)  # MJ de la campagne, appartenance courante
+        return g
+
+    @r.post("/consult/arbiter")
+    async def consult_arbiter(body: ConsultArbiter, p: P):
+        g = await gm_session(body, p)
+        return await consult.arbiter(g.id, p.sub, body.actor_ref, body.text, body.lang)
+
+    @r.post("/consult/narrator")
+    async def consult_narrator(body: ConsultNarrator, p: P):
+        g = await gm_session(body, p)
+        return await consult.narrator(g.id, p.sub, body.text, body.lang, body.scene_context)
+
+    @r.post("/consult/scene")
+    async def consult_scene(body: ConsultBase, p: P):
+        g = await gm_session(body, p)
+        return await consult.scene(g.id, p.sub, body.text, body.lang)
 
     def media_out(m) -> MediaOut:
         return MediaOut(job_id=m.job_id, turn_id=m.turn_id, kind=m.kind, status=m.status, asset_ids=list(m.asset_ids or []),

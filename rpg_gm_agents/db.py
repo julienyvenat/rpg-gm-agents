@@ -103,6 +103,20 @@ class MediaRequest(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class ConsultLog(SQLModel, table=True):
+    """Trace d'une consultation du MJ humain (jamais le contenu : seulement le type, un hash et la dépense)."""
+
+    __tablename__ = "consult_log"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    session_id: str = Field(foreign_key="game_session.id", index=True)
+    kind: str  # arbiter | narrator | scene
+    actor_sub: str
+    input_hash: str
+    tokens: int = 0
+    eur: float = 0.0
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class ToolTraceRow(SQLModel, table=True):
     __tablename__ = "tool_trace"
     id: Optional[int] = Field(default=None, primary_key=True)
