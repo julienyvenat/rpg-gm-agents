@@ -342,7 +342,7 @@ def test_refused_rejected_and_pc_names_in_facts_and_prompt():
     events[1] = Event("effect.rejected", {"effect_id": "a0.e1", "code": "version_conflict"})
     events.append(Event("effect.rejected", {"effect_id": "a0.e3", "code": "slot_unavailable"}))
     f = facts_for(NarrationRequest("Elarion", "x", resolution=res, effect_events=events, pc_names={"pc-uuid": "Elarion"}))
-    assert f["outcome_recorded"] is False and f["success"] is None  # succès neutralisé : une conséquence n'est pas enregistrée
+    assert f["all_effects_applied"] is False and f["success"] is True  # jugement par effet : le succès reste, l'effet rejeté non
     assert [e["target"] for e in f["effects"]] == ["Elarion", "Elarion", "Gobelin", "Elarion"]
     assert f["effects"][1]["reason"] == "technical" and f["effects"][3]["reason"] == "in_fiction"
     assert "version_conflict" not in json.dumps(f) and "slot_unavailable" not in json.dumps(f)  # codes jamais donnés au modèle
@@ -392,3 +392,16 @@ def test_memory_feeds_a_second_turn_for_continuity():
     run(n.narrate(NarrationRequest("Elarion", "Je franchis le seuil"), ctx, budget))
     second_prompt = prov.requests[1].messages[1].content
     assert "J'ouvre la porte" in second_prompt and "Premier." in second_prompt  # l'historique existe enfin
+
+
+def test_mixed_applied_and_rejected_keeps_the_downed_pc_in_facts_and_memory():
+    from rpg_gm_agents.agents.narrator import Narration
+    res, events = resolution_with_effects()  # e0 appliqué (0 PV), e1 rejeté version_conflict
+    req = NarrationRequest("Elarion", "j'attaque", resolution=res, effect_events=events, pc_names={"pc-uuid": "Elarion"})
+    f = facts_for(req)
+    assert f["effects"][0]["state"] == "applied" and f["effects"][0]["at_zero_hp"] is True
+    assert f["effects"][1]["state"] == "rejected" and "arbiter_note_unverified" in f and "summary" not in f
+    n, ctx, budget, prov, mem, w, sid = narrator_setup([], planned=False)
+    n.remember(ctx, req, Narration("Elarion s'effondre.", "fr", "all"))
+    lines = mem.context(sid, "player").lines
+    assert any(l.startswith("system: [applied] damage {'amount': 4} on Elarion, hp now 0") for l in lines)

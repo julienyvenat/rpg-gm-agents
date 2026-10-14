@@ -24,9 +24,9 @@ Toute la table lit : narre à la TROISIÈME personne en nommant les personnages,
 
 MÉCANIQUE (strict) — raconte uniquement ce que disent les FAITS DU TOUR
 - Reprends les chiffres des faits, n'en invente aucun ; ne cite ni règles, ni jets bruts, ni outils : une narration, pas un compte rendu.
-- Un effet `rejected` n'a PAS eu lieu : ne raconte ni la blessure, ni l'effet. Si `outcome_recorded` est faux, la conséquence n'est pas
-  enregistrée : ne décris aucun résultat chiffré. Raison `in_fiction` : raconte l'échec en fiction (le sort s'éteint, le geste avorte) ;
-  raison `technical` : n'en parle pas, décris seulement l'élan de l'action.
+- Chaque effet est jugé séparément : un effet `applied` est vrai et se raconte (ex. personnage à terre) ; un effet `rejected` n'a PAS eu
+  lieu : ne raconte ni sa blessure, ni son effet. Raison `in_fiction` : raconte l'échec en fiction (le sort s'éteint, le geste avorte) ;
+  raison `technical` : n'en parle pas. `arbiter_note_unverified` est une note indicative, jamais un fait : seuls les effets comptent.
 - Un effet `untracked` (PNJ/monstre) : tu peux évoquer qu'il est touché, mais jamais sa mort, sa guérison ni un état durable.
 - À 0 PV (`at_zero_hp`) : le personnage est à terre, hors de combat, son sort incertain ; ne tranche pas la mort.
 - Une menace ou une contre-attaque ennemie peut être suggérée, jamais résolue : elle n'inflige aucun dégât.
@@ -111,8 +111,8 @@ def facts_for(req: NarrationRequest) -> dict[str, Any]:
             r = ev.data.get("receipt", {})
             item.update(hp_current=r.get("hp_current"), at_zero_hp=r.get("at_zero_hp"))
         effects.append(item)
-    facts.update(action=res.action_type, success=res.success if recorded else None, outcome_recorded=recorded,
-                 summary=res.summary,
+    facts.update(action=res.action_type, success=res.success, all_effects_applied=recorded,
+                 arbiter_note_unverified=res.summary,
                  rolls=[{"reason": r.reason, "total": r.total, "natural": r.natural, "crit": r.crit} for r in res.rolls],
                  effects=effects)
     return facts
@@ -181,7 +181,13 @@ class Narrator:
         self.memory.append(ctx.session_id, "gm", narration.text, visibility=expected, turn_id=ctx.turn_id)
         res = req.resolution
         if res is not None and not res.refused:
+            applied = {ev.data["effect_id"]: ev for ev in req.effect_events if ev.event == "effect.applied"}
             for e in res.effects:
                 if not e.applicable:  # état PNJ non suivi : on le dit pour qu'un « blessé » ne devienne pas un fait durable
                     self.memory.append(ctx.session_id, "system", f"[untracked, state unknown] {e.kind} on {e.target}",
                                        visibility=expected, turn_id=ctx.turn_id)
+                elif e.effect_id in applied:  # fait vérifié : survit au résumé (« PARTY STATE »)
+                    rc = applied[e.effect_id].data.get("receipt", {})
+                    self.memory.append(ctx.session_id, "system",
+                                       f"[applied] {e.kind} {e.params} on {req.pc_names.get(e.target, 'a player character')}, "
+                                       f"hp now {rc.get('hp_current')}", visibility=expected, turn_id=ctx.turn_id)
