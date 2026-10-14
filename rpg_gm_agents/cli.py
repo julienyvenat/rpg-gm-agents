@@ -28,7 +28,7 @@ def main(argv: list[str] | None = None) -> int:
         uvicorn.run(create_app(), host=args.host, port=args.port)
     elif args.cmd == "mcp":
         from rpg_gm_agents.mcp.server import create_mcp
-        create_mcp().run("stdio")
+        create_mcp(transport="stdio").run("stdio")
     elif args.cmd == "bench":
         import json
         import pathlib

@@ -204,9 +204,9 @@ Transport `/mcp` (HTTP streamable) et stdio `rpg-gm-agents mcp`.
 | `consult_arbiter` | lecture : propose une résolution citée, ne modifie rien |
 | `consult_narrator` | lecture : propose une narration |
 | `suggest_scene` | lecture : propose médias/mise en scène |
-| `generate_content` | crée un **brouillon local** (`GenerationJob`), jamais écrit dans codex ni publié |
+| `generate_content` (`campaign_ref`, `universe_ref`, `edition_id`, `instruction`, `lang`, `size`, `wait_seconds` 0..30) | crée un **brouillon local** (`GenerationJob`), jamais écrit dans codex ni publié ; renvoie `job_id`/statut et, si prêt dans le délai, `draft` + `draft_hash` |
 
-Descriptions rédigées pour un agent MJ. Erreurs métier `isError=true` avec
+Les outils délèguent en processus à l'API REST (une seule voie d'authentification/validation/autorisation) : Bearer HTTP transmis tel quel, ou fichier privé `RPG_TOKEN_FILE` relu avant chaque outil en stdio. `consult_arbiter` ajoute `sources` (référence, édition, licence, attribution, mention des modifications). Aucun outil d'écriture n'existe. Descriptions rédigées pour un agent MJ. Erreurs métier `isError=true` avec
 code commun. Attribution (`license`, `attribution`/`sources`) dans chaque
 résultat qui cite des règles ou du lore.
 

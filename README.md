@@ -21,3 +21,10 @@ python3.10 -m venv .venv
 
 ## Banc d'évaluation
 `rpg-gm-agents bench` : 16 situations rejouables, vérifications par code, rapport comparatif modèle/prompt. Voir [docs/bench.md](docs/bench.md).
+
+## Serveur MCP
+Outils `consult_arbiter`, `consult_narrator`, `suggest_scene`, `generate_content` (+ `service_info` public), HTTP `/mcp` ou stdio :
+```sh
+RPG_TOKEN_FILE=/chemin/prive/gm-agents.token rpg-gm-agents mcp
+```
+Les outils consultent seulement (rien n'est appliqué), réservés au MJ de la campagne (scopes `gm-agents:consult`, `gm-agents:generate`).

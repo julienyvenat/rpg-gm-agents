@@ -12,7 +12,8 @@ from rpg_gm_agents.mcp.server import create_mcp
 
 
 def create_app(services=None) -> FastAPI:
-    mcp = create_mcp()
+    holder: dict = {}
+    mcp = create_mcp(lambda: holder["app"])
     allowed_hosts = ["localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*", "[::1]", "[::1]:*"]
     allowed_hosts.extend(h.strip() for h in os.environ.get("GM_AGENTS_ALLOWED_HOSTS", "").split(",") if h.strip())
     mcp_app = mcp.streamable_http_app(json_response=True, stateless_http=True,
@@ -31,6 +32,7 @@ def create_app(services=None) -> FastAPI:
 
     app = FastAPI(title="rpg-gm-agents", version="0.1.0", docs_url="/api/docs", redoc_url=None,
                   openapi_url="/api/openapi.json", lifespan=lifespan)
+    holder["app"] = app
     app.state.mcp = mcp
     install_errors(app)
     from rpg_gm_agents.api.routes import build_router
