@@ -9,6 +9,7 @@ description = "Service rpg-gm-agents de la plateforme JDR (API REST, MCP)"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "PyJWT[crypto]>=2.8",
     "fastapi>=0.110",
     "uvicorn>=0.29",
     "sqlmodel>=0.0.16",
