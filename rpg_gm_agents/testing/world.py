@@ -60,9 +60,9 @@ class FakeCharacters:
         self.conflicts_to_inject = 0
         self.ops: list[tuple[str, dict]] = []
 
-    def add_pc(self, name="Elarion", hp=20, ac=15, mods=None, slots=None, state=True) -> str:
+    def add_pc(self, name="Elarion", hp=20, ac=15, mods=None, slots=None, state=True, campaign_ref="campaign/demo") -> str:
         ident = str(uuid.uuid4())
-        self.sheets[ident] = {"id": f"character/{ident}", "name": name, "version": 2 if state else 1,
+        self.sheets[ident] = {"id": f"character/{ident}", "name": name, "campaign_ref": campaign_ref, "version": 2 if state else 1,
                               "data": {"class": "wizard", "level": 5},
                               "derived": {"armor_class": ac, "hp_max": hp, "proficiency_bonus": 3,
                                           "ability_modifiers": mods or {"str": 0, "dex": 2, "con": 2, "int": 4, "wis": 1,

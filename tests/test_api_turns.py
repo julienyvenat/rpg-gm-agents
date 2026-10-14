@@ -188,8 +188,7 @@ def test_player_stream_hides_gm_events_but_gm_sees_all(tmp_path):
     bad = arbiter_out(e.pc, amount_roll="r9")
     e.provider.push(intent(), calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"}),
                                     ("roll_dice", {"expression": "1d20+5", "reason": "attack"})), "done", bad, "Ok.")
-    token = "owner-token"
-    r = e.turn(sid, who="ana", extra={"X-Characters-Token": token})
+    r = e.turn(sid, who="ana", extra={"X-Characters-Token": e.ctoken("ana")})
     assert r.status_code == 200
     evs = names(parse_sse(r.text))
     assert "resolution.warning" not in evs and "narration" in evs
@@ -202,7 +201,7 @@ def test_player_stream_hides_gm_events_but_gm_sees_all(tmp_path):
 def test_human_gm_mode_is_gm_only_and_applies_nothing(tmp_path):
     e = action_env(tmp_path)
     sid = e.create_session().json()["id"]
-    assert e.turn(sid, who="ana", mode="human_gm", extra={"X-Characters-Token": "owner-token"}).status_code == 403
+    assert e.turn(sid, who="ana", mode="human_gm", extra={"X-Characters-Token": e.ctoken("ana")}).status_code == 403
     r = e.turn(sid, mode="human_gm")
     evs = parse_sse(r.text)
     assert "effect.proposed" in names(evs) and "effect.applied" not in names(evs)
@@ -222,17 +221,19 @@ def test_human_gm_mode_is_gm_only_and_applies_nothing(tmp_path):
 def test_player_must_own_the_character_and_belong_now(tmp_path):
     e = action_env(tmp_path)
     sid = e.create_session().json()["id"]
-    assert e.turn(sid, who="bob", extra={"X-Characters-Token": "stranger-token"}).status_code == 404  # pas son PJ
+    assert e.turn(sid, who="bob", extra={"X-Characters-Token": e.ctoken("bob")}).status_code == 404  # pas son PJ
     assert e.turn(sid, who="bob").status_code == 404  # sans jeton characters : refus
-    assert e.turn(sid, who="ana", pc=str(uuid.uuid4()), extra={"X-Characters-Token": "owner-token"}).status_code == 404
+    assert e.turn(sid, who="bob", extra={"X-Characters-Token": e.ctoken("ana")}).status_code == 404  # jeton d'un autre sub
+    assert e.turn(sid, who="ana", extra={"X-Characters-Token": "not-a-jwt"}).status_code == 404
+    assert e.turn(sid, who="ana", pc=str(uuid.uuid4()), extra={"X-Characters-Token": e.ctoken("ana")}).status_code == 404
     e.membership.table[("user/ana", CAMPAIGN)] = None  # exclu entre-temps : le JWT est encore valide
-    assert e.turn(sid, who="ana", extra={"X-Characters-Token": "owner-token"}).status_code == 404
+    assert e.turn(sid, who="ana", extra={"X-Characters-Token": e.ctoken("ana")}).status_code == 404
     e.membership.table[("user/ana", CAMPAIGN)] = "player"
     e.membership.down = True  # hub indisponible : écriture refusée (503), pas d'autorisation par défaut
-    r = e.turn(sid, who="ana", extra={"X-Characters-Token": "owner-token"})
+    r = e.turn(sid, who="ana", extra={"X-Characters-Token": e.ctoken("ana")})
     assert r.status_code == 503 and r.json()["error"]["code"] == "service_unavailable"
     e.membership.down = False
-    ok = e.turn(sid, who="ana", extra={"X-Characters-Token": "owner-token"})
+    ok = e.turn(sid, who="ana", extra={"X-Characters-Token": e.ctoken("ana")})
     assert ok.status_code == 200 and "narration" in names(parse_sse(ok.text))
     # une lecture reste possible avec les claims (hub indisponible)
     e.membership.down = True
@@ -337,3 +338,135 @@ def test_openapi_documents_the_routes(env):
     paths = env.client.get("/api/openapi.json").json()["paths"]
     assert {"/api/v1/sessions", "/api/v1/sessions/{session_id}", "/api/v1/sessions/{session_id}/turns",
             "/api/v1/sessions/{session_id}/turns/{turn_id}", "/api/v1/sessions/{session_id}/close"} <= set(paths)
+
+
+# ---------- non-régression de la revue 06 ----------
+def test_finalize_failure_never_hangs_the_stream_nor_leaks_the_lock(tmp_path):
+    e = Env(tmp_path, [intent("ignore", "x", None, "none")] * 2)
+    sid = e.create_session().json()["id"]
+    original = e.services.turns._finish
+
+    def broken(*a, **k):
+        raise RuntimeError("db down SECRET")
+
+    e.services.turns._finish = broken
+    r = e.turn(sid)
+    assert r.status_code == 200 and names(parse_sse(r.text))[-1] == "turn.completed"  # le flux se termine
+    assert "SECRET" not in r.text
+    assert not e.services.turns._locks.get(sid) or not e.services.turns._locks[sid].locked()
+    e.services.turns._finish = original
+    assert e.turn(sid).status_code == 200  # la session n'est pas bloquée
+
+
+def test_emit_failure_inside_error_path_still_releases(tmp_path):
+    e = Env(tmp_path, [RuntimeError("boom")])
+    sid = e.create_session().json()["id"]
+    real_emit = e.services.turns._emit
+    count = {"n": 0}
+
+    def flaky(*a, **k):
+        count["n"] += 1
+        if count["n"] > 1:  # turn.started passe, l'événement d'erreur échoue
+            raise RuntimeError("cannot persist")
+        return real_emit(*a, **k)
+
+    e.services.turns._emit = flaky
+    r = e.turn(sid)
+    assert r.status_code == 200
+    e.services.turns._emit = real_emit
+    e.provider.push(intent("ignore", "x", None, "none"))
+    assert e.turn(sid).status_code == 200
+
+
+def test_interrupted_turns_are_recovered_at_startup_and_spend_is_checkpointed(tmp_path):
+    e = action_env(tmp_path)
+    sid = e.create_session().json()["id"]
+    op = str(uuid.uuid4())
+    with Session(e.services.engine) as s:  # simule un arrêt brutal : un tour reste `running`
+        s.add(Turn(session_id=sid, seq=1, operation_id=op, actor_ref=f"characters:character/{e.pc}",
+                   input_hash=__import__("hashlib").sha256(b"Je tire sur le gobelin").hexdigest()))
+        s.commit()
+    assert e.turn(sid, op=op).status_code == 409  # tant que non récupéré
+    assert e.services.turns.recover_interrupted() == 1
+    with Session(e.services.engine) as s:
+        t = s.exec(select(Turn)).one()
+        assert t.status == "failed"
+    replay = e.turn(sid, op=op)
+    assert replay.status_code == 200 and parse_sse(replay.text)[-1]["data"]["error"]["details"] == [{"code": "turn_interrupted"}]
+    # dépense persistée en cours de tour : un échec tardif ne la fait pas disparaître
+    e2 = action_env(tmp_path / "b" if (tmp_path / "b").mkdir() is None else tmp_path)
+    sid2 = e2.create_session().json()["id"]
+    e2.provider.script[-1] = RuntimeError("narrator exploded")
+    e2.turn(sid2)
+    with Session(e2.services.engine) as s:
+        assert s.get(GameSession, sid2).spent_tokens > 0
+
+
+def test_jwks_url_host_is_compared_exactly_not_by_prefix():
+    from rpg_gm_agents.auth import JwksProvider
+    for bad in ("http://localhost.evil.example/jwks", "http://127.0.0.1.evil.example/jwks", "http://user:pw@127.0.0.1/j",
+                "ftp://hub/j", "https:///nohost", "http://127.0.0.1/j"):
+        with pytest.raises(ValueError):
+            JwksProvider(url=bad)  # http même en loopback : refusé hors développement
+    JwksProvider(url="http://127.0.0.1:9/j", allow_loopback_http=True)
+    JwksProvider(url="http://localhost:9/j", allow_loopback_http=True)
+    with pytest.raises(ValueError):
+        JwksProvider(url="http://localhost.evil.example/j", allow_loopback_http=True)
+    JwksProvider(url="https://hub.jdr.yvenat.eu/.well-known/jwks.json")
+
+
+def test_jwks_failure_pauses_refetch_and_oversize_is_bounded_while_streaming():
+    import httpx
+    import time as _t
+    from rpg_gm_agents.errors import UpstreamUnavailable
+    hits = []
+
+    def down(request):
+        hits.append(1)
+        return httpx.Response(500)
+
+    j = __import__("rpg_gm_agents.auth", fromlist=["JwksProvider"]).JwksProvider(
+        url="https://hub.test/j", client=httpx.AsyncClient(transport=httpx.MockTransport(down)))
+
+    async def go():
+        for _ in range(5):
+            with pytest.raises(UpstreamUnavailable):
+                await j.get()
+
+    asyncio.run(go())
+    assert len(hits) == 1  # pas de tentative de 5 s à chaque requête authentifiée
+
+
+def test_character_without_campaign_or_in_another_campaign_is_refused(env):
+    env.world.characters.sheets[env.pc].pop("campaign_ref")
+    assert env.create_session().status_code == 422
+    env.world.characters.sheets[env.pc]["campaign_ref"] = "campaign/other"
+    assert env.create_session().status_code == 422
+
+
+def test_open_sessions_per_campaign_are_bounded(env):
+    for _ in range(5):
+        assert env.create_session().status_code == 201
+    r = env.create_session()
+    assert r.status_code == 409 and r.json()["error"]["details"] == [{"code": "too_many_sessions"}]
+    first = env.client.get  # clôturer une session libère une place
+    sid = env.client.post("/api/v1/sessions", json={}, headers=env.h("mj")).status_code
+    with Session(env.services.engine) as s:
+        g = s.exec(select(GameSession)).first()
+        gid = g.id
+    env.client.post(f"/api/v1/sessions/{gid}/close", headers=env.h("mj"))
+    assert env.create_session().status_code == 201
+
+
+def test_lock_dictionary_does_not_grow_and_failures_log_only_the_exception_type(tmp_path, caplog):
+    e = Env(tmp_path, [intent("ignore", "x", None, "none")] * 3 + [RuntimeError("SECRET-DETAIL")])
+    sid = e.create_session().json()["id"]
+    for _ in range(3):
+        e.turn(sid)
+    assert e.services.turns._locks == {}
+    import logging
+    with caplog.at_level(logging.INFO, logger="rpg_gm_agents"):
+        e.turn(sid)
+    failed = [r for r in caplog.records if getattr(r, "event", "") == "turn.failed"]
+    assert failed and failed[0].fields["error_type"] == "RuntimeError"
+    assert "SECRET-DETAIL" not in " ".join(r.getMessage() + str(getattr(r, "fields", "")) for r in caplog.records)

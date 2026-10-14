@@ -13,11 +13,13 @@ from sqlmodel import Session, select
 
 from rpg_gm_agents.auth import Principal, require_member
 from rpg_gm_agents.db import GameSession, Turn, utcnow
-from rpg_gm_agents.errors import Conflict, Forbidden, NotFound, UpstreamUnavailable, ValidationFailed
+from rpg_gm_agents.errors import Conflict, Forbidden, GMError, NotFound, UpstreamUnavailable, ValidationFailed
+from rpg_gm_agents.mcp_clients.tokens import unverified_claims
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.services import Services
 from rpg_gm_agents.turns import TurnRequest, character_id
 
+MAX_OPEN_SESSIONS = 5
 CAMPAIGN = r"^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$"
 UNIVERSE = r"^universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$"
 EDITION = r"^[a-z0-9][a-z0-9._-]{0,63}$"
@@ -127,9 +129,14 @@ def build_router(svc: Services) -> APIRouter:
             res = await svc.registry.call(ENGINE, "get_character", {"ident": cid}, ctx)
             if not res.ok:
                 raise NotFound("Not found")
-            if res.data.get("campaign_ref") not in (None, body.campaign_ref):
-                raise ValidationFailed("A character belongs to another campaign")
+            if res.data.get("campaign_ref") != body.campaign_ref:  # égalité stricte : PJ sans campagne refusé
+                raise ValidationFailed("A character must belong to the session campaign")
             names[cid] = str(res.data.get("name") or "Character")[:60]
+        with Session(svc.engine) as s:
+            open_count = s.exec(select(func.count()).select_from(GameSession).where(
+                GameSession.campaign_ref == body.campaign_ref, GameSession.status == "open")).one()
+        if open_count >= MAX_OPEN_SESSIONS:  # borne le budget cumulé qu'un MJ peut engager
+            raise Conflict("Too many open sessions for this campaign", reason="too_many_sessions")
         lim = svc.settings.limits
         if body.seed is not None and svc.settings.env != "dev":
             raise Forbidden("A fixed seed is only allowed in development")
@@ -169,6 +176,11 @@ def build_router(svc: Services) -> APIRouter:
     async def owns(p: Principal, cid: str, user_token: str | None, request_id: str) -> bool:
         backend = svc.registry.backend("characters")
         if backend is None or not user_token:
+            return False
+        try:
+            if unverified_claims(user_token).get("sub") != p.sub:  # le jeton characters doit être celui du même utilisateur
+                return False
+        except GMError:
             return False
         res = await backend.call("get_character", {"ident": cid}, token=user_token, request_id=request_id)
         return res.ok and ("derived" in res.data or "state" in res.data)  # vue complète = propriétaire (ou MJ)

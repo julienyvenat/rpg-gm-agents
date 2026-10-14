@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 SERVICE = "rpg-gm-agents"
 # Liste blanche : aucun header, corps, prompt ou secret ne passe.
 ALLOWED = {"request_id", "method", "route", "status", "duration_ms", "session_id", "turn_id", "role", "model",
-           "tokens_in", "tokens_out", "cost_eur", "tool", "ok", "code", "upstream", "error_code"}
+           "tokens_in", "tokens_out", "cost_eur", "tool", "ok", "code", "upstream", "error_code", "error_type"}
 
 
 class JsonFormatter(logging.Formatter):

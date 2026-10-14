@@ -320,6 +320,8 @@ Prix par modèle : table de tarifs configurable ; coût inconnu → refus
 
 Limites assumées de l'arbitre v1 (ne pas les raconter comme faites) : attaques de PNJ/monstres contre les PJ, résistances/vulnérabilités/immunités, PV temporaires, mort instantanée, jets de mort et stabilisation, retrait d'un état, concentration (le DD `max(10, dégâts/2)` est fourni dans le reçu mais le suivi de la concentration n'existe pas), objets/munitions consommés, ressources de classe et repos, PV des PNJ (le code orchestrateur peut en fournir un `scene_context`). Le banc (tâche 10) mesure la fidélité SRD du vrai modèle sur ces situations. Conséquences pour l'orchestrateur (tâche 06) : la narration ne présente jamais comme faite une consommation d'objet ou un effet PNJ non appliqué (elle part des `effect.applied`), et le service annonce un mode « résolutions isolées » (pas de combat suivi tant que rpg-table n'existe pas).
 
+Limites d'exploitation v1 : un seul processus (le verrou « un tour actif par session » est en mémoire ; en multi-workers seules les contraintes uniques en base protègent) ; au plus 5 sessions ouvertes par campagne ; un tour interrompu par un arrêt brutal est marqué `failed` (`turn_interrupted`) au redémarrage et son `operation_id` rejouable ; la dépense est persistée en cours de tour (après routeur, arbitre, narrateur).
+
 ## 13. Questions ouvertes (non bloquantes, défaut retenu)
 
 | # | Question | Défaut retenu v1 | Qui |

@@ -13,6 +13,7 @@ from rpg_gm_agents.llm.fake import FakeProvider
 from rpg_gm_agents.mcp_clients.backend import CallableBackend, ToolResult
 from rpg_gm_agents.mcp_clients.tokens import StaticTokenProvider
 from rpg_gm_agents.services import build_services
+from rpg_gm_agents.mcp_clients.tokens import unverified_claims
 from tests.support.identity import ISSUER, TestIssuer
 from tests.support.world import World, calls
 
@@ -68,8 +69,8 @@ class Env:
         handler = self.world.characters.handler
 
         def characters(tool, args, token):
-            if token == "stranger-token":  # vue publique : ni derived ni state
-                return {"id": f"character/{args['ident']}", "name": "Elarion"}
+            if token != "T" and unverified_claims(token).get("sub") != "user/ana":  # seule Ana possède le PJ
+                return {"id": f"character/{args['ident']}", "name": "Elarion"}  # vue publique : ni derived ni state
             return handler(tool, args, token)
 
         self.world.chars = CallableBackend(characters)
@@ -89,6 +90,11 @@ class Env:
         role = {"mj": "gm"}.get(who, "player")
         campaigns = kw.pop("campaigns", {CAMPAIGN: role})
         return self.issuer.mint(sub=sub, campaigns=campaigns, scope=scope, **kw)
+
+    def ctoken(self, who="ana") -> str:
+        """JWT d'audience rpg-characters du même utilisateur (en-tête X-Characters-Token)."""
+        return self.issuer.mint(sub=f"user/{who}", aud="rpg-characters", scope=("characters:read",),
+                                campaigns={CAMPAIGN: "player"})
 
     def h(self, who="mj", **kw):
         return {"Authorization": f"Bearer {self.token(who, **kw)}"}

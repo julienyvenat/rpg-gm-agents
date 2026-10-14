@@ -68,9 +68,11 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
         issuer = e.get("GM_AGENTS_ISSUER") or e.get("GM_AGENTS_HUB_URL")
         jwks = None
         if e.get("GM_AGENTS_JWKS_FILE") or e.get("GM_AGENTS_JWKS_URL"):
-            jwks = JwksProvider(url=e.get("GM_AGENTS_JWKS_URL"), file=e.get("GM_AGENTS_JWKS_FILE"))
+            jwks = JwksProvider(url=e.get("GM_AGENTS_JWKS_URL"), file=e.get("GM_AGENTS_JWKS_FILE"),
+                                allow_loopback_http=settings.env == "dev")
         elif e.get("GM_AGENTS_HUB_URL"):
-            jwks = JwksProvider(url=e["GM_AGENTS_HUB_URL"].rstrip("/") + "/.well-known/jwks.json")
+            jwks = JwksProvider(url=e["GM_AGENTS_HUB_URL"].rstrip("/") + "/.well-known/jwks.json",
+                                allow_loopback_http=settings.env == "dev")
         dev = settings.env == "dev" and bool(issuer) and issuer.startswith("urn:rpg:dev:")
         auth = Authenticator(jwks, issuer=issuer, development=dev)
     engine = engine or make_engine()
@@ -90,4 +92,5 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     arbiter, narrator = Arbiter(llm, registry), Narrator(llm, registry, memory)
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
                         arbiter=arbiter, narrator=narrator)
+    turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
     return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens)
