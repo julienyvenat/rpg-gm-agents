@@ -13,6 +13,8 @@ from sqlalchemy import func
 from sqlmodel import Session, select
 
 from rpg_gm_agents.auth import Principal, require_member
+from rpg_gm_agents.agents.architect import WorldDraft
+from rpg_gm_agents.architect_service import ArchitectService
 from rpg_gm_agents.consult import ConsultService
 from rpg_gm_agents.db import GameSession, MediaRequest, Turn, utcnow
 from rpg_gm_agents.errors import Conflict, Forbidden, GMError, NotFound, UpstreamUnavailable, ValidationFailed
@@ -102,6 +104,19 @@ class ConsultArbiter(ConsultBase):
 
 class ConsultNarrator(ConsultBase):
     scene_context: str = Field(default="", max_length=1500)
+
+
+class GenerateBody(Strict):
+    campaign_ref: str = Field(pattern=CAMPAIGN)
+    universe_ref: str = Field(pattern=UNIVERSE)
+    edition_id: str = Field(pattern=EDITION)
+    instruction: str = Field(min_length=3, max_length=2000)
+    lang: Literal["en", "fr"] = "en"
+    size: Literal["small", "medium"] = "small"
+
+
+class PublishBody(Strict):
+    confirm_reviewed: bool  # l'humain atteste avoir relu le brouillon
 
 
 class TurnSummary(Strict):
@@ -290,6 +305,47 @@ def build_router(svc: Services) -> APIRouter:
     async def consult_scene(body: ConsultBase, p: P):
         g = await gm_session(body, p)
         return await consult.scene(g.id, p.sub, body.text, body.lang)
+
+    architect = ArchitectService(svc)
+    svc.architect = architect
+
+    async def gm_of(campaign_ref: str, p: Principal) -> None:
+        p.require_scope("gm-agents:generate")
+        await require_member(p, campaign_ref, svc.membership, need_gm=True)  # MJ de la campagne, appartenance courante
+
+    @r.post("/generate/universe", status_code=202)
+    async def generate_universe(body: GenerateBody, p: P):
+        await gm_of(body.campaign_ref, p)
+        job = architect.start(sub=p.sub, campaign_ref=body.campaign_ref, universe_ref=body.universe_ref,
+                              edition_id=body.edition_id, lang=body.lang, size=body.size, instruction=body.instruction)
+        return {"job_id": job.id, "status": job.status}
+
+    @r.get("/generate/{job_id}")
+    async def get_generation(job_id: str, p: P):
+        p.require_scope("gm-agents:generate")
+        return architect.view(architect.load(job_id, p.sub))
+
+    @r.put("/generate/{job_id}/draft")
+    async def put_draft(job_id: str, draft: WorldDraft, p: P, size: Literal["small", "medium"] = "medium"):
+        p.require_scope("gm-agents:generate")
+        job = architect.load(job_id, p.sub)
+        await gm_of(job.campaign_ref, p)
+        return architect.view(await architect.replace_draft(job_id, p.sub, draft, size))
+
+    @r.post("/generate/{job_id}/publish")
+    async def publish_draft(job_id: str, body: PublishBody, p: P,
+                            x_codex_token: Annotated[Optional[str], Header()] = None):
+        p.require_scope("gm-agents:generate")
+        job = architect.load(job_id, p.sub)
+        await gm_of(job.campaign_ref, p)
+        if not body.confirm_reviewed:
+            raise ValidationFailed("The draft must be reviewed by a human before publication", reason="review_required")
+        try:
+            if not x_codex_token or unverified_claims(x_codex_token).get("sub") != p.sub:
+                raise Forbidden("A codex token of the same user is required", reason="codex_token_required")
+        except GMError as e:
+            raise Forbidden("A codex token of the same user is required", reason="codex_token_required") from None
+        return await architect.publish(job_id, p.sub, x_codex_token)
 
     def media_out(m) -> MediaOut:
         return MediaOut(job_id=m.job_id, turn_id=m.turn_id, kind=m.kind, status=m.status, asset_ids=list(m.asset_ids or []),

@@ -44,6 +44,10 @@ class Settings:
     media_image_provider: str = "openrouter-image"
     media_speech_provider: str = "openrouter-speech"
     media_voice_id: str = "alloy"
+    architect_max_tokens: int = 14_000  # plafond d'une génération d'univers (tokens, entrée + sortie)
+    architect_max_eur: float = 0.60
+    architect_max_running_per_user: int = 2
+    architect_max_per_day_per_campaign: int = 20
 
     def model_for(self, role: str) -> str:
         if role not in ROLES:
@@ -101,7 +105,14 @@ class Settings:
             raise ConfigError("Invalid media limit", reason="bad_limits") from None
         if media_min < 1 or media_max < 0:
             raise ConfigError("Invalid media limit", reason="bad_limits")
+        try:
+            arch = (int(e.get("GM_AGENTS_ARCHITECT_MAX_TOKENS", "14000")), float(e.get("GM_AGENTS_ARCHITECT_MAX_EUR", "0.60")))
+        except ValueError:
+            raise ConfigError("Invalid architect limit", reason="bad_limits") from None
+        if arch[0] < 1000 or arch[1] <= 0:
+            raise ConfigError("Invalid architect limit", reason="bad_limits")
         return cls(
+            architect_max_tokens=arch[0], architect_max_eur=arch[1],
             media_mode=media, media_min_turns=media_min, media_max_per_session=media_max,
             media_image_provider=e.get("MEDIA_IMAGE_PROVIDER", "openrouter-image"),
             media_speech_provider=e.get("MEDIA_SPEECH_PROVIDER", "openrouter-speech"),

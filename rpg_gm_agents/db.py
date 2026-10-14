@@ -118,6 +118,27 @@ class ConsultLog(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class GenerationJob(SQLModel, table=True):
+    """Brouillon d'univers produit par l'architecte : privé à son créateur jusqu'à relecture et publication humaines."""
+
+    __tablename__ = "generation_job"
+    id: str = Field(default_factory=new_id, primary_key=True)
+    created_by: str = Field(index=True)  # sub de l'utilisateur
+    campaign_ref: str = Field(index=True)
+    universe_ref: str
+    edition_id: str
+    lang: str = "en"
+    instruction_hash: str
+    status: str = "running"  # running | ready | failed | published
+    draft: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    warnings: list[Any] = Field(default_factory=list, sa_column=Column(JSON))
+    published: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))  # clé du brouillon -> id codex
+    error_code: Optional[str] = None
+    tokens: int = 0
+    eur: float = 0.0
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class ToolTraceRow(SQLModel, table=True):
     __tablename__ = "tool_trace"
     id: Optional[int] = Field(default=None, primary_key=True)

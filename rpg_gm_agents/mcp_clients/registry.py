@@ -13,7 +13,7 @@ from typing import Any, Awaitable, Callable, Mapping
 
 import jsonschema
 
-from rpg_gm_agents.errors import ConfigError, GMError, UpstreamUnavailable
+from rpg_gm_agents.errors import ConfigError, Forbidden, GMError, UpstreamUnavailable
 from rpg_gm_agents.llm.types import ToolSpec
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.backend import ToolBackend, ToolResult
@@ -62,6 +62,7 @@ class ToolDef:
     audience_view: bool = False  # vrai : le jeton dépend de la vue (gm/player) du contexte
     planned: bool = False  # prévu par la spec mais pas encore publié par le service : refusé tant qu'il manque
     character_arg: str | None = None  # argument désignant un PJ : doit appartenir au contexte (session)
+    user_token: bool = False  # jamais le jeton de service : exige le jeton de l'UTILISATEUR présent dans le contexte
 
     @property
     def audience(self) -> str:
@@ -81,6 +82,7 @@ class CallContext:
     lang: str = "en"
     roller: Any = field(default=None, repr=False)  # DiceRoller du tour (outil local roll_dice)
     character_ids: frozenset[str] | None = None  # PJ de la session ; None : aucun accès à une fiche
+    user_tokens: dict[str, str] = field(default_factory=dict, repr=False)  # audience -> jeton de l'utilisateur
     request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
 
 
@@ -172,7 +174,10 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"ident": _S, "ref": _S, "expected_version": _I, "operation_id": _S},
                  ["ident", "ref", "expected_version", "operation_id"]), (ENGINE,), {"lang": "lang"},
             character_arg="ident"),
-    # create_entity (codex:write) volontairement absent : la publication se fait au nom de l'utilisateur (spec §8.1, Q6).
+    # Écriture codex : toujours au nom de l'UTILISATEUR (spec §8.1), jamais avec les droits du service. Prévu (planned) :
+    # le serveur MCP du codex ne publie pas encore `create_entity` (spec codex §7).
+    ToolDef("create_entity", "codex", "codex:write", "Create a codex entity (publication of a reviewed draft).",
+            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), {}, planned=True, user_token=True),
 )
 BY_NAME: dict[str, ToolDef] = {t.name: t for t in CATALOG}
 LocalHandler = Callable[[dict[str, Any], CallContext], Awaitable[dict[str, Any]]]
@@ -257,7 +262,12 @@ class ToolRegistry:
                 if backend is None:
                     raise UpstreamUnavailable(f"{d.service} is not configured", reason="upstream_not_configured")
                 view = ctx.view if d.audience_view else "gm"
-                token = await self._tokens.token(d.audience, [d.scope], view=view)
+                if d.user_token:
+                    token = ctx.user_tokens.get(d.audience)
+                    if not token:
+                        raise Forbidden("A user token is required for this operation", reason="user_token_required")
+                else:
+                    token = await self._tokens.token(d.audience, [d.scope], view=view)
                 res = await backend.call(d.name, args, token=token, request_id=ctx.request_id)
                 if d.audience_view and view == "player" and res.ok:
                     res = ToolResult(True, scrub_for_players(res.data) or {})

@@ -351,10 +351,19 @@ def test_character_ident_must_belong_to_the_session():
     assert run(reg.call("arbiter", "get_character", {"ident": CHAR}, CTX)).ok
 
 
-def test_create_entity_is_not_callable_by_the_service():
-    assert "create_entity" not in {t.name for t in CATALOG}
-    reg, b = make_registry()
-    assert run(reg.call(ENGINE, "create_entity", {"body": {}}, CTX)).error_code == "tool_not_allowed"
+def test_create_entity_never_uses_the_service_token():
+    d = next(x for x in CATALOG if x.name == "create_entity")
+    assert d.planned and d.user_token and d.roles == (ENGINE,) and d.scope == "codex:write"
+    reg, b = make_registry(planned=False)
+    assert run(reg.call(ENGINE, "create_entity", {"body": {}}, CTX)).error_code == "tool_unavailable"
+    reg, b = make_registry(planned=True)
+    with pytest.raises(Exception) as e:  # pas de jeton utilisateur : refus, jamais de repli sur le jeton de service
+        run(reg.call(ENGINE, "create_entity", {"body": {}}, CTX))
+    assert getattr(e.value, "reason", "") == "user_token_required" and not b["codex"].calls
+    mine = CallContext(**{**CTX.__dict__, "user_tokens": {"rpg-codex": "USER-TOKEN"}})
+    assert run(reg.call(ENGINE, "create_entity", {"body": {"id": "lore/x"}}, mine)).ok
+    assert b["codex"].calls[0]["token"] == "USER-TOKEN"  # jeton de l'utilisateur, pas T-codex-gm
+    assert run(reg.call("narrator", "create_entity", {"body": {}}, mine)).error_code == "tool_not_allowed"  # jamais un LLM
 
 
 def test_oversized_attribution_is_bounded():

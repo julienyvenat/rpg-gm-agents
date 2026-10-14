@@ -53,7 +53,7 @@ def action_script(pc, narration="Elarion encaisse le coup."):
 
 
 class Env:
-    def __init__(self, tmp_path, script=None, *, delay=0.0, limits=None, env="dev", members=None, settings_over=None, **svc_kw):
+    def __init__(self, tmp_path, script=None, *, delay=0.0, limits=None, env="dev", members=None, settings_over=None, planned=False, **svc_kw):
         self.issuer = TestIssuer()
         self.jwks_file = self.issuer.write_jwks(tmp_path / "jwks.json")
         self.world = World()
@@ -81,7 +81,7 @@ class Env:
                                       "rpg-media": "T"})
         self.services = build_services(
             settings=self.settings, llm=LLMClient(self.provider, self.settings), backends=backends, tokens=tokens,
-            membership=self.membership, engine=make_engine("sqlite://"), enable_planned=False,
+            membership=self.membership, engine=make_engine("sqlite://"), enable_planned=planned,
             auth=Authenticator(JwksProvider(file=self.jwks_file), issuer=ISSUER, development=True), **svc_kw)
         self.app = create_app(self.services)
         self.client = TestClient(self.app)
@@ -90,6 +90,8 @@ class Env:
     def drain(self) -> None:
         """Attend les tâches de fond du service."""
         self.client.portal.call(self.services.turns.drain)
+        if self.services.architect is not None:
+            self.client.portal.call(self.services.architect.drain)
 
     def token(self, who="mj", scope=("gm-agents:turn",), **kw):
         sub = f"user/{who}"

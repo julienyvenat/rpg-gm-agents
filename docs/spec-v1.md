@@ -326,6 +326,8 @@ Médias (v1) : désactivés par défaut (`GM_AGENTS_MEDIA=off`), `images` ou `im
 
 Budget (v1) : un `SessionBudget` partagé par session (tours, consultations, médias, générations réservent le pire cas sur le même objet : plafond garanti en concurrence, mono-processus) ; un appel annulé en vol impute au moins l'entrée estimée ; la dépense (`spent_*`) n'est visible que du MJ.
 
+Architecte (v1) : `POST /generate/universe` (202, tâche de fond, MJ de la campagne, scope `gm-agents:generate`) → brouillon **privé à son créateur** (`GET /generate/{id}`, `PUT /generate/{id}/draft` pour l'édition humaine, `POST /generate/{id}/publish` avec `confirm_reviewed:true` et `X-Codex-Token`). Le code valide : quantités plafonnées (small/medium), clés et références croisées, textes sans URL ni balise active, créatures `base_monster` vérifiées chez rules (`get_entity`), liens `next_scene` vers l'avant écartés (le codex refuse les références pendantes). La publication crée des `EntityCreate` (lore, lieux, factions, PNJ, scénario, actes, scènes ; `visibility=gm`, tag `ai-draft`, secret MJ dans `body` + tag `has-gm-secret`) **au nom de l'utilisateur**, reprise sans doublon après échec partiel. Hors v1 : relations (member_of, located_in…), objets, rencontres, indices, mise à jour d'entités existantes. Plafonds : tokens/EUR par génération, 2 générations simultanées par utilisateur, 20 par jour et par campagne.
+
 ## 13. Questions ouvertes (non bloquantes, défaut retenu)
 
 | # | Question | Défaut retenu v1 | Qui |
@@ -334,7 +336,7 @@ Budget (v1) : un `SessionBudget` partagé par session (tours, consultations, mé
 | Q2 | Modèle par rôle par défaut | rôle léger (router, director) et rôle fort (arbiter, narrator, architect), noms réglés par `.env` ; aucune clé commitée | Julien |
 | Q3 | Un joueur peut-il déclencher un tour sans MJ connecté ? | oui, sur son PJ, si la session `ai_gm` est ouverte | Julien |
 | Q4 | Effets sur PNJ avant table | émis non appliqués (`applicable=false`) | revue avec rpg-table |
-| Q6 | Échange de jeton utilisateur → `rpg-codex` pour publier les brouillons | publication indisponible (503) jusqu'à fourniture par le hub | plateforme/hub |
+| Q6 | Jeton utilisateur → `rpg-codex` pour publier les brouillons | RÉSOLUE : en-tête `X-Codex-Token` (JWT d'audience rpg-codex du même `sub`, comme `X-Characters-Token`) ; aucun échange hub requis. Tant que le serveur MCP du codex ne publie pas `create_entity`, la publication répond 503 `publish_unavailable` | — |
 | Q5 | Journal des tours côté hub | stocké localement ici ; export hub à la tâche d'intégration | plateforme |
 
 Aucune question ne bloque le développement : aucune n'est passée en

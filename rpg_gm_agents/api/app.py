@@ -26,6 +26,8 @@ def create_app(services=None) -> FastAPI:
                 yield
             finally:
                 await app.state.services.turns.shutdown()
+                if app.state.services.architect is not None:
+                    await app.state.services.architect.shutdown()
 
     app = FastAPI(title="rpg-gm-agents", version="0.1.0", docs_url="/api/docs", redoc_url=None,
                   openapi_url="/api/openapi.json", lifespan=lifespan)

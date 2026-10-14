@@ -40,6 +40,7 @@ class Services:
     membership: Any
     tokens: TokenProvider
     budgets: SessionBudgets
+    architect: Any = None  # ArchitectService (posé par build_router)
 
 
 def _token_provider(env: Mapping[str, str], settings: Settings) -> TokenProvider:
