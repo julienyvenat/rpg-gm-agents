@@ -1,0 +1,106 @@
+"""Harnais : joue une partie scriptée de bout en bout (routeur → arbitre → effets → narrateur) sans HTTP ni identité.
+
+Modes : `--fake` (modèle et MCP factices, sans réseau : non-régression) ; sinon vrais MCP (RULES_MCP_URL, …) et vrai
+modèle (LLM_PROVIDER, clés). Le script est un JSON :
+  {"universe_ref", "edition_id", "lang", "seed", "characters": [{"name": ..., "ref"?}], "turns": [{"actor": 0, "text": "…"}],
+   "llm": [... réponses du faux modèle, pour --fake ...]}
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from typing import Any
+
+from sqlmodel import Session
+
+from rpg_gm_agents.db import GameSession, make_engine
+from rpg_gm_agents.errors import ValidationFailed
+from rpg_gm_agents.turns import TurnRequest, character_id
+
+
+async def play_script(script: dict[str, Any], services, character_ids: list[str], names: list[str]) -> list[dict[str, Any]]:
+    """Joue `script["turns"]` dans une nouvelle session ; retourne la transcription (événements vus par le MJ)."""
+    if not script.get("turns"):
+        raise ValidationFailed("The script has no turns")
+    with Session(services.engine) as s:
+        g = GameSession(campaign_ref=script.get("campaign_ref", "campaign/harness"),
+                        universe_ref=script.get("universe_ref", "universe/harness"),
+                        edition_id=script.get("edition_id", "dnd5e-srd-5.2.1"), owner_sub="user/harness",
+                        lang=script.get("lang", "en"), character_ids=character_ids,
+                        character_names=dict(zip(character_ids, names)))
+        if script.get("seed"):
+            g.seed = str(script["seed"])
+        s.add(g)
+        s.commit()
+        sid = g.id
+    transcript: list[dict[str, Any]] = []
+    for i, turn in enumerate(script["turns"]):
+        actor = character_ids[int(turn.get("actor", 0))]
+        req = TurnRequest(session_id=sid, actor_ref=f"characters:character/{actor}", actor_name=names[int(turn.get("actor", 0))],
+                          text=turn["text"], lang=script.get("lang", "en"), mode=turn.get("mode", "ai_gm"),
+                          operation_id=str(uuid.uuid4()), request_id=str(uuid.uuid4()))
+        events = [{"seq": ev.seq, "event": ev.event, "visibility": ev.visibility, "data": ev.data}
+                  async for ev in await services.turns.start(req, "gm")]
+        transcript.append({"turn": i + 1, "text": turn["text"], "events": events})
+    return transcript
+
+
+def render(transcript: list[dict[str, Any]]) -> str:
+    lines = []
+    for t in transcript:
+        lines.append(f"== Tour {t['turn']} : {t['text']}")
+        for e in t["events"]:
+            d = e["data"]
+            if e["event"] == "narration":
+                lines.append(f"  MJ : {d['text']}")
+            elif e["event"] == "roll":
+                lines.append(f"  dé  {d['expression']} ({d['reason']}) = {d['total']}")
+            elif e["event"] == "rule.cited":
+                lines.append(f"  règle {d['ref']}")
+            elif e["event"] in ("effect.applied", "effect.rejected", "effect.proposed", "resolution.refused", "error"):
+                lines.append(f"  {e['event']} {json.dumps(d, ensure_ascii=False)}")
+    return "\n".join(lines)
+
+
+def run_fake(script: dict[str, Any]) -> list[dict[str, Any]]:
+    """Partie entièrement en mémoire : faux modèle (script["llm"]) + faux rules/characters."""
+    from rpg_gm_agents.config import Limits, Settings
+    from rpg_gm_agents.llm.client import LLMClient
+    from rpg_gm_agents.llm.fake import FakeProvider
+    from rpg_gm_agents.mcp_clients.tokens import StaticTokenProvider
+    from rpg_gm_agents.services import build_services
+    from rpg_gm_agents.testing.world import World
+
+    world = World()
+    chars = script.get("characters") or [{"name": "Elarion"}]
+    ids = [world.characters.add_pc(name=c["name"], hp=c.get("hp", 20), ac=c.get("ac", 15)) for c in chars]
+    settings = Settings(provider="fake", limits=Limits(max_tokens_per_turn=100_000, max_tokens_per_session=1_000_000,
+                                                      max_eur_per_turn=1.0, max_eur_per_session=10.0))
+    llm_script = [_resolve(item, ids) for item in script.get("llm", [])]
+    svc = build_services(settings=settings, llm=LLMClient(FakeProvider(llm_script), settings),
+                         backends={"rules": world.rules, "characters": world.chars, "codex": world.codex, "media": world.media},
+                         tokens=StaticTokenProvider({a: "T" for a in ("rpg-rules", "rpg-characters", "rpg-codex", "rpg-media")}),
+                         engine=make_engine("sqlite://"), enable_planned=False)
+    return asyncio.run(play_script(script, svc, ids, [c["name"] for c in chars]))
+
+
+def _resolve(item: Any, ids: list[str]) -> Any:
+    """Remplace `{{pc0}}`, `{{pc1}}`… par l'UUID réel du PJ dans les réponses scriptées."""
+    text = json.dumps(item)
+    for i, cid in enumerate(ids):
+        text = text.replace("{{pc%d}}" % i, cid)
+    return json.loads(text)
+
+
+def run_real(script: dict[str, Any]) -> list[dict[str, Any]]:
+    """Partie contre les vrais MCP : `characters[i].ref` (characters:character/<uuid>) doit exister chez characters."""
+    from rpg_gm_agents.services import build_services
+
+    refs = [c.get("ref", "") for c in script.get("characters", [])]
+    ids = [character_id(r) for r in refs]
+    if not ids or any(i is None for i in ids):
+        raise ValidationFailed("Real mode needs characters[].ref = characters:character/<uuid>")
+    svc = build_services()
+    names = [c.get("name", "Character") for c in script["characters"]]
+    return asyncio.run(play_script(script, svc, ids, names))

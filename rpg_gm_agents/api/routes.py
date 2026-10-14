@@ -1,0 +1,224 @@
+"""Routes REST /api/v1 : sessions et tours (SSE). Autorisation : scope exact, rôle de campagne, appartenance courante."""
+
+import secrets
+import uuid
+from datetime import datetime
+from typing import Annotated, Literal, Optional
+
+from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func
+from sqlmodel import Session, select
+
+from rpg_gm_agents.auth import Principal, require_member
+from rpg_gm_agents.db import GameSession, Turn, utcnow
+from rpg_gm_agents.errors import Conflict, Forbidden, NotFound, UpstreamUnavailable, ValidationFailed
+from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
+from rpg_gm_agents.services import Services
+from rpg_gm_agents.turns import TurnRequest, character_id
+
+CAMPAIGN = r"^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$"
+UNIVERSE = r"^universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$"
+EDITION = r"^[a-z0-9][a-z0-9._-]{0,63}$"
+CHAR_REF = r"^(?:characters:)?character/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SessionCreate(Strict):
+    campaign_ref: str = Field(pattern=CAMPAIGN)
+    universe_ref: str = Field(pattern=UNIVERSE)
+    edition_id: str = Field(pattern=EDITION)
+    lang: Literal["en", "fr"] = "en"
+    character_refs: list[str] = Field(min_length=1, max_length=12)
+    budget_tokens: Optional[int] = Field(default=None, ge=1000)
+    budget_eur: Optional[float] = Field(default=None, gt=0)
+    seed: Optional[str] = Field(default=None, min_length=1, max_length=64)  # mode évaluation (dev) seulement
+
+
+class SessionOut(Strict):
+    id: str
+    campaign_ref: str
+    universe_ref: str
+    edition_id: str
+    lang: str
+    status: str
+    character_refs: list[str]
+    budget_tokens: int
+    budget_eur: float
+    spent_tokens: int
+    spent_eur: float
+    created_at: datetime
+    closed_at: Optional[datetime]
+
+
+class Actor(Strict):
+    character_ref: str = Field(pattern=CHAR_REF)
+    name: str = Field(min_length=1, max_length=60)
+
+
+class TurnBody(Strict):
+    actor: Actor
+    text: str = Field(min_length=1, max_length=2000)
+    lang: Optional[Literal["en", "fr"]] = None
+    mode: Literal["ai_gm", "human_gm"] = "ai_gm"
+    operation_id: uuid.UUID
+
+
+class TurnSummary(Strict):
+    id: str
+    seq: int
+    status: str
+    intent: Optional[str]
+    created_at: datetime
+
+
+class TurnPage(Strict):
+    items: list[TurnSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+def session_out(g: GameSession) -> SessionOut:
+    """Sérialisation explicite : la graine des dés n'est jamais exposée."""
+    return SessionOut(id=g.id, campaign_ref=g.campaign_ref, universe_ref=g.universe_ref, edition_id=g.edition_id,
+                      lang=g.lang, status=g.status, character_refs=[f"characters:character/{c}" for c in g.character_ids],
+                      budget_tokens=g.budget_tokens, budget_eur=g.budget_eur, spent_tokens=g.spent_tokens,
+                      spent_eur=g.spent_eur, created_at=g.created_at, closed_at=g.closed_at)
+
+
+def build_router(svc: Services) -> APIRouter:
+    r = APIRouter(prefix="/api/v1")
+
+    async def principal(request: Request) -> Principal:
+        p = await svc.auth.principal(request)
+        if not p.is_user:
+            raise Forbidden("A user identity is required")  # v1 : pas d'appel machine sur les tours
+        return p
+
+    P = Annotated[Principal, Depends(principal)]
+
+    def load(session_id: str) -> GameSession:
+        with Session(svc.engine) as s:
+            g = s.get(GameSession, session_id)
+            if g is None:
+                raise NotFound("Not found")
+            s.expunge(g)
+            return g
+
+    @r.post("/sessions", response_model=SessionOut, status_code=201)
+    async def create_session(body: SessionCreate, p: P):
+        p.require_scope("gm-agents:turn")
+        await require_member(p, body.campaign_ref, svc.membership, need_gm=True)
+        ids = []
+        for ref in body.character_refs:
+            cid = character_id(ref)
+            if cid is None or cid in ids:
+                raise ValidationFailed("Invalid or duplicate character_refs")
+            ids.append(cid)
+        names = {}
+        ctx = CallContext(view="gm", campaign_ref=body.campaign_ref, universe_ref=body.universe_ref,
+                          edition_id=body.edition_id, lang=body.lang, character_ids=frozenset(ids))
+        for cid in ids:  # le PJ existe, est lisible par le service et appartient bien à cette campagne
+            res = await svc.registry.call(ENGINE, "get_character", {"ident": cid}, ctx)
+            if not res.ok:
+                raise NotFound("Not found")
+            if res.data.get("campaign_ref") not in (None, body.campaign_ref):
+                raise ValidationFailed("A character belongs to another campaign")
+            names[cid] = str(res.data.get("name") or "Character")[:60]
+        lim = svc.settings.limits
+        if body.seed is not None and svc.settings.env != "dev":
+            raise Forbidden("A fixed seed is only allowed in development")
+        g = GameSession(campaign_ref=body.campaign_ref, universe_ref=body.universe_ref, edition_id=body.edition_id,
+                        owner_sub=p.sub, lang=body.lang, character_ids=ids, character_names=names,
+                        budget_tokens=min(body.budget_tokens or lim.max_tokens_per_session, lim.max_tokens_per_session),
+                        budget_eur=min(body.budget_eur or lim.max_eur_per_session, lim.max_eur_per_session))
+        if body.seed is not None:
+            g.seed = body.seed
+        with Session(svc.engine) as s:
+            s.add(g)
+            s.commit()
+            s.refresh(g)
+            return session_out(g)
+
+    @r.get("/sessions/{session_id}", response_model=SessionOut)
+    async def get_session(session_id: str, p: P):
+        p.require_scope("gm-agents:turn")
+        g = load(session_id)
+        await require_member(p, g.campaign_ref, svc.membership, live=False)
+        return session_out(g)
+
+    @r.post("/sessions/{session_id}/close", response_model=SessionOut)
+    async def close_session(session_id: str, p: P):
+        p.require_scope("gm-agents:turn")
+        g = load(session_id)
+        await require_member(p, g.campaign_ref, svc.membership, need_gm=True)
+        with Session(svc.engine) as s:
+            row = s.get(GameSession, session_id)
+            if row.status == "open":
+                row.status, row.closed_at = "closed", utcnow()
+                s.add(row)
+                s.commit()
+            s.refresh(row)
+            return session_out(row)
+
+    async def owns(p: Principal, cid: str, user_token: str | None, request_id: str) -> bool:
+        backend = svc.registry.backend("characters")
+        if backend is None or not user_token:
+            return False
+        res = await backend.call("get_character", {"ident": cid}, token=user_token, request_id=request_id)
+        return res.ok and ("derived" in res.data or "state" in res.data)  # vue complète = propriétaire (ou MJ)
+
+    @r.post("/sessions/{session_id}/turns")
+    async def post_turn(session_id: str, body: TurnBody, request: Request, p: P,
+                        x_characters_token: Annotated[Optional[str], Header()] = None):
+        p.require_scope("gm-agents:turn")
+        g = load(session_id)
+        role = await require_member(p, g.campaign_ref, svc.membership)  # écriture : appartenance courante
+        if body.mode == "human_gm" and role != "gm":
+            raise Forbidden("GM role required")
+        cid = character_id(body.actor.character_ref)
+        if role != "gm":
+            from rpg_gm_agents.api.errors import request_id_var
+            if not await owns(p, cid, x_characters_token, request_id_var.get()):
+                raise NotFound("Not found")  # on ne confirme pas l'existence d'un PJ qui n'est pas le sien
+        from rpg_gm_agents.api.errors import request_id_var
+        req = TurnRequest(session_id=session_id, actor_ref=body.actor.character_ref, actor_name=body.actor.name,
+                          text=body.text, lang=body.lang or g.lang, mode=body.mode, operation_id=str(body.operation_id),
+                          request_id=request_id_var.get() or str(uuid.uuid4()))
+        stream = await svc.turns.start(req, role)
+
+        async def frames():
+            async for ev in stream:
+                yield ev.sse()
+
+        return StreamingResponse(frames(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    @r.get("/sessions/{session_id}/turns/{turn_id}")
+    async def get_turn(session_id: str, turn_id: str, p: P):
+        p.require_scope("gm-agents:turn")
+        g = load(session_id)
+        role = await require_member(p, g.campaign_ref, svc.membership, live=False)
+        evs = svc.turns.events(session_id, turn_id, role)
+        return {"turn_id": turn_id, "events": [{"seq": e.seq, "event": e.event, "data": e.data} for e in evs]}
+
+    @r.get("/sessions/{session_id}/turns", response_model=TurnPage)
+    async def list_turns(session_id: str, p: P, limit: Annotated[int, Query(ge=1, le=200)] = 50,
+                         offset: Annotated[int, Query(ge=0)] = 0):
+        p.require_scope("gm-agents:turn")
+        g = load(session_id)
+        await require_member(p, g.campaign_ref, svc.membership, live=False)
+        with Session(svc.engine) as s:
+            total = s.exec(select(func.count()).select_from(Turn).where(Turn.session_id == session_id)).one()
+            rows = s.exec(select(Turn).where(Turn.session_id == session_id).order_by(Turn.seq, Turn.id)
+                          .offset(offset).limit(limit)).all()
+            items = [TurnSummary(id=t.id, seq=t.seq, status=t.status, intent=t.intent, created_at=t.created_at)
+                     for t in rows]
+        return TurnPage(items=items, total=total, limit=limit, offset=offset)
+
+    return r

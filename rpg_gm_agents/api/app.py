@@ -11,7 +11,7 @@ from rpg_gm_agents.api.errors import install as install_errors
 from rpg_gm_agents.mcp.server import create_mcp
 
 
-def create_app() -> FastAPI:
+def create_app(services=None) -> FastAPI:
     mcp = create_mcp()
     allowed_hosts = ["localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*", "[::1]", "[::1]:*"]
     allowed_hosts.extend(h.strip() for h in os.environ.get("GM_AGENTS_ALLOWED_HOSTS", "").split(",") if h.strip())
@@ -28,6 +28,10 @@ def create_app() -> FastAPI:
                   openapi_url="/api/openapi.json", lifespan=lifespan)
     app.state.mcp = mcp
     install_errors(app)
+    from rpg_gm_agents.api.routes import build_router
+    from rpg_gm_agents.services import build_services
+    app.state.services = services or build_services()
+    app.include_router(build_router(app.state.services))
 
     @app.get("/healthz", include_in_schema=False)
     def healthz():

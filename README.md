@@ -11,3 +11,10 @@ python3.10 -m venv .venv
 .venv/bin/rpg-gm-agents serve      # http://127.0.0.1:8000 : /healthz, /api/docs, /mcp
 .venv/bin/rpg-gm-agents mcp        # MCP en stdio
 ```
+
+## Harnais de partie scriptée
+
+```sh
+.venv/bin/rpg-gm-agents play docs/scenarios/demo-fake.json --fake         # modèle et MCP factices, sans réseau
+.venv/bin/rpg-gm-agents play ma-partie.json                               # vrais MCP (RULES_MCP_URL, CHARACTERS_MCP_URL…) et vrai modèle
+```

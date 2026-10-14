@@ -1,0 +1,29 @@
+{
+  "universe_ref": "universe/aria",
+  "edition_id": "dnd5e-srd-5.2.1",
+  "lang": "fr",
+  "seed": "demo-1",
+  "characters": [{"name": "Elarion", "hp": 20}],
+  "turns": [
+    {"actor": 0, "text": "Je salue le tavernier et commande une bière."},
+    {"actor": 0, "text": "Je tire à l'arc long sur le gobelin."},
+    {"actor": 0, "text": "Combien de PV me reste-t-il ?"}
+  ],
+  "llm": [
+    {"intent": "roleplay", "summary": "commande une bière", "target": "tavernier", "action_type": "dialogue"},
+    "Le tavernier hoche la tête et pose une chope mousseuse devant Elarion.",
+    {"intent": "action", "summary": "tire sur le gobelin", "target": "gobelin", "action_type": "attack"},
+    {"tool_calls": [{"tool": "get_entity", "arguments": {"type": "weapon", "slug_or_name": "longbow"}},
+                    {"tool": "roll_dice", "arguments": {"expression": "1d20+5", "reason": "attaque à l'arc"}},
+                    {"tool": "roll_dice", "arguments": {"expression": "1d8+3", "reason": "dégâts de l'arc"}}]},
+    "résolu",
+    {"action_type": "attack", "mechanical": true, "success": true, "summary": "flèche dans le gobelin", "roll_ids": ["r0", "r1"],
+     "rule_refs": ["rules:weapon/longbow"], "refusal": null,
+     "effects": [{"kind": "damage", "target_kind": "npc", "target": "Gobelin", "roll_ids": ["r1"], "fraction": "full",
+                  "damage_type": "piercing", "pool": null, "level": null, "condition": null,
+                  "rule_refs": ["rules:weapon/longbow"], "note": ""}]},
+    "La flèche file et se plante dans l'épaule du gobelin, qui hurle.",
+    {"intent": "system", "summary": "demande ses PV", "target": null, "action_type": "question"},
+    "Il vous reste 20 PV sur 20."
+  ]
+}

@@ -1,0 +1,93 @@
+"""Assemblage des dépendances du service (production : variables d'environnement ; tests : injection)."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Any, Mapping
+
+from sqlmodel import Session
+
+from rpg_gm_agents.agents.arbiter import Arbiter, register_dice_tool
+from rpg_gm_agents.agents.narrator import Narrator
+from rpg_gm_agents.auth import Authenticator, HubMembership, JwksProvider, StaticMembership
+from rpg_gm_agents.config import Settings
+from rpg_gm_agents.db import ToolTraceRow, make_engine
+from rpg_gm_agents.errors import ConfigError
+from rpg_gm_agents.llm.client import LLMClient
+from rpg_gm_agents.llm.factory import make_client
+from rpg_gm_agents.mcp_clients.backend import HttpMcpBackend, ToolBackend
+from rpg_gm_agents.mcp_clients.registry import ToolRegistry, ToolTrace
+from rpg_gm_agents.mcp_clients.tokens import FileTokenProvider, HubTokenProvider, StaticTokenProvider, TokenProvider
+from rpg_gm_agents.memory import SessionMemory
+from rpg_gm_agents.turns import TurnService
+
+SERVICES = ("rules", "characters", "codex", "media")
+
+
+@dataclass
+class Services:
+    settings: Settings
+    engine: Any
+    llm: LLMClient
+    registry: ToolRegistry
+    memory: SessionMemory
+    arbiter: Arbiter
+    narrator: Narrator
+    turns: TurnService
+    auth: Authenticator
+    membership: Any
+    tokens: TokenProvider
+
+
+def _token_provider(env: Mapping[str, str], settings: Settings) -> TokenProvider:
+    if env.get("GM_AGENTS_HUB_URL") and env.get("GM_AGENTS_HUB_SECRET"):
+        return HubTokenProvider(env["GM_AGENTS_HUB_URL"], "gm-agents", env["GM_AGENTS_HUB_SECRET"], env=settings.env)
+    if env.get("GM_AGENTS_TOKEN_DIR"):
+        return FileTokenProvider(env["GM_AGENTS_TOKEN_DIR"], env=settings.env)
+    return StaticTokenProvider({}, env=settings.env)  # aucun jeton : les appels sortants échouent proprement
+
+
+def build_services(*, env: Mapping[str, str] | None = None, settings: Settings | None = None,
+                   llm: LLMClient | None = None, backends: Mapping[str, ToolBackend] | None = None,
+                   tokens: TokenProvider | None = None, membership: Any = None, auth: Authenticator | None = None,
+                   engine: Any = None, enable_planned: bool | None = None) -> Services:
+    e = os.environ if env is None else env
+    settings = settings or Settings.from_env(e)
+    production = settings.env == "production"
+    tokens = tokens or _token_provider(e, settings)
+    if backends is None:
+        backends = {s: HttpMcpBackend(e[f"{s.upper()}_MCP_URL"]) for s in SERVICES if e.get(f"{s.upper()}_MCP_URL")}
+    if membership is None:
+        if e.get("GM_AGENTS_HUB_URL"):
+            membership = HubMembership(e["GM_AGENTS_HUB_URL"], tokens)
+        elif production:
+            raise ConfigError("GM_AGENTS_HUB_URL is required in production", reason="hub_required")
+        else:
+            membership = StaticMembership()  # dev : aucune appartenance → les actions d'écriture sont refusées
+    if auth is None:
+        issuer = e.get("GM_AGENTS_ISSUER") or e.get("GM_AGENTS_HUB_URL")
+        jwks = None
+        if e.get("GM_AGENTS_JWKS_FILE") or e.get("GM_AGENTS_JWKS_URL"):
+            jwks = JwksProvider(url=e.get("GM_AGENTS_JWKS_URL"), file=e.get("GM_AGENTS_JWKS_FILE"))
+        elif e.get("GM_AGENTS_HUB_URL"):
+            jwks = JwksProvider(url=e["GM_AGENTS_HUB_URL"].rstrip("/") + "/.well-known/jwks.json")
+        dev = settings.env == "dev" and bool(issuer) and issuer.startswith("urn:rpg:dev:")
+        auth = Authenticator(jwks, issuer=issuer, development=dev)
+    engine = engine or make_engine()
+    llm = llm or make_client(settings)
+
+    def sink(tr: ToolTrace) -> None:
+        with Session(engine) as s:
+            s.add(ToolTraceRow(session_id=tr.session_id, turn_id=tr.turn_id, role=tr.role, tool=tr.tool,
+                               upstream=tr.service, args_hash=tr.args_hash, ok=tr.ok, error_code=tr.error_code,
+                               duration_ms=tr.duration_ms))
+            s.commit()
+
+    registry = ToolRegistry(backends, tokens, trace_sink=sink,
+                            enable_planned=bool(e.get("GM_AGENTS_ENABLE_PLANNED_TOOLS")) if enable_planned is None else enable_planned)
+    register_dice_tool(registry)
+    memory = SessionMemory(engine)
+    arbiter, narrator = Arbiter(llm, registry), Narrator(llm, registry, memory)
+    turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
+                        arbiter=arbiter, narrator=narrator)
+    return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens)

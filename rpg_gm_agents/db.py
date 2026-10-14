@@ -28,6 +28,8 @@ class GameSession(SQLModel, table=True):
     owner_sub: str
     seed: str = Field(default_factory=lambda: secrets.token_hex(16), repr=False, exclude=True)  # secrète : jamais sérialisée
     status: str = "open"  # open | closed
+    character_ids: list[str] = Field(default_factory=list, sa_column=Column(JSON))  # PJ de la session (UUID)
+    character_names: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))
     lang: str = "en"
     budget_tokens: int = 200_000
     budget_eur: float = 5.0

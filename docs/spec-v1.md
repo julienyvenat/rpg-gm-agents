@@ -85,7 +85,7 @@ garanti :
 | `resolution.warning` | `code=effects_dropped`, `count` ; visibilité `gm` : des effets annoncés par le modèle ont été rejetés par la validation |
 | `resolution.refused` | `code` (`insufficient_data`, `rule_citation_missing`…), sans effet ni jet supplémentaire |
 | `effect.applied` / `effect.rejected` | `effect_id`, `receipt` du MCP characters (+ `at_zero_hp` et `concentration_dc` pour des dégâts) ou `code` (`version_conflict`, `slot_unavailable`, `prerequisite_failed`, `state_not_initialized`…) |
-| `narration` | `text` (un événement final ; `narration.delta` pour le flux), `lang`, `visibility` |
+| `narration` | `text` (un seul événement final en v1 ; le flux `narration.delta` est reporté), `lang`, `visibility` |
 | `media.requested` | `job_id` (id du job media), `kind` (`image`/`speech`), `status=queued` ; non bloquant. Le client suit le job via `GET /sessions/{id}/media/{job_id}` (relai de `get_job`/`get_asset`, droits media conservés) ; seule cette route fait foi pour le résultat (`asset_id`) : le flux du tour est clos après `turn.completed`, aucun `media.ready` n'y est émis |
 | `turn.completed` | `turn_id`, `usage` (jetons, coût estimé), `duration_ms` |
 | `error` | enveloppe d'erreur commune (§6) ; le flux se termine |
@@ -172,7 +172,7 @@ fenêtre (`MEMORY_WINDOW`, défaut 20 messages) via le rôle `narrator`.
 
 | Route | Rôle | Scope |
 |---|---|---|
-| `POST /sessions` | créer (`campaign_ref`, `universe_ref`, `edition_id`, `lang`, `seed?`, budgets) | `gm-agents:turn` + MJ de la campagne |
+| `POST /sessions` | créer (`campaign_ref`, `universe_ref`, `edition_id`, `lang`, `character_refs` (PJ de la session, vérifiés chez characters et de la même campagne), budgets plafonnés par la configuration, `seed` en dev seulement) ; la réponse n'expose jamais la graine | `gm-agents:turn` + MJ de la campagne (appartenance courante au hub) |
 | `GET /sessions/{id}` | état, budget consommé | idem |
 | `POST /sessions/{id}/close` | clôturer | idem |
 | `POST /sessions/{id}/turns` | tour en SSE (§3) | `gm-agents:turn` |
@@ -224,6 +224,14 @@ fournisseur ni dépendance. Mêmes règles d'autorisation et mêmes erreurs
 sur REST et MCP (logique partagée).
 
 ## 8. Identité et autorisation
+
+Tous les contrôles ci-dessous sont implémentés dans `rpg_gm_agents/auth.py` et `api/routes.py` : JWT RS256 d'audience
+`rpg-gm-agents` (module de référence copié), JWKS HTTPS ou fichier (cache 5 min, 1 rafraîchissement / 30 s), jeton **utilisateur**
+exigé sur les tours (un jeton machine reçoit 403), scope exact `gm-agents:turn`, rôle de campagne tiré des claims puis
+**appartenance courante vérifiée au hub** (`GET /api/v1/identity/check`, jeton `hub:membership`) pour toute écriture ; hub
+indisponible = 503, jamais d'autorisation par défaut ; une lecture se contente des claims. Un joueur prouve la propriété de son PJ
+avec l'en-tête `X-Characters-Token` (son JWT d'audience `rpg-characters`, transmis tel quel à characters qui renvoie la vue
+complète au seul propriétaire) ; sans cet en-tête ou pour un PJ qui n'est pas le sien : 404.
 
 - Utilisateur : JWT RS256 `aud=rpg-gm-agents`, scopes `gm-agents:turn`,
   `gm-agents:consult`, `gm-agents:generate`. Règle unique : seul le **MJ de la

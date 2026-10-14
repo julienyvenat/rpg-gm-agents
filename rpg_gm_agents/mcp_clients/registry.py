@@ -188,6 +188,9 @@ class ToolRegistry:
         self.traces: deque[ToolTrace] = deque(maxlen=MAX_TRACES)
         self.enable_planned = enable_planned
 
+    def backend(self, service: str) -> ToolBackend | None:
+        return self._backends.get(service)
+
     def register_local(self, tool: ToolDef, handler: LocalHandler) -> None:
         """Outil exécuté dans le service (ex. roll_dice) : même contrôle de rôle, même trace."""
         if tool.name in BY_NAME or tool.service != "local":

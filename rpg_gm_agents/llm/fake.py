@@ -27,8 +27,9 @@ class FakeProvider:
 
     name = "fake"
 
-    def __init__(self, script: list[ScriptItem] | None = None):
+    def __init__(self, script: list[ScriptItem] | None = None, *, delay: float = 0.0):
         self.script: list[ScriptItem] = list(script or [])
+        self.delay = delay  # secondes : simule la latence d'un modèle (tests de concurrence)
         self.requests: list[LLMRequest] = []
 
     def push(self, *items: ScriptItem) -> None:
@@ -36,7 +37,7 @@ class FakeProvider:
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
         self.requests.append(request)
-        await asyncio.sleep(0)  # point de suspension réaliste : permet de tester la concurrence
+        await asyncio.sleep(self.delay)  # point de suspension réaliste : permet de tester la concurrence
         if not self.script:
             raise LLMUnavailable("Fake provider script exhausted", reason="fake_script_exhausted")
         item = self.script.pop(0)
