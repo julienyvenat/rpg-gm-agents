@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import Mapping, Protocol, Sequence
 
+from urllib.parse import urlsplit
+
 import httpx
 
 from rpg_gm_agents.errors import ConfigError, UpstreamUnavailable
@@ -24,9 +26,12 @@ def unverified_claims(token: str) -> dict:
     """Lit les claims SANS vérifier la signature : uniquement pour refuser un issuer de dev en production."""
     try:
         payload = token.split(".")[1]
-        return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
     except (IndexError, ValueError):
         raise ConfigError("Malformed service token", reason="bad_service_token") from None
+    if not isinstance(claims, dict):
+        raise ConfigError("Malformed service token", reason="bad_service_token")
+    return claims
 
 
 def _refuse_dev_in_production(token: str, env: str) -> None:
@@ -39,11 +44,36 @@ class StaticTokenProvider:
         self._tokens, self._env = dict(tokens), env
 
     async def token(self, audience: str, scopes: Sequence[str], *, view: str = "gm") -> str:
+        if view not in VIEWS:
+            raise ConfigError("Invalid token request", reason="bad_token_request")
         t = self._tokens.get(f"{audience}:{view}") or (self._tokens.get(audience) if view == "gm" else None)
         if not t:
             raise UpstreamUnavailable("No service token for this audience", reason="token_unavailable")
         _refuse_dev_in_production(t, self._env)
         return t
+
+
+def _read_private(path: Path) -> str:
+    """Ouvre sans suivre de lien, vérifie sur le descripteur (pas de TOCTOU) : fichier régulier, à nous, 600."""
+    try:
+        dir_st = os.stat(path.parent)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise UpstreamUnavailable("No service token for this audience", reason="token_unavailable") from None
+    except OSError:  # lien symbolique (ELOOP), droits, etc.
+        raise ConfigError("Service token file must be a private regular file", reason="token_file_insecure") from None
+    try:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077 or st.st_uid != os.geteuid()
+                or dir_st.st_mode & 0o002):
+            raise ConfigError("Service token file must be a private regular file", reason="token_file_insecure")
+        with os.fdopen(fd, "r", closefd=False) as f:
+            token = f.read(20_000).strip()
+    finally:
+        os.close(fd)
+    if not token:
+        raise UpstreamUnavailable("No service token for this audience", reason="token_unavailable")
+    return token
 
 
 class FileTokenProvider:
@@ -59,15 +89,7 @@ class FileTokenProvider:
         if view not in VIEWS or "/" in audience or ".." in audience:
             raise ConfigError("Invalid token request", reason="bad_token_request")
         path = self._dir / (f"{audience}.token" if view == "gm" else f"{audience}.player.token")
-        try:
-            st = os.lstat(path)
-            if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077:
-                raise ConfigError("Service token file must be a private regular file", reason="token_file_insecure")
-            token = path.read_text().strip()
-        except FileNotFoundError:
-            raise UpstreamUnavailable("No service token for this audience", reason="token_unavailable") from None
-        if not token:
-            raise UpstreamUnavailable("No service token for this audience", reason="token_unavailable")
+        token = _read_private(path)
         _refuse_dev_in_production(token, self._env)
         return token
 
@@ -85,6 +107,10 @@ class HubTokenProvider:
                  env: str = "production", timeout: float = 10.0):
         if not secret or len(secret) < 32:
             raise ConfigError("Hub service secret is missing or too short", reason="hub_secret_missing")
+        parsed = urlsplit(hub_url)
+        loopback = parsed.hostname in ("localhost", "127.0.0.1", "::1")
+        if parsed.scheme != "https" and not (parsed.scheme == "http" and loopback and env != "production"):
+            raise ConfigError("The hub URL must be https", reason="hub_url_insecure")  # le secret part dans la requête
         self._url = hub_url.rstrip("/")
         self._service, self._secret, self._env = service, secret, env
         self._http = client or httpx.AsyncClient(timeout=timeout, trust_env=False)
@@ -111,5 +137,5 @@ class HubTokenProvider:
         if not isinstance(token, str) or not isinstance(ttl, int):
             raise UpstreamUnavailable("The hub refused to issue a service token", reason="token_unavailable")
         _refuse_dev_in_production(token, self._env)
-        self._cache[key] = (token, time.monotonic() + ttl)
+        self._cache[key] = (token, time.monotonic() + max(0, min(ttl, 300)))
         return token

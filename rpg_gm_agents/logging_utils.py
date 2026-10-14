@@ -30,6 +30,8 @@ def get_logger() -> logging.Logger:
         log.addHandler(h)
         log.setLevel(logging.INFO)
         log.propagate = False
+        for noisy in ("httpx", "httpx2", "httpcore", "mcp"):  # logs de bibliothèques : pas d'URL ni d'en-têtes
+            logging.getLogger(noisy).setLevel(logging.WARNING)
     return log
 
 

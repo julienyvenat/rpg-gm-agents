@@ -31,16 +31,19 @@ def fake_jwt(iss="https://hub.jdr.yvenat.eu"):
     return jwt.encode({"iss": iss}, "k" * 32, algorithm="HS256")
 
 
-def make_registry(handlers=None, **tok):
+def make_registry(handlers=None, planned=True, **tok):
     backends = {s: CallableBackend((handlers or {}).get(s, lambda t, a, k: {"ok": True, "tool": t}))
                 for s in ("rules", "characters", "codex", "media")}
     tokens = StaticTokenProvider({"rpg-rules": "T-rules", "rpg-characters": "T-char", "rpg-codex": "T-codex-gm",
                                   "rpg-codex:player": "T-codex-player", "rpg-media": "T-media", **tok})
-    return ToolRegistry(backends, tokens), backends
+    return ToolRegistry(backends, tokens, enable_planned=planned), backends
 
 
-CTX = CallContext(session_id="s1", turn_id="t1", campaign_ref="campaign/demo", universe_ref="universe/aria",
+CHAR = str(uuid.uuid4())
+CTX = CallContext(view="gm", character_ids=frozenset({CHAR}), session_id="s1", turn_id="t1", campaign_ref="campaign/demo", universe_ref="universe/aria",
                   edition_id="dnd5e-srd-5.2.1", lang="fr")
+
+PLAYER = CallContext(**{**CTX.__dict__, "view": "player"})
 
 
 # ---------- registre : isolement par rôle ----------
@@ -95,11 +98,11 @@ def test_schema_validation_blocks_bad_arguments():
 def test_lore_token_follows_view():
     reg, b = make_registry()
     run(reg.call("narrator", "search_lore", {"q": "a"}, CTX))
-    run(reg.call("narrator", "search_lore", {"q": "a"}, CallContext(**{**CTX.__dict__, "view": "player"})))
+    run(reg.call("narrator", "search_lore", {"q": "a"}, PLAYER))
     assert [c["token"] for c in b["codex"].calls] == ["T-codex-gm", "T-codex-player"]
     # un outil rules n'a pas de vue : toujours le même jeton
     run(reg.call("arbiter", "get_section", {"section_id": "a/b"},
-                 CallContext(**{**CTX.__dict__, "view": "player"})))
+                 PLAYER))
     assert b["rules"].calls[0]["token"] == "T-rules"
 
 
@@ -107,14 +110,14 @@ def test_player_view_without_token_fails_closed_not_gm_fallback():
     reg, b = make_registry()
     reg._tokens = StaticTokenProvider({"rpg-codex": "T-codex-gm"})  # pas de jeton joueur
     with pytest.raises(UpstreamUnavailable):
-        run(reg.call("narrator", "search_lore", {"q": "a"}, CallContext(**{**CTX.__dict__, "view": "player"})))
+        run(reg.call("narrator", "search_lore", {"q": "a"}, PLAYER))
     assert not b["codex"].calls
     assert reg.traces[-1].ok is False and reg.traces[-1].error_code == "token_unavailable"
 
 
 def test_engine_can_call_effects_and_traces_hide_arguments():
     reg, b = make_registry()
-    args = {"ident": str(uuid.uuid4()), "amount": 5, "expected_version": 2, "operation_id": str(uuid.uuid4())}
+    args = {"ident": CHAR, "amount": 5, "expected_version": 2, "operation_id": str(uuid.uuid4())}
     res = run(reg.call(ENGINE, "apply_damage", args, CTX))
     assert res.ok and b["characters"].calls[0]["token"] == "T-char"
     tr = reg.traces[-1]
@@ -309,3 +312,173 @@ def test_registry_end_to_end_over_real_mcp_transport():
     out, reg = run(go())
     assert "error" in json.loads(out)
     assert reg.traces[-1].service == "rules" and reg.traces[-1].tool == "get_section"
+
+
+# ---------- non-régression de la revue 03 ----------
+import ast  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from rpg_gm_agents.mcp_clients.backend import classify_transport_error  # noqa: E402
+
+
+def test_planned_codex_tools_are_hidden_and_refused_by_default():
+    reg, b = make_registry(planned=False)
+    assert "search_lore" not in {s.name for s in reg.specs_for("narrator")}
+    res = run(reg.call("narrator", "search_lore", {"q": "x"}, CTX))
+    assert res.error_code == "tool_unavailable" and not b["codex"].calls
+    reg2, _ = make_registry(planned=True)
+    assert "search_lore" in {s.name for s in reg2.specs_for("narrator")}
+
+
+def test_view_is_mandatory_and_validated():
+    with pytest.raises(TypeError):
+        CallContext()  # pas de vue par défaut : jamais de repli silencieux sur la vue MJ
+    reg, b = make_registry()
+    with pytest.raises(ConfigError):
+        run(reg.call("narrator", "search_lore", {"q": "x"}, CallContext(view="zzz")))
+    assert not b["codex"].calls
+
+
+def test_character_ident_must_belong_to_the_session():
+    reg, b = make_registry()
+    other = str(uuid.uuid4())
+    assert run(reg.call("arbiter", "get_character", {"ident": other}, CTX)).error_code == "forbidden"
+    assert run(reg.call(ENGINE, "apply_damage", {"ident": other, "amount": 1, "expected_version": 1,
+                                                 "operation_id": str(uuid.uuid4())}, CTX)).error_code == "forbidden"
+    no_pc = CallContext(view="gm")  # aucun PJ de session : aucune lecture de fiche
+    assert run(reg.call("arbiter", "get_character", {"ident": CHAR}, no_pc)).error_code == "forbidden"
+    assert not b["characters"].calls
+    assert run(reg.call("arbiter", "get_character", {"ident": CHAR}, CTX)).ok
+
+
+def test_create_entity_is_not_callable_by_the_service():
+    assert "create_entity" not in {t.name for t in CATALOG}
+    reg, b = make_registry()
+    assert run(reg.call(ENGINE, "create_entity", {"body": {}}, CTX)).error_code == "tool_not_allowed"
+
+
+def test_oversized_attribution_is_bounded():
+    big = {"license": "L" * 1_000_000, "attribution": {"a": "x" * 50_000}, "sources": ["s"] * 10, "items": ["x"] * 9000}
+    out = compact_result(ToolResult(True, big))
+    assert len(out) <= 13_000 and json.loads(out)["truncated"]
+
+
+def test_unknown_tool_name_is_not_traced_verbatim_and_traces_are_bounded():
+    reg, _ = make_registry()
+    evil = "x\n" * 50_000
+    run(reg.call("arbiter", evil, {}, CTX))
+    assert reg.traces[-1].tool == "<unknown>"
+    assert reg.traces.maxlen == 10_000
+
+
+def test_local_handler_exceptions_and_bad_arguments_are_contained():
+    reg, _ = make_registry()
+
+    async def bad(args, ctx):
+        raise RuntimeError(f"secret {SECRET}")
+
+    reg.register_local(ToolDef("boom", "local", "local:x", "d", _obj({}), ("arbiter",)), bad)
+    out = run(reg.call_for_llm("arbiter", "boom", {}, CTX))
+    assert SECRET not in out and json.loads(out)["error"]["code"] == "internal_error"
+    assert run(reg.call("arbiter", "get_section", ["not", "a", "dict"], CTX)).error_code == "validation_error"
+    assert run(reg.call("arbiter", "get_section", {"section_id": "x" * 10_000}, CTX)).error_code == "validation_error"
+    with pytest.raises(ValueError):
+        reg.register_local(ToolDef("get_section", "local", "local:x", "d", _obj({}), ("arbiter",)), bad)
+
+
+def test_token_provider_hardening(tmp_path):
+    d = tmp_path / "tok"
+    d.mkdir()
+    p = FileTokenProvider(d)
+    f = d / "rpg-rules.token"
+    f.write_text(fake_jwt())
+    f.chmod(0o600)
+    d.chmod(0o777)  # dossier modifiable par tous : refusé
+    with pytest.raises(ConfigError):
+        run(p.token("rpg-rules", ["rules:read"]))
+    d.chmod(0o700)
+    assert run(p.token("rpg-rules", ["rules:read"]))
+    with pytest.raises(ConfigError):
+        run(StaticTokenProvider({"rpg-rules": "x", "rpg-rules:zzz": "y"}).token("rpg-rules", [], view="zzz"))
+    # claims non-objet : ConfigError, pas AttributeError
+    bad = "a." + __import__("base64").urlsafe_b64encode(b"[1]").decode().rstrip("=") + ".c"
+    with pytest.raises(ConfigError):
+        run(StaticTokenProvider({"rpg-rules": bad}, env="production").token("rpg-rules", []))
+
+
+def test_hub_url_must_be_https_and_ttl_is_clamped():
+    with pytest.raises(ConfigError):
+        HubTokenProvider("http://hub.jdr.yvenat.eu", "gm-agents", "s" * 43)
+    with pytest.raises(ConfigError):
+        HubTokenProvider("http://127.0.0.1:1", "gm-agents", "s" * 43, env="production")
+    HubTokenProvider("http://127.0.0.1:1", "gm-agents", "s" * 43, env="dev")
+    n = []
+
+    def handler(request):
+        n.append(1)
+        return httpx.Response(200, json={"access_token": fake_jwt(), "expires_in": 10**9})
+
+    async def go():
+        p = HubTokenProvider("https://hub.test", "gm-agents", "s" * 43, client=hub_client(handler))
+        await p.token("rpg-rules", ["rules:read"])
+        assert next(iter(p._cache.values()))[1] - time.monotonic() <= 300
+
+    run(go())
+
+
+def test_transport_errors_are_classified():
+    r401 = httpx2.HTTPStatusError("x", request=httpx2.Request("POST", "http://a"), response=httpx2.Response(401))
+    r403 = httpx2.HTTPStatusError("x", request=httpx2.Request("POST", "http://a"), response=httpx2.Response(403))
+    assert classify_transport_error(r401) == "upstream_unauthorized"
+    assert classify_transport_error(r403) == "upstream_forbidden"
+    class Group(Exception):
+        exceptions = (r401,)
+
+    assert classify_transport_error(Group()) == "upstream_unauthorized"
+    assert classify_transport_error(RuntimeError("?")) == "upstream_unavailable"
+
+
+def test_real_transport_unknown_tool_is_tool_not_found():
+    app = build_fake_service()
+
+    async def go():
+        async with live(app) as backend:
+            return await backend.call("tool_that_does_not_exist", {}, token="T", request_id=str(uuid.uuid4()))
+
+    res = run(go())
+    assert not res.ok and res.error_code == "tool_not_found"
+
+
+# ---------- contrat : le catalogue correspond aux serveurs réels ----------
+ROOT = Path(__file__).resolve().parents[2]
+SERVERS = {"rules": ROOT / "rpg-rules/rpg_rules/mcp/server.py", "characters": ROOT / "rpg-characters/rpg_characters/mcp/server.py",
+           "media": ROOT / "rpg-media/rpg_media/mcp/server.py", "codex": ROOT / "rpg-codex/rpg_codex/mcp/server.py"}
+
+
+def server_tools(path):
+    tree = ast.parse(path.read_text())
+    out = {}
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                isinstance(d, ast.Call) and getattr(d.func, "attr", "") == "tool" for d in n.decorator_list):
+            out[n.name] = {a.arg for a in n.args.args + n.args.kwonlyargs}
+    return out
+
+
+@pytest.mark.parametrize("service", list(SERVERS))
+def test_catalog_matches_real_mcp_servers(service):
+    path = SERVERS[service]
+    if not path.exists():
+        pytest.skip("serveur frère absent")
+    real = server_tools(path)
+    for d in CATALOG:
+        if d.service != service or d.planned:
+            continue
+        assert d.name in real, f"{service}:{d.name} absent du serveur"
+        sent = set(d.parameters["properties"]) | set(d.inject)
+        assert sent <= real[d.name], f"{d.name}: arguments inconnus {sent - real[d.name]}"
+        assert set(d.parameters["required"]) <= real[d.name]
+    # un outil « prévu » doit vraiment manquer : sinon il faut le passer en disponible
+    for d in CATALOG:
+        if d.service == service and d.planned:
+            assert d.name not in real, f"{d.name} est maintenant publié : retirer planned=True"

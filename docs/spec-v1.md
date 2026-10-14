@@ -34,11 +34,11 @@ structurée), `narrator.py`, `scene_editor.py`, `image_prompter.py`,
 |---|---|---|
 | `router` | texte joueur + contexte court → `PlayerIntent` (`action`, `roleplay`, `system`, `ignore`) | aucun |
 | `arbiter` | intention d'action + état du PJ → `Resolution` (rolls, règles citées, effets proposés) | rules (`search_rules`, `get_section`, `get_entity`, `query_entities`, `get_character_mechanics`), characters lecture (`get_character`), `roll_dice` local ; rules `list_editions`, `list_entity_types` |
-| `narrator` | résolution + mémoire + lore → texte | codex lecture (`search_lore`, `get_location`, `get_npc`, `get_scene`), characters lecture publique |
+| `narrator` | résolution + mémoire + lore → texte | codex lecture (`search_lore`, `get_location`, `get_npc`, `get_scene` : *prévus*, voir ci-dessous) ; l'état public des PJ lui est fourni par le code, pas par un outil |
 | `director` | narration → décision média + prompts | media (`list_styles`) ; la génération est lancée par le code, pas par le LLM |
 | `architect` | consigne → brouillon d'univers (sortie structurée) | rules lecture seulement ; **aucun outil de mutation codex** |
 
-Chaque rôle ne voit **que** les outils de sa ligne. Le LLM n'a pas d'autre
+Les outils codex sont **prévus** (spec codex §7) mais le serveur codex ne publie encore que `service_info` : le registre les marque `planned` et les refuse (`tool_unavailable`) tant que `enable_planned` est faux ; un test de contrat compare le catalogue aux serveurs réels. `create_entity` n'est pas dans le catalogue (publication au nom de l'utilisateur, §8.1). Les outils portant un `ident` de PJ n'acceptent que les PJ de la session (contexte), jamais un UUID choisi par le modèle. Chaque rôle ne voit **que** les outils de sa ligne. Le LLM n'a pas d'autre
 levier que ces outils et la sortie structurée.
 
 Le bonus d'un jet n'est **pas** demandé à `check_bonus` (capacité non

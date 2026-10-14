@@ -6,20 +6,23 @@ import hashlib
 import json
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Mapping
 
 import jsonschema
 
-from rpg_gm_agents.errors import GMError, UpstreamUnavailable
+from rpg_gm_agents.errors import ConfigError, GMError, UpstreamUnavailable
 from rpg_gm_agents.llm.types import ToolSpec
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.backend import ToolBackend, ToolResult
-from rpg_gm_agents.mcp_clients.tokens import TokenProvider
+from rpg_gm_agents.mcp_clients.tokens import VIEWS, TokenProvider
 
 ENGINE = "engine"  # le code du service (pas un LLM) : effets, médias, publication
 LLM_ROLES = ("router", "arbiter", "narrator", "director", "architect")
 MAX_RESULT_CHARS = 12_000
+MAX_ATTRIBUTION_CHARS = 1_500
+MAX_TRACES = 10_000
 ATTRIBUTION_KEYS = ("license", "attribution", "sources", "lang")
 
 
@@ -33,6 +36,8 @@ class ToolDef:
     roles: tuple[str, ...]
     inject: Mapping[str, str] = field(default_factory=dict)  # argument MCP -> attribut de CallContext
     audience_view: bool = False  # vrai : le jeton dépend de la vue (gm/player) du contexte
+    planned: bool = False  # prévu par la spec mais pas encore publié par le service : refusé tant qu'il manque
+    character_arg: str | None = None  # argument désignant un PJ : doit appartenir au contexte (session)
 
     @property
     def audience(self) -> str:
@@ -41,13 +46,16 @@ class ToolDef:
 
 @dataclass
 class CallContext:
+    """Contexte d'un appel. `view` est OBLIGATOIRE : pas de repli implicite vers la vue MJ."""
+
+    view: str  # "gm" | "player" : "player" pour tout contenu destiné aux joueurs (jeton sans délégation MJ)
     session_id: str = ""
     turn_id: str = ""
     campaign_ref: str | None = None
     universe_ref: str | None = None
     edition_id: str | None = None
     lang: str = "en"
-    view: str = "gm"  # "player" : tout contenu destiné aux joueurs (jeton sans délégation MJ)
+    character_ids: frozenset[str] | None = None  # PJ de la session ; None : aucun accès à une fiche
     request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
 
 
@@ -69,7 +77,7 @@ def _obj(props: dict[str, Any], required: list[str] | None = None) -> dict[str, 
     return {"type": "object", "properties": props, "required": required or [], "additionalProperties": False}
 
 
-_S, _I = {"type": "string"}, {"type": "integer"}
+_S, _I = {"type": "string", "maxLength": 500}, {"type": "integer"}
 _PAGE = {"limit": {"type": "integer", "minimum": 1, "maximum": 50}, "offset": {"type": "integer", "minimum": 0}}
 _RULES_INJECT = {"edition": "edition_id", "lang": "lang"}
 _CODEX_INJECT = {"universe_ref": "universe_ref", "campaign_ref": "campaign_ref", "lang": "lang"}
@@ -86,7 +94,7 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({}), _ARB, _RULES_INJECT),
     ToolDef("search_rules", "rules", "rules:read",
             "Find rules by FR or EN keywords. Returns short excerpts and ids; then use get_entity or get_section.",
-            _obj({"query": _S, "types": {"type": "array", "items": _S}, **_PAGE}, ["query"]),
+            _obj({"query": _S, "types": {"type": "array", "items": _S, "maxItems": 10}, **_PAGE}, ["query"]),
             ("arbiter", "narrator", "architect"), _RULES_INJECT),
     ToolDef("get_section", "rules", "rules:read",
             "Read a full rules section by id (e.g. spells/casting-spells). Cite it as rules:section/<id>.",
@@ -97,21 +105,21 @@ CATALOG: tuple[ToolDef, ...] = (
             ("arbiter", "narrator", "architect"), _RULES_INJECT),
     ToolDef("query_entities", "rules", "rules:read",
             "List entities using only the filters declared by list_entity_types.",
-            _obj({"type": _S, "filters": {"type": "object"}, **_PAGE}, ["type"]),
+            _obj({"type": _S, "filters": {"type": "object", "maxProperties": 10}, **_PAGE}, ["type"]),
             ("arbiter", "architect"), _RULES_INJECT),
     ToolDef("get_character", "characters", "characters:read",
             "Read a character sheet by UUID (what the caller is allowed to see).",
-            _obj({"ident": _S}, ["ident"]), (ENGINE, "arbiter"), {"lang": "lang"}),
+            _obj({"ident": _S}, ["ident"]), (ENGINE, "arbiter"), {"lang": "lang"}, character_arg="ident"),
     ToolDef("search_lore", "codex", "codex:read",
             "Search the world lore (locations, NPCs, factions, scenes) visible to the current audience.",
-            _obj({"q": _S, "types": {"type": "array", "items": _S}, **_PAGE}, ["q"]),
-            ("narrator", "architect"), _CODEX_INJECT, audience_view=True),
+            _obj({"q": _S, "types": {"type": "array", "items": _S, "maxItems": 10}, **_PAGE}, ["q"]),
+            ("narrator", "architect"), _CODEX_INJECT, audience_view=True, planned=True),
     ToolDef("get_location", "codex", "codex:read", "Read a location by id (location/<slug>).",
-            _obj({"id": _S}, ["id"]), ("narrator",), _CODEX_INJECT, audience_view=True),
+            _obj({"id": _S}, ["id"]), ("narrator",), _CODEX_INJECT, audience_view=True, planned=True),
     ToolDef("get_npc", "codex", "codex:read", "Read an NPC by id (npc/<slug>).",
-            _obj({"id": _S}, ["id"]), ("narrator",), _CODEX_INJECT, audience_view=True),
+            _obj({"id": _S}, ["id"]), ("narrator",), _CODEX_INJECT, audience_view=True, planned=True),
     ToolDef("get_scene", "codex", "codex:read", "Read a scenario scene by id (scene/<slug>).",
-            _obj({"id": _S}, ["id"]), ("narrator",), _CODEX_INJECT, audience_view=True),
+            _obj({"id": _S}, ["id"]), ("narrator",), _CODEX_INJECT, audience_view=True, planned=True),
     ToolDef("list_styles", "media", "media:read", "List image styles and formats available for the universe.",
             _obj({"type": {"type": "string", "enum": ["portrait", "scene", "battlemap", "cover"]}}),
             ("director",), {"universe_ref": "universe_ref", "lang": "lang"}),
@@ -123,12 +131,23 @@ CATALOG: tuple[ToolDef, ...] = (
                                                                                     ["body"]), (ENGINE,)),
     ToolDef("generate_speech", "media", "media:generate", "Request a speech.", _obj({"body": {"type": "object"}},
                                                                                      ["body"]), (ENGINE,)),
-    *(ToolDef(n, "characters", "characters:state", f"Apply {n} to a character.", _obj({
-        "ident": _S, "expected_version": _I, "operation_id": _S, "amount": _I, "pool": _S, "level": _I, "ref": _S},
-        ["ident", "expected_version", "operation_id"]), (ENGINE,), {"lang": "lang"})
-      for n in ("apply_damage", "heal", "spend_slot", "add_condition")),
-    ToolDef("create_entity", "codex", "codex:write", "Create a codex entity (publication of a draft).",
-            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), {"universe_ref": "universe_ref"}),
+    ToolDef("apply_damage", "characters", "characters:state", "Apply arbitrated damage to a character.",
+            _obj({"ident": _S, "amount": _I, "expected_version": _I, "operation_id": _S},
+                 ["ident", "amount", "expected_version", "operation_id"]), (ENGINE,), {"lang": "lang"},
+            character_arg="ident"),
+    ToolDef("heal", "characters", "characters:state", "Heal a character.",
+            _obj({"ident": _S, "amount": _I, "expected_version": _I, "operation_id": _S},
+                 ["ident", "amount", "expected_version", "operation_id"]), (ENGINE,), {"lang": "lang"},
+            character_arg="ident"),
+    ToolDef("spend_slot", "characters", "characters:state", "Spend a spell slot.",
+            _obj({"ident": _S, "pool": _S, "level": _I, "expected_version": _I, "operation_id": _S},
+                 ["ident", "pool", "level", "expected_version", "operation_id"]), (ENGINE,), {"lang": "lang"},
+            character_arg="ident"),
+    ToolDef("add_condition", "characters", "characters:state", "Add a condition to a character.",
+            _obj({"ident": _S, "ref": _S, "expected_version": _I, "operation_id": _S},
+                 ["ident", "ref", "expected_version", "operation_id"]), (ENGINE,), {"lang": "lang"},
+            character_arg="ident"),
+    # create_entity (codex:write) volontairement absent : la publication se fait au nom de l'utilisateur (spec §8.1, Q6).
 )
 BY_NAME: dict[str, ToolDef] = {t.name: t for t in CATALOG}
 LocalHandler = Callable[[dict[str, Any], CallContext], Awaitable[dict[str, Any]]]
@@ -136,15 +155,18 @@ LocalHandler = Callable[[dict[str, Any], CallContext], Awaitable[dict[str, Any]]
 
 class ToolRegistry:
     def __init__(self, backends: Mapping[str, ToolBackend], tokens: TokenProvider, *,
-                 trace_sink: Callable[[ToolTrace], None] | None = None):
+                 trace_sink: Callable[[ToolTrace], None] | None = None, enable_planned: bool = False):
         self._backends = dict(backends)
         self._tokens = tokens
         self._sink = trace_sink
         self._local: dict[str, tuple[ToolDef, LocalHandler]] = {}
-        self.traces: list[ToolTrace] = []
+        self.traces: deque[ToolTrace] = deque(maxlen=MAX_TRACES)
+        self.enable_planned = enable_planned
 
     def register_local(self, tool: ToolDef, handler: LocalHandler) -> None:
         """Outil exécuté dans le service (ex. roll_dice) : même contrôle de rôle, même trace."""
+        if tool.name in BY_NAME or tool.service != "local":
+            raise ValueError("A local tool cannot shadow a catalog tool")
         self._local[tool.name] = (tool, handler)
 
     def _def(self, name: str) -> ToolDef | None:
@@ -154,7 +176,7 @@ class ToolRegistry:
         if role == ENGINE:
             return []
         defs = [*CATALOG, *(d for d, _ in self._local.values())]
-        return [d for d in defs if role in d.roles]
+        return [d for d in defs if role in d.roles and (self.enable_planned or not d.planned)]
 
     def specs_for(self, role: str) -> list[ToolSpec]:
         """Spécifications exposées au modèle : seulement les outils du rôle, sans les arguments injectés."""
@@ -166,6 +188,8 @@ class ToolRegistry:
             res = await self.call(role, name, arguments, ctx)
         except GMError as e:
             return json.dumps({"error": {"code": e.code, "reason": e.reason}})
+        except Exception:  # noqa: BLE001 - un handler local ne doit jamais faire fuiter son message
+            return json.dumps({"error": {"code": "internal_error", "reason": None}})
         return compact_result(res)
 
     async def call(self, role: str, name: str, arguments: dict[str, Any], ctx: CallContext) -> ToolResult:
@@ -173,14 +197,25 @@ class ToolRegistry:
         t0 = time.monotonic()
         ok, error_code, service = False, None, d.service if d else "unknown"
         try:
+            if ctx.view not in VIEWS:
+                raise ConfigError("Invalid call context", reason="bad_view")
             if d is None or role not in d.roles:
                 error_code = "tool_not_allowed"
                 return ToolResult(False, {"error": {"code": error_code}}, error_code)
-            args = {k: v for k, v in (arguments or {}).items() if k not in d.inject}  # le modèle ne choisit pas
+            if d.planned and not self.enable_planned:
+                error_code = "tool_unavailable"
+                return ToolResult(False, {"error": {"code": error_code}}, error_code)
+            if not isinstance(arguments, dict):
+                error_code = "validation_error"
+                return ToolResult(False, {"error": {"code": error_code}}, error_code)
+            args = {k: v for k, v in arguments.items() if k not in d.inject}  # le modèle ne choisit pas
             try:
                 jsonschema.validate(args, d.parameters)
             except jsonschema.ValidationError:
                 error_code = "validation_error"
+                return ToolResult(False, {"error": {"code": error_code}}, error_code)
+            if d.character_arg and str(args.get(d.character_arg)) not in (ctx.character_ids or ()):
+                error_code = "forbidden"  # un PJ hors session n'est jamais lu ni modifié
                 return ToolResult(False, {"error": {"code": error_code}}, error_code)
             for arg, attr in d.inject.items():
                 value = getattr(ctx, attr)
@@ -202,13 +237,13 @@ class ToolRegistry:
             error_code = e.reason or e.code
             raise
         finally:
-            tr = ToolTrace(role, name, service, ctx.session_id, ctx.turn_id,
+            tr = ToolTrace(role, name if d is not None else "<unknown>", service, ctx.session_id, ctx.turn_id,
                            hashlib.sha256(json.dumps(arguments, sort_keys=True, default=str).encode()).hexdigest()[:16],
                            ok, error_code, int((time.monotonic() - t0) * 1000), ctx.request_id)
             self.traces.append(tr)
             if self._sink:
                 self._sink(tr)
-            log_event("tool.call", tool=name, service=service, role=role, ok=ok, error_code=error_code,
+            log_event("tool.call", tool=tr.tool, service=service, role=role, ok=ok, error_code=error_code,
                       duration_ms=tr.duration_ms, request_id=ctx.request_id, session_id=ctx.session_id,
                       turn_id=ctx.turn_id)
 
@@ -218,6 +253,11 @@ def compact_result(res: ToolResult) -> str:
     text = json.dumps(res.data, ensure_ascii=False)
     if len(text) <= MAX_RESULT_CHARS:
         return text
-    keep = {k: res.data[k] for k in ATTRIBUTION_KEYS if k in res.data}
-    keep.update(truncated=True, excerpt=text[:MAX_RESULT_CHARS - len(json.dumps(keep, ensure_ascii=False)) - 64])
+    keep: dict[str, Any] = {}
+    for k in ATTRIBUTION_KEYS:
+        if k in res.data:
+            s = json.dumps(res.data[k], ensure_ascii=False)
+            keep[k] = res.data[k] if len(s) <= MAX_ATTRIBUTION_CHARS else s[:MAX_ATTRIBUTION_CHARS]
+    room = MAX_RESULT_CHARS - len(json.dumps(keep, ensure_ascii=False)) - 64
+    keep.update(truncated=True, excerpt=text[:max(0, room)])
     return json.dumps(keep, ensure_ascii=False)

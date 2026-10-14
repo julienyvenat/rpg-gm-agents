@@ -38,8 +38,38 @@ def parse_call_result(result: Any) -> ToolResult:
     if result.is_error:
         err = data.get("error")
         code = err.get("code") if isinstance(err, dict) else None
+        if code is None and "Unknown tool" in json.dumps(data) + " ".join(
+                getattr(c, "text", "") or "" for c in result.content):
+            code = "tool_not_found"  # le serveur ne publie pas cet outil (catalogue en avance ou en retard)
         return ToolResult(False, {"error": {"code": code or "internal_error"}}, code or "internal_error")
     return ToolResult(True, data)
+
+
+def _walk(exc: BaseException):
+    seen = 0
+    stack = [exc]
+    while stack and seen < 20:
+        e = stack.pop()
+        seen += 1
+        yield e
+        stack.extend(getattr(e, "exceptions", ()) or ())
+        for nxt in (e.__cause__, e.__context__):
+            if nxt is not None:
+                stack.append(nxt)
+
+
+def classify_transport_error(exc: BaseException) -> str:
+    """Distingue jeton refusé / scope manquant / outil absent / service indisponible (sans détail sensible)."""
+    for e in _walk(exc):
+        status = getattr(getattr(e, "response", None), "status_code", None) or getattr(e, "status_code", None)
+        if status == 401:
+            return "upstream_unauthorized"
+        if status == 403:
+            return "upstream_forbidden"
+        code = getattr(getattr(e, "error", None), "code", None)
+        if code in (-32601, -32602):  # méthode/outil inconnu, paramètres invalides
+            return "tool_not_found"
+    return "upstream_unavailable"
 
 
 class HttpMcpBackend:
@@ -60,8 +90,8 @@ class HttpMcpBackend:
                 async with Client(streamable_http_client(self._url, http_client=http),
                                   read_timeout_seconds=self._timeout) as client:
                     return parse_call_result(await client.call_tool(tool, arguments))
-        except Exception:  # noqa: BLE001 - jamais le détail (URL, en-têtes) vers les logs ou le modèle
-            raise UpstreamUnavailable() from None
+        except Exception as exc:  # noqa: BLE001 - jamais le détail (URL, en-têtes) vers les logs ou le modèle
+            raise UpstreamUnavailable(reason=classify_transport_error(exc)) from None
 
 
 class CallableBackend:
