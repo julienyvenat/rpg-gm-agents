@@ -10,7 +10,7 @@ import hashlib
 from typing import Any
 
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlmodel import Session, select
 
 from rpg_gm_agents.agents.arbiter import ArbiterRequest
@@ -20,7 +20,7 @@ from rpg_gm_agents.config import Limits
 from rpg_gm_agents.db import ConsultLog, GameSession
 from rpg_gm_agents.dice import DiceRoller
 from rpg_gm_agents.errors import Conflict, GMError, NotFound, ValidationFailed
-from rpg_gm_agents.llm.budget import SessionBudget
+from rpg_gm_agents.llm.budget import SessionBudget  # noqa: F401
 from rpg_gm_agents.llm.types import Message
 from rpg_gm_agents.mcp_clients.registry import CallContext
 from rpg_gm_agents.memory import clean
@@ -55,9 +55,14 @@ class ConsultService:
     def _begin(self, g: GameSession) -> tuple[SessionBudget, CallContext, int]:
         limits = Limits(self.s.settings.limits.max_tokens_per_turn, g.budget_tokens,
                         self.s.settings.limits.max_eur_per_turn, g.budget_eur)
+        with Session(self.s.engine) as db:  # numéro attribué atomiquement : deux consultations ne partagent jamais le leur
+            db.execute(update(GameSession).where(GameSession.id == g.id).values(consult_seq=GameSession.consult_seq + 1))
+            n = db.exec(select(GameSession.consult_seq).where(GameSession.id == g.id)).one() - 1
+            db.commit()
         with Session(self.s.engine) as db:
-            n = db.exec(select(func.count()).select_from(ConsultLog).where(ConsultLog.session_id == g.id)).one()
-        sb = SessionBudget(limits, spent_tokens=g.spent_tokens, spent_eur=g.spent_eur)
+            row = db.get(GameSession, g.id)
+            spent = (row.spent_tokens, row.spent_eur)
+        sb = self.s.budgets.get(g.id, limits, *spent)
         ctx = CallContext(view="gm", session_id=g.id, turn_id=f"consult-{n + 1}", campaign_ref=g.campaign_ref,
                           universe_ref=g.universe_ref, edition_id=g.edition_id, lang=g.lang,
                           character_ids=frozenset(g.character_ids))
@@ -76,13 +81,15 @@ class ConsultService:
         if actor is None or actor not in g.character_ids:
             raise NotFound("Not found")
         sb, ctx, n = self._begin(g)
-        tb = sb.new_turn()
+        tb = sb.open_turn()
         try:
             roller = DiceRoller(g.seed, -(n + 1))  # espace de jets distinct de celui des tours : reproductible, séparé
             res, events = await self.s.arbiter.resolve(
                 ArbiterRequest(actor, clean(text, 1500), "", None, lang or g.lang), ctx, tb, roller)
         finally:
             self._end(g, "arbiter", sub, text, sb, tb)
+        if res.refused == "rule_citation_missing":  # spec §6 : en consultation, 422 et non un refus « propre »
+            raise ValidationFailed("The proposal cites no rule that was actually read", reason="rule_citation_missing")
         return {"kind": "arbiter", "applied": False, "visibility": "gm",
                 "refused": res.refused, "success": res.success, "summary": res.summary,
                 "events": [{"event": e.event, "data": e.data} for e in events],
@@ -92,7 +99,7 @@ class ConsultService:
                        scene_context: str = "") -> dict[str, Any]:
         g = self._session(session_id)
         sb, ctx, _ = self._begin(g)
-        tb = sb.new_turn()
+        tb = sb.open_turn()
         try:
             req = NarrationRequest("GM", text, intent="action", lang=lang or g.lang, view="gm",
                                    pc_names={cid: name for cid, name in g.character_names.items()},
@@ -106,7 +113,7 @@ class ConsultService:
     async def scene(self, session_id: str, sub: str, text: str, lang: str | None = None) -> dict[str, Any]:
         g = self._session(session_id)
         sb, ctx, _ = self._begin(g)
-        tb = sb.new_turn()
+        tb = sb.open_turn()
         try:
             body = clean(text, 1500).replace("<", " ").replace(">", " ")
             out = await self.s.llm.structured("director", [

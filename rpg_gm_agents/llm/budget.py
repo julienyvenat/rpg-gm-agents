@@ -46,6 +46,10 @@ class SessionBudget:
         self._turn = TurnBudget(self)
         return self._turn
 
+    def open_turn(self) -> "TurnBudget":
+        """Compteur de tour indépendant (sans toucher à `_turn`) : sûr quand le SessionBudget est partagé."""
+        return TurnBudget(self)
+
     @property
     def turn(self) -> "TurnBudget":
         return self._turn or self.new_turn()
@@ -110,6 +114,16 @@ class TurnBudget:
         """Appel échoué avant toute réponse : rien n'a été consommé que l'on sache mesurer."""
         self._release(r)
 
+    def record_cancelled(self, r: Reservation) -> None:
+        """Appel annulé en vol : on impute au minimum l'entrée estimée (jamais zéro), sans lever."""
+        self._release(r)
+        usage = Usage(r.est_input, 0)
+        c = cost_eur(r.price, usage)
+        self.tokens += usage.total
+        self.eur += c
+        self.session.spent_tokens += usage.total
+        self.session.spent_eur += c
+
     def record(self, r: Reservation, usage: Usage) -> float:
         """Libère la réservation et impute la consommation réelle ; lève si un plafond est franchi."""
         self._release(r)
@@ -121,3 +135,29 @@ class TurnBudget:
         if self.remaining_tokens() < 0 or self.remaining_eur() < -1e-12:
             raise BudgetExceeded("Budget exceeded by the last call", reason="budget_exceeded")
         return c
+
+
+class SessionBudgets:
+    """SessionBudget PARTAGÉ par session dans le processus : tours, consultations, médias et générations réservent le pire
+    cas sur le même objet (atomique dans la boucle asyncio) ; un plafond ne peut donc pas être contourné en concurrence.
+    Mono-processus (documenté, comme le verrou de tours)."""
+
+    def __init__(self, max_entries: int = 512):
+        from collections import OrderedDict
+        self._d: "OrderedDict[str, SessionBudget]" = OrderedDict()
+        self._max = max_entries
+
+    def get(self, session_id: str, limits: Limits, spent_tokens: int, spent_eur: float) -> SessionBudget:
+        sb = self._d.get(session_id)
+        if sb is None:
+            sb = SessionBudget(limits, spent_tokens=spent_tokens, spent_eur=spent_eur)
+            self._d[session_id] = sb
+            while len(self._d) > self._max:
+                key = next(iter(self._d))
+                if self._d[key].reserved_tokens > 0:  # en cours d'utilisation : on ne l'évince pas
+                    self._d.move_to_end(key)
+                    break
+                self._d.pop(key)
+        else:
+            self._d.move_to_end(session_id)
+        return sb

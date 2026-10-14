@@ -324,6 +324,8 @@ Limites d'exploitation v1 : un seul processus (le verrou « un tour actif par se
 
 Médias (v1) : désactivés par défaut (`GM_AGENTS_MEDIA=off`), `images` ou `images+speech` ; images de type `scene` seulement (portraits/battlemaps hors v1) ; jamais pour un tour `human_gm`, refusé, système ou hors-jeu, ni pour une narration courte ; au plus une image tous les `GM_AGENTS_MEDIA_MIN_TURNS` (3) tours et `GM_AGENTS_MEDIA_MAX` (20) par session ; `images+speech` produit les deux : plafond commun, espacement propre à chaque type (une image ET/OU une voix tous les N tours) ; l'emplacement est **réservé avant** tout appel coûteux (verrou par session) ; un échec ou un « ignore » compte pour l'espacement, pas pour le plafond ; l'id d'un job media est « job/<uuid> » (UUID nu pour `get_job`) ; le coût EUR des médias reste borné par rpg-media (campagne, estimation obligatoire) : le service ne le lit pas ; la dépense LLM du directeur est comptée dans le budget de session (écritures par delta atomique) ; arrêt propre : les tâches de fond sont attendues 10 s puis annulées ; un échec de média n'affecte ni le tour ni la session.
 
+Budget (v1) : un `SessionBudget` partagé par session (tours, consultations, médias, générations réservent le pire cas sur le même objet : plafond garanti en concurrence, mono-processus) ; un appel annulé en vol impute au moins l'entrée estimée ; la dépense (`spent_*`) n'est visible que du MJ.
+
 ## 13. Questions ouvertes (non bloquantes, défaut retenu)
 
 | # | Question | Défaut retenu v1 | Qui |

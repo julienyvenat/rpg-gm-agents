@@ -26,7 +26,7 @@ from rpg_gm_agents.config import Limits, Settings
 from rpg_gm_agents.db import GameSession, Turn, TurnEvent, utcnow
 from rpg_gm_agents.dice import DiceRoller
 from rpg_gm_agents.errors import BudgetExceeded, Conflict, GMError, NotFound
-from rpg_gm_agents.llm.budget import SessionBudget
+from rpg_gm_agents.llm.budget import SessionBudget, SessionBudgets
 from rpg_gm_agents.llm.client import LLMClient
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext, ToolRegistry
@@ -71,10 +71,11 @@ def visible_to(ev: StoredEvent, viewer_role: str) -> bool:
 
 class TurnService:
     def __init__(self, *, engine, settings: Settings, llm: LLMClient, registry: ToolRegistry, memory: SessionMemory,
-                 arbiter: Arbiter, narrator: Narrator, media=None):
+                 arbiter: Arbiter, narrator: Narrator, media=None, budgets: SessionBudgets | None = None):
         self.engine, self.settings, self.llm, self.registry = engine, settings, llm, registry
         self.memory, self.arbiter, self.narrator = memory, arbiter, narrator
         self.media = media  # MediaDirector | None : jamais attendu par le tour
+        self.budgets = budgets or SessionBudgets()
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task] = set()
 
@@ -181,11 +182,11 @@ class TurnService:
                 sess = s.get(GameSession, req.session_id)
                 limits = Limits(self.settings.limits.max_tokens_per_turn, sess.budget_tokens,
                                 self.settings.limits.max_eur_per_turn, sess.budget_eur)
-                sb = SessionBudget(limits, spent_tokens=sess.spent_tokens, spent_eur=sess.spent_eur)
+                sb = self.budgets.get(req.session_id, limits, sess.spent_tokens, sess.spent_eur)
                 data = dict(campaign=sess.campaign_ref, universe=sess.universe_ref, edition=sess.edition_id,
                             seed=sess.seed, pcs=list(sess.character_ids), names=dict(sess.character_names))
             limits_holder["limits"] = limits
-            budget = sb.new_turn()
+            budget = sb.open_turn()
             state["sb"], state["budget"] = sb, budget
             ctx = CallContext(view="gm" if human else "player", session_id=req.session_id, turn_id=turn_id,
                               campaign_ref=data["campaign"], universe_ref=data["universe"], edition_id=data["edition"],

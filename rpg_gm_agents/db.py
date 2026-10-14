@@ -35,6 +35,7 @@ class GameSession(SQLModel, table=True):
     budget_eur: float = 5.0
     spent_tokens: int = 0
     spent_eur: float = 0.0
+    consult_seq: int = 0  # compteur atomique des consultations (espace de jets et identifiants)
     created_at: datetime = Field(default_factory=utcnow)
     closed_at: Optional[datetime] = None
 

@@ -54,8 +54,8 @@ class SessionOut(Strict):
     character_refs: list[str]
     budget_tokens: int
     budget_eur: float
-    spent_tokens: int
-    spent_eur: float
+    spent_tokens: Optional[int]  # réservé au MJ (un joueur ne voit pas la dépense hors tour)
+    spent_eur: Optional[float]
     created_at: datetime
     closed_at: Optional[datetime]
 
@@ -119,12 +119,12 @@ class TurnPage(Strict):
     offset: int
 
 
-def session_out(g: GameSession) -> SessionOut:
+def session_out(g: GameSession, role: str = "gm") -> SessionOut:
     """Sérialisation explicite : la graine des dés n'est jamais exposée."""
     return SessionOut(id=g.id, campaign_ref=g.campaign_ref, universe_ref=g.universe_ref, edition_id=g.edition_id,
                       lang=g.lang, status=g.status, character_refs=[f"characters:character/{c}" for c in g.character_ids],
-                      budget_tokens=g.budget_tokens, budget_eur=g.budget_eur, spent_tokens=g.spent_tokens,
-                      spent_eur=g.spent_eur, created_at=g.created_at, closed_at=g.closed_at)
+                      budget_tokens=g.budget_tokens, budget_eur=g.budget_eur,
+                      spent_tokens=g.spent_tokens if role == "gm" else None, spent_eur=g.spent_eur if role == "gm" else None, created_at=g.created_at, closed_at=g.closed_at)
 
 
 def build_router(svc: Services) -> APIRouter:
@@ -191,8 +191,8 @@ def build_router(svc: Services) -> APIRouter:
     async def get_session(session_id: str, p: P):
         p.require_scope("gm-agents:turn")
         g = load(session_id)
-        await require_member(p, g.campaign_ref, svc.membership, live=False)
-        return session_out(g)
+        role = await require_member(p, g.campaign_ref, svc.membership, live=False)
+        return session_out(g, role)
 
     @r.post("/sessions/{session_id}/close", response_model=SessionOut)
     async def close_session(session_id: str, p: P):

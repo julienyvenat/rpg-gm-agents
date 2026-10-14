@@ -14,6 +14,7 @@ from rpg_gm_agents.auth import Authenticator, HubMembership, JwksProvider, Stati
 from rpg_gm_agents.config import Settings
 from rpg_gm_agents.db import ToolTraceRow, make_engine
 from rpg_gm_agents.errors import ConfigError
+from rpg_gm_agents.llm.budget import SessionBudgets
 from rpg_gm_agents.llm.client import LLMClient
 from rpg_gm_agents.llm.factory import make_client
 from rpg_gm_agents.mcp_clients.backend import HttpMcpBackend, ToolBackend
@@ -38,6 +39,7 @@ class Services:
     auth: Authenticator
     membership: Any
     tokens: TokenProvider
+    budgets: SessionBudgets
 
 
 def _token_provider(env: Mapping[str, str], settings: Settings) -> TokenProvider:
@@ -91,8 +93,9 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     register_dice_tool(registry)
     memory = SessionMemory(engine)
     arbiter, narrator = Arbiter(llm, registry), Narrator(llm, registry, memory)
-    media = MediaDirector(llm, registry, engine, settings)
+    budgets = SessionBudgets()  # un SessionBudget partagé par session : plafonds garantis en concurrence
+    media = MediaDirector(llm, registry, engine, settings, budgets)
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
-                        arbiter=arbiter, narrator=narrator, media=media)
+                        arbiter=arbiter, narrator=narrator, media=media, budgets=budgets)
     turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
-    return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens)
+    return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets)

@@ -154,3 +154,99 @@ def test_openapi_lists_consult_routes(tmp_path):
     e = setup(tmp_path)
     paths = e.client.get("/api/openapi.json").json()["paths"]
     assert {"/api/v1/consult/arbiter", "/api/v1/consult/narrator", "/api/v1/consult/scene"} <= set(paths)
+
+
+# ---------- non-régression de la revue 08 ----------
+SUG = {"ambiance": "Lumière vacillante.", "gm_tip": "Silence.", "image_worthy": False, "image_prompt": None}
+
+
+def concurrent(e, bodies, path="scene"):
+    import asyncio
+    import httpx
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=e.app), base_url="http://test") as c:
+            return await asyncio.gather(*[c.post(f"/api/v1/consult/{path}", json=b, headers=e.h("mj", scope=CONSULT))
+                                          for b in bodies])
+
+    return asyncio.run(go())
+
+
+def test_concurrent_consults_cannot_exceed_the_session_budget(tmp_path):
+    e = setup(tmp_path, [SUG] * 12, delay=0.02, limits=Limits(max_tokens_per_turn=2000, max_tokens_per_session=1200))
+    with Session(e.services.engine) as s:
+        g = s.get(GameSession, e.sid)
+        g.budget_tokens = 1200
+        s.add(g)
+        s.commit()
+    rs = concurrent(e, [{"session_id": e.sid, "text": f"situation {i}"} for i in range(6)])
+    codes = [r.status_code for r in rs]
+    assert 429 in codes and 200 in codes
+    with Session(e.services.engine) as s:
+        assert s.get(GameSession, e.sid).spent_tokens <= 1200  # jamais au-delà du plafond, même en concurrence
+
+
+def test_consult_during_a_running_turn_shares_the_same_budget(tmp_path):
+    e = setup(tmp_path)
+    assert e.services.budgets is e.services.turns.budgets
+    sb1 = e.services.budgets.get(e.sid, e.services.settings.limits, 0, 0.0)
+    assert e.services.budgets.get(e.sid, e.services.settings.limits, 999, 9.9) is sb1  # même objet, pas de nouvel instantané
+
+
+def test_concurrent_consults_get_distinct_numbers_and_roll_spaces(tmp_path):
+    e = setup(tmp_path, None, delay=0.02)
+
+    def responder(req):  # sans état : les deux consultations entrelacent leurs appels au modèle
+        if req.response_schema is not None:
+            return arbiter_out(e.pc)
+        if not any(m.role == "tool" for m in req.messages):
+            return calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"}),
+                         ("roll_dice", {"expression": "1d20+5", "reason": "attack"}),
+                         ("roll_dice", {"expression": "1d8+3", "reason": "damage"}))
+        return "done"
+
+    e.provider.push(*[responder] * 8)
+    rs = concurrent(e, [arb_body(e), arb_body(e)], path="arbiter")
+    assert [r.status_code for r in rs] == [200, 200]
+    rolls = [[x["data"]["total"] for x in r.json()["events"] if x["event"] == "roll"] for r in rs]
+    assert rolls[0] != rolls[1]  # espaces de jets distincts
+    with Session(e.services.engine) as s:
+        assert s.get(GameSession, e.sid).consult_seq == 2
+
+
+def test_rule_citation_missing_is_a_422_in_consultation(tmp_path):
+    e = setup(tmp_path)
+    e.provider.push(calls(("roll_dice", {"expression": "1d20", "reason": "attack"})), "ok",
+                    arbiter_out(e.pc, roll_ids=["r0"], rule_refs=["rules:spell/wish"], effects=[]))
+    r = post(e, "arbiter", arb_body(e))
+    assert r.status_code == 422 and r.json()["error"]["details"] == [{"code": "rule_citation_missing"}]
+    assert_no_side_effects(e)
+
+
+def test_cancelled_llm_call_still_counts_the_estimated_input():
+    import asyncio
+    from rpg_gm_agents.config import Settings
+    from rpg_gm_agents.llm.budget import SessionBudget
+    from rpg_gm_agents.llm.client import LLMClient
+    from rpg_gm_agents.llm.fake import FakeProvider
+    from rpg_gm_agents.llm.types import Message
+
+    s = Settings(provider="fake")
+    c = LLMClient(FakeProvider(["x"], delay=5), s)
+    sb = SessionBudget(s.limits)
+
+    async def go():
+        task = asyncio.create_task(c.complete("router", [Message("user", "y" * 300)], sb.open_turn()))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert sb.spent_tokens >= 100 and sb.reserved_tokens == 0  # l'entrée estimée est imputée, la réservation rendue
+
+
+def test_players_do_not_see_session_spend(tmp_path):
+    e = setup(tmp_path)
+    assert e.client.get(f"/api/v1/sessions/{e.sid}", headers=e.h("ana")).json()["spent_tokens"] is None
+    assert e.client.get(f"/api/v1/sessions/{e.sid}", headers=e.h("mj")).json()["spent_tokens"] == 0

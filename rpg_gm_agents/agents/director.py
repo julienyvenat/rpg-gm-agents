@@ -18,7 +18,7 @@ from sqlmodel import Session, select
 from rpg_gm_agents.config import Limits, Settings
 from rpg_gm_agents.db import GameSession, MediaRequest, TurnEvent
 from rpg_gm_agents.errors import GMError
-from rpg_gm_agents.llm.budget import SessionBudget
+from rpg_gm_agents.llm.budget import SessionBudgets
 from rpg_gm_agents.llm.client import LLMClient
 from rpg_gm_agents.llm.types import Message
 from rpg_gm_agents.logging_utils import log_event
@@ -78,8 +78,9 @@ def append_event(engine, turn_id: str, event: str, data: dict[str, Any], visibil
 
 
 class MediaDirector:
-    def __init__(self, llm: LLMClient, registry: ToolRegistry, engine, settings: Settings):
+    def __init__(self, llm: LLMClient, registry: ToolRegistry, engine, settings: Settings, budgets=None):
         self.llm, self.registry, self.engine, self.settings = llm, registry, engine, settings
+        self.budgets = budgets or SessionBudgets()
         self._locks: dict[str, asyncio.Lock] = {}
 
     # ---------- règles de coût (code, jamais le LLM) ----------
@@ -145,7 +146,7 @@ class MediaDirector:
         from rpg_gm_agents.turns import add_spend
 
         s = self.settings
-        sb = SessionBudget(limits, spent_tokens=spent_tokens, spent_eur=spent_eur)
+        sb = self.budgets.get(session_id, limits, spent_tokens, spent_eur)
 
         def due(kind: str) -> bool:
             total, last = self._counts(session_id, kind)
@@ -162,7 +163,7 @@ class MediaDirector:
     async def _image(self, session_id, turn_id, turn_seq, narration, lang, ctx, sb) -> None:
         row = self._reserve(session_id, turn_id, turn_seq, "image")
         try:
-            tb = sb.new_turn()
+            tb = sb.open_turn()
             decision = await self.llm.structured("director", [
                 Message("system", DECISION_SYSTEM),
                 Message("user", f"Narration (data):\n<narration>{narration[:2000].replace('<', ' ')}</narration>")],

@@ -1,6 +1,7 @@
 """Passerelle LLM : modèle par rôle, budget, sortie structurée validée, boucle d'outils."""
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from dataclasses import dataclass, field
@@ -63,6 +64,9 @@ class LLMClient:
         t0 = time.monotonic()
         try:
             resp = await self.provider.complete(req)
+        except asyncio.CancelledError:
+            budget.record_cancelled(res)  # la requête est partie : le fournisseur a pu facturer l'entrée
+            raise
         except BaseException:
             budget.cancel(res)
             raise
