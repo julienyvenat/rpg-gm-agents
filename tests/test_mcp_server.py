@@ -114,20 +114,19 @@ def test_errors_are_business_results_with_common_codes_and_no_leak(setup):
     assert r["structuredContent"]["error"]["code"] == "forbidden"
     r = m.tool("consult_arbiter", {**args, "session_id": str(uuid.uuid4())}, tok(e))
     assert r["structuredContent"]["error"]["code"] == "not_found"
-    r = m.tool("consult_arbiter", {**args, "actor_ref": "nope"}, tok(e))  # validation du SDK
-    assert r["isError"]
-    r = m.tool("consult_arbiter", {**args, "lang": "de"}, tok(e))
-    assert r["isError"]
-    r = m.tool("consult_arbiter", {**args, "text": "x" * 2001}, tok(e))
-    assert r["isError"]
+    for bad in ({"actor_ref": "nope"}, {"lang": "SENTINEL-SECRET-123"}, {"text": "SENTINEL-LONG-" + "x" * 2001}):  # validation du SDK
+        r = m.tool("consult_arbiter", {**args, **bad}, tok(e))
+        assert r["isError"] and r["structuredContent"]["error"]["code"] == "validation_error" and r["structuredContent"]["request_id"]
+        assert "SENTINEL" not in json.dumps(r) and "input_value" not in json.dumps(r)  # aucun écho des entrées
     e.membership.table[("user/mj", CAMPAIGN)] = None  # MJ exclu : l'appartenance courante est revérifiée par la voie REST
     r = m.tool("consult_arbiter", args, tok(e))
     assert r["structuredContent"]["error"]["code"] == "not_found"
     e.membership.table[("user/mj", CAMPAIGN)] = "gm"
     e.membership.down = True
     assert m.tool("consult_arbiter", args, tok(e))["structuredContent"]["error"]["code"] == "service_unavailable"
-    unknown = m.rpc("tools/call", {"name": "apply_damage", "arguments": {}}, tok(e))
-    assert "error" in unknown or unknown["result"].get("isError")  # aucun outil d'écriture n'existe
+    unknown = m.rpc("tools/call", {"name": "apply_damage-SENTINEL", "arguments": {}}, tok(e))
+    res = unknown["result"]
+    assert res["isError"] and res["structuredContent"]["error"]["code"] == "not_found" and "SENTINEL" not in json.dumps(unknown)  # aucun outil d'écriture
     assert e.provider.requests == []
 
 
@@ -149,9 +148,9 @@ def test_generate_content_returns_a_private_draft_and_never_writes_to_the_codex(
     # joueur : refusé ; bornes d'arguments
     bad = {"campaign_ref": CAMPAIGN, "universe_ref": "universe/aria", "edition_id": "e1", "instruction": "Un donjon"}
     assert m.tool("generate_content", bad, tok(e, "ana"))["structuredContent"]["error"]["code"] == "forbidden"
-    assert m.tool("generate_content", {**bad, "wait_seconds": 31}, tok(e))["isError"]
-    assert m.tool("generate_content", {**bad, "instruction": "x"}, tok(e))["isError"]
-    assert m.tool("generate_content", {**bad, "size": "huge"}, tok(e))["isError"]
+    for extra in ({"wait_seconds": 31}, {"instruction": "x"}, {"size": "huge"}, {"lang": "de"}):
+        r = m.tool("generate_content", {**bad, **extra}, tok(e))
+        assert r["isError"] and r["structuredContent"]["error"]["code"] == "validation_error", extra
 
 
 def test_sources_and_envelope_helpers():
@@ -202,3 +201,41 @@ def test_stdio_token_is_verified_by_the_same_rest_path(tmp_path):
     env["RPG_TOKEN_FILE"] = str(tmp_path / "missing")
     _, res = asyncio.run(stdio_call(env, "suggest_scene", {"session_id": "s", "text": "x"}))
     assert res.structured_content["error"]["code"] == "unauthorized"
+
+
+def test_generate_content_keeps_the_job_id_when_polling_fails_transiently(setup):
+    from tests.test_architect import world_draft
+    e, m = setup
+    e.provider.push(world_draft())
+    args = {"campaign_ref": CAMPAIGN, "universe_ref": "universe/aria", "edition_id": "dnd5e-srd-5.2.1", "instruction": "Une côte brumeuse",
+            "wait_seconds": 5}
+    original = e.membership.role
+    state = {"n": 0}
+
+    async def flaky(sub, campaign):  # la création passe (appartenance vérifiée), le polling suivant échoue
+        state["n"] += 1
+        if state["n"] > 1:
+            from rpg_gm_agents.errors import UpstreamUnavailable
+            raise UpstreamUnavailable(reason="hub_unavailable")
+        return await original(sub, campaign)
+
+    e.membership.role = flaky
+    r = m.tool("generate_content", args, tok(e))
+    assert not r.get("isError") and r["structuredContent"]["job_id"] and r["structuredContent"]["status"] in ("running", "ready")
+    e.drain()
+
+
+def test_concurrent_calls_with_different_tokens_never_cross(setup):
+    import concurrent.futures
+    e, m = setup
+    e.provider.push(*[SUG] * 30)
+    args = {"session_id": e.sid, "text": "La crypte"}
+
+    def call(i):
+        who = "mj" if i % 2 == 0 else "ana"
+        r = m.tool("suggest_scene", args, tok(e, who))
+        return who, r.get("isError"), (r.get("structuredContent") or {}).get("error", {}).get("code")
+
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        out = list(pool.map(call, range(20)))
+    assert all((who == "mj" and not err) or (who == "ana" and err and code == "forbidden") for who, err, code in out)

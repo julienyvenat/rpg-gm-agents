@@ -50,6 +50,19 @@ def sources_of(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+async def normalize_errors(ctx, call_next):
+    """Erreurs de validation du SDK → résultat métier `validation_error` (jamais d'écho des entrées ni du nom d'outil inconnu)."""
+    value = await call_next(ctx)
+    parsed = CallToolResult.model_validate(value) if ctx.method == "tools/call" and isinstance(value, dict) else value
+    if ctx.method == "tools/call" and isinstance(parsed, CallToolResult) and parsed.is_error and parsed.structured_content is None:
+        name = (ctx.params or {}).get("name")
+        rid = request_id_var.get() or str(uuid.uuid4())
+        code = "validation_error" if name in TOOLS else "not_found"
+        log_event("mcp.tool", tool=name if name in TOOLS else "unknown", code=code, duration_ms=0, request_id=rid)
+        return result(envelope(code, rid, "Invalid arguments" if code == "validation_error" else "Not found"), True)
+    return value
+
+
 class RestBridge:
     def __init__(self, app_getter: Callable[[], Any], transport: str):
         self.app_getter, self.transport = app_getter, transport
@@ -113,7 +126,8 @@ def create_mcp(app_getter: Callable[[], Any] | None = None, *, transport: str = 
     server = MCPServer("rpg-gm-agents", instructions=(
         "MJ IA de la plateforme JDR : arbitre (règles réelles citées, jets de dés journalisés), narrateur, directeur de scène, "
         "architecte d'univers. Ces outils CONSULTENT : aucune proposition n'est appliquée automatiquement (ni fiche, ni mémoire, "
-        "ni média) ; le MJ humain décide. Réservé au MJ de la campagne (scope gm-agents:consult ou gm-agents:generate)."))
+        "ni média) ; le MJ humain décide. Réservé au MJ de la campagne (scope gm-agents:consult ou gm-agents:generate)."),
+        middleware=[normalize_errors])
 
     @server.tool(description="Vérifier que le service rpg-gm-agents répond et connaître sa version (public, aucun effet).")
     def service_info() -> dict:
@@ -173,10 +187,13 @@ def create_mcp(app_getter: Callable[[], Any] | None = None, *, transport: str = 
         res = created
         while created.structured_content.get("status") == "running" and time.monotonic() < deadline:
             await asyncio.sleep(0.5)
-            res = await bridge.call(ctx, "generate_content", "GET", f"/api/v1/generate/{job_id}")
-            if res.is_error or res.structured_content.get("status") != "running":
+            polled = await bridge.call(ctx, "generate_content", "GET", f"/api/v1/generate/{job_id}")
+            if polled.is_error:
+                return created  # le job tourne toujours : on garde son identifiant plutôt que de le perdre sur une erreur passagère
+            res = polled
+            if polled.structured_content.get("status") != "running":
                 break
-            created = res
+            created = polled
         return res if wait_seconds else created
 
     return server
