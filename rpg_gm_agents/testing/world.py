@@ -127,11 +127,15 @@ class World:
         if tool == "list_styles":
             return {"items": [{"id": "dark-fantasy", "version": 1}, {"id": "watercolor", "version": 1}], "total": 2}
         if tool in ("generate_image", "generate_speech"):
-            job = {"id": str(uuid.uuid4()), "status": "queued", "asset_ids": [], "error_code": None, "kind": tool}
-            self.jobs[job["id"]] = job
+            job = {"id": "job/" + str(uuid.uuid4()), "status": "queued", "asset_ids": [], "error_code": None, "kind": tool}
+            self.jobs[job["id"]] = job  # comme rpg-media : l'id d'un job porte le préfixe « job/ »
             return dict(job)
         if tool == "get_job":
-            job = self.jobs.get(args["ident"])
+            try:
+                ident = str(uuid.UUID(args["ident"]))  # le MCP exige un UUID nu (pas de préfixe)
+            except (ValueError, TypeError):
+                return ToolResult(False, {"error": {"code": "validation_error"}}, "validation_error")
+            job = self.jobs.get("job/" + ident)
             return dict(job) if job else ToolResult(False, {"error": {"code": "not_found"}}, "not_found")
         return ToolResult(False, {"error": {"code": "not_found"}}, "not_found")
 

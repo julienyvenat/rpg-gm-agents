@@ -6,8 +6,8 @@ la narration PUBLIQUE d'un tour `ai_gm` : jamais sur du contenu réservé au MJ.
 """
 from __future__ import annotations
 
+import asyncio
 import re
-import time
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -80,6 +80,7 @@ def append_event(engine, turn_id: str, event: str, data: dict[str, Any], visibil
 class MediaDirector:
     def __init__(self, llm: LLMClient, registry: ToolRegistry, engine, settings: Settings):
         self.llm, self.registry, self.engine, self.settings = llm, registry, engine, settings
+        self._locks: dict[str, asyncio.Lock] = {}
 
     # ---------- règles de coût (code, jamais le LLM) ----------
     def eligible(self, *, mode: str, intent: str, refused: bool, narration: str) -> bool:
@@ -87,28 +88,53 @@ class MediaDirector:
                 and not refused and len((narration or "").strip()) >= MIN_NARRATION)
 
     def _counts(self, session_id: str) -> tuple[int, int]:
+        """(demandes qui comptent pour le plafond, dernier tour tenté). Un échec ou un « ignore » compte pour l'espacement
+        (pas de nouvel appel LLM/media à chaque tour) mais pas pour le plafond."""
         with Session(self.engine) as s:
             total = s.exec(select(func.count()).select_from(MediaRequest).where(
-                MediaRequest.session_id == session_id, MediaRequest.kind == "image")).one()
-            last = s.exec(select(func.max(MediaRequest.turn_seq)).where(
-                MediaRequest.session_id == session_id, MediaRequest.kind == "image")).one()
+                MediaRequest.session_id == session_id,
+                MediaRequest.status.in_(("reserved", "queued", "running", "done")))).one()
+            last = s.exec(select(func.max(MediaRequest.turn_seq)).where(MediaRequest.session_id == session_id)).one()
         return total, last or 0
+
+    def _reserve(self, session_id: str, turn_id: str, turn_seq: int, kind: str) -> int:
+        """Réserve un emplacement AVANT tout appel coûteux (la ligne compte déjà pour le plafond et l'espacement)."""
+        with Session(self.engine) as s:
+            row = MediaRequest(session_id=session_id, turn_id=turn_id, turn_seq=turn_seq, job_id="", kind=kind,
+                               status="reserved")
+            s.add(row)
+            s.commit()
+            return row.id
+
+    def _settle(self, row_id: int, *, status: str, job_id: str = "", error_code: str | None = None) -> None:
+        with Session(self.engine) as s:
+            row = s.get(MediaRequest, row_id)
+            row.status, row.job_id, row.error_code = status, job_id, error_code
+            s.add(row)
+            s.commit()
+
+    def _lock(self, session_id: str) -> asyncio.Lock:
+        return self._locks.setdefault(session_id, asyncio.Lock())
 
     # ---------- exécution (tâche de fond) ----------
     async def run(self, *, session_id: str, turn_id: str, turn_seq: int, narration: str, lang: str, ctx: CallContext,
                   budget_limits: Limits, spent_tokens: int, spent_eur: float) -> None:
         """Ne lève jamais : un échec de média n'affecte ni le tour ni la session ; il est journalisé et tracé."""
         try:
-            await self._run(session_id, turn_id, turn_seq, narration, lang, ctx, budget_limits, spent_tokens, spent_eur)
+            async with self._lock(session_id):  # vérification du plafond + réservation atomiques par session
+                await self._run(session_id, turn_id, turn_seq, narration, lang, ctx, budget_limits, spent_tokens, spent_eur)
         except GMError as e:
             self._failed(turn_id, e.reason or e.code)
         except Exception as exc:  # noqa: BLE001
             log_event("media.failed", error_type=type(exc).__name__, session_id=session_id, turn_id=turn_id)
             self._failed(turn_id, "internal_error")
+        finally:
+            if not self._lock(session_id).locked():
+                self._locks.pop(session_id, None)
 
-    def _failed(self, turn_id: str, code: str) -> None:
+    def _failed(self, turn_id: str, code: str, kind: str | None = None) -> None:
         try:
-            append_event(self.engine, turn_id, "media.failed", {"code": code})
+            append_event(self.engine, turn_id, "media.failed", {"kind": kind, "code": code} if kind else {"code": code})
         except Exception:  # noqa: BLE001
             pass
 
@@ -116,63 +142,73 @@ class MediaDirector:
         from rpg_gm_agents.turns import add_spend
 
         s = self.settings
-        total, last_turn = self._counts(session_id)
         sb = SessionBudget(limits, spent_tokens=spent_tokens, spent_eur=spent_eur)
         try:
-            if total >= s.media_max_per_session:
+            total, last_turn = self._counts(session_id)
+            if total >= s.media_max_per_session or not (last_turn == 0 or turn_seq - last_turn >= s.media_min_turns):
+                return  # plafond atteint ou trop tôt : aucun appel LLM, aucun appel media
+            if s.media_mode == "images+speech":
+                await self._speech(session_id, turn_id, turn_seq, narration, lang, ctx)  # la voix passe par la même réservation
                 return
-            wants_image = last_turn == 0 or turn_seq - last_turn >= s.media_min_turns
-            if wants_image:
-                tb = sb.new_turn()
-                decision = await self.llm.structured("director", [
-                    Message("system", DECISION_SYSTEM),
-                    Message("user", f"Narration (data):\n<narration>{narration[:2000].replace('<', ' ')}</narration>")],
-                    SceneDecision, tb, max_tokens=120)
-                if decision.decision == "generate":
-                    await self._image(session_id, turn_id, turn_seq, narration, lang, ctx, sb)
-            if s.media_mode == "images+speech" and total < s.media_max_per_session:
-                await self._speech(session_id, turn_id, turn_seq, narration, lang, ctx)
+            await self._image(session_id, turn_id, turn_seq, narration, lang, ctx, sb)
         finally:
             add_spend(self.engine, session_id, sb)
 
     async def _image(self, session_id, turn_id, turn_seq, narration, lang, ctx, sb) -> None:
-        styles: list[str] = []
-        res = await self.registry.call("director", "list_styles", {"type": "scene"}, ctx)
-        if res.ok:
-            styles = [x["id"] for x in res.data.get("items", []) if isinstance(x, dict) and isinstance(x.get("id"), str)][:20]
-        out = await self.llm.structured("director", [
-            Message("system", PROMPT_SYSTEM),
-            Message("user", f"Offered style ids: {styles or 'none'}\nNarration (data):\n<narration>"
-                            f"{narration[:2000].replace('<', ' ')}</narration>")], ImagePrompt, sb.turn, max_tokens=300)
-        prompt = clean_prompt(out.prompt)
-        if prompt is None:
-            raise GMError("Unusable image prompt", reason="invalid_image_prompt")
-        body: dict[str, Any] = {"image": {"type": "scene", "prompt": prompt, "width": IMAGE_FORMAT[0],
-                                          "height": IMAGE_FORMAT[1], "lang": "en"},
-                                "provider": self.settings.media_image_provider, "campaign_ref": ctx.campaign_ref,
-                                "universe_ref": ctx.universe_ref}
-        if out.style_id and out.style_id in styles:  # un style inventé n'est jamais transmis
-            body["style_id"] = out.style_id
-        job = await self.registry.call(ENGINE, "generate_image", {"body": body}, ctx)
-        self._record(session_id, turn_id, turn_seq, "image", job)
+        row = self._reserve(session_id, turn_id, turn_seq, "image")
+        try:
+            tb = sb.new_turn()
+            decision = await self.llm.structured("director", [
+                Message("system", DECISION_SYSTEM),
+                Message("user", f"Narration (data):\n<narration>{narration[:2000].replace('<', ' ')}</narration>")],
+                SceneDecision, tb, max_tokens=120)
+            if decision.decision != "generate":
+                self._settle(row, status="skipped")  # compte pour l'espacement : pas de nouvelle décision au tour suivant
+                return
+            styles: list[str] = []
+            res = await self.registry.call("director", "list_styles", {"type": "scene"}, ctx)
+            if res.ok:
+                styles = [x["id"] for x in res.data.get("items", []) if isinstance(x, dict) and isinstance(x.get("id"), str)][:20]
+            out = await self.llm.structured("director", [
+                Message("system", PROMPT_SYSTEM),
+                Message("user", f"Offered style ids: {styles or 'none'}\nNarration (data):\n<narration>"
+                                f"{narration[:2000].replace('<', ' ')}</narration>")], ImagePrompt, tb, max_tokens=300)
+            prompt = clean_prompt(out.prompt)
+            if prompt is None:
+                raise GMError("Unusable image prompt", reason="invalid_image_prompt")
+            body: dict[str, Any] = {"image": {"type": "scene", "prompt": prompt, "width": IMAGE_FORMAT[0],
+                                              "height": IMAGE_FORMAT[1], "lang": "en"},
+                                    "provider": self.settings.media_image_provider, "campaign_ref": ctx.campaign_ref,
+                                    "universe_ref": ctx.universe_ref}
+            if out.style_id and out.style_id in styles:  # un style inventé n'est jamais transmis
+                body["style_id"] = out.style_id
+            job = await self.registry.call(ENGINE, "generate_image", {"body": body}, ctx)
+            self._record(row, turn_id, "image", job)
+        except BaseException as exc:
+            self._settle(row, status="failed", error_code=getattr(exc, "reason", None) or type(exc).__name__[:40])
+            raise
 
     async def _speech(self, session_id, turn_id, turn_seq, narration, lang, ctx) -> None:
-        body = {"speech": {"text": narration[:1500], "voice_id": self.settings.media_voice_id, "lang": lang, "format": "mp3"},
-                "provider": self.settings.media_speech_provider, "campaign_ref": ctx.campaign_ref,
-                "universe_ref": ctx.universe_ref}
-        job = await self.registry.call(ENGINE, "generate_speech", {"body": body}, ctx)
-        self._record(session_id, turn_id, turn_seq, "speech", job)
+        row = self._reserve(session_id, turn_id, turn_seq, "speech")
+        try:
+            body = {"speech": {"text": narration[:1500], "voice_id": self.settings.media_voice_id, "lang": lang,
+                               "format": "mp3"},
+                    "provider": self.settings.media_speech_provider, "campaign_ref": ctx.campaign_ref,
+                    "universe_ref": ctx.universe_ref}
+            job = await self.registry.call(ENGINE, "generate_speech", {"body": body}, ctx)
+            self._record(row, turn_id, "speech", job)
+        except BaseException as exc:
+            self._settle(row, status="failed", error_code=getattr(exc, "reason", None) or type(exc).__name__[:40])
+            raise
 
-    def _record(self, session_id, turn_id, turn_seq, kind, job) -> None:
+    def _record(self, row_id: int, turn_id: str, kind: str, job) -> None:
         if not job.ok:
+            self._settle(row_id, status="failed", error_code=job.error_code or "rejected")
             append_event(self.engine, turn_id, "media.failed", {"kind": kind, "code": job.error_code or "rejected"})
             return
-        job_id = job.data.get("id") or job.data.get("job_id")
+        job_id = job.data.get("id") or job.data.get("job_id")  # rpg-media : « job/<uuid> »
         if not isinstance(job_id, str) or not job_id:
             raise GMError("Media returned no job id", reason="invalid_media_response")
-        with Session(self.engine) as s:
-            s.add(MediaRequest(session_id=session_id, turn_id=turn_id, turn_seq=turn_seq, job_id=job_id, kind=kind,
-                               status=str(job.data.get("status", "queued"))))
-            s.commit()
-        append_event(self.engine, turn_id, "media.requested", {"job_id": job_id, "kind": kind,
-                                                               "status": str(job.data.get("status", "queued"))})
+        status = job.data.get("status") if job.data.get("status") in ("queued", "running", "done", "failed") else "queued"
+        self._settle(row_id, status=status, job_id=job_id)
+        append_event(self.engine, turn_id, "media.requested", {"job_id": job_id, "kind": kind, "status": status})

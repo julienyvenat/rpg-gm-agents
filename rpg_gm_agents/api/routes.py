@@ -1,6 +1,7 @@
 """Routes REST /api/v1 : sessions et tours (SSE). Autorisation : scope exact, rôle de campagne, appartenance courante."""
 
 import secrets
+import time
 import uuid
 from datetime import datetime
 from typing import Annotated, Literal, Optional
@@ -15,6 +16,7 @@ from rpg_gm_agents.auth import Principal, require_member
 from rpg_gm_agents.db import GameSession, MediaRequest, Turn, utcnow
 from rpg_gm_agents.errors import Conflict, Forbidden, GMError, NotFound, UpstreamUnavailable, ValidationFailed
 from rpg_gm_agents.mcp_clients.tokens import unverified_claims
+from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.services import Services
 from rpg_gm_agents.turns import TurnRequest, character_id
@@ -112,6 +114,7 @@ def session_out(g: GameSession) -> SessionOut:
 
 def build_router(svc: Services) -> APIRouter:
     r = APIRouter(prefix="/api/v1")
+    refreshed: dict[str, float] = {}
 
     async def principal(request: Request) -> Principal:
         p = await svc.auth.principal(request)
@@ -261,13 +264,14 @@ def build_router(svc: Services) -> APIRouter:
         g = load(session_id)
         await require_member(p, g.campaign_ref, svc.membership, live=False)
         with Session(svc.engine) as s:
-            total = s.exec(select(func.count()).select_from(MediaRequest).where(MediaRequest.session_id == session_id)).one()
-            rows = s.exec(select(MediaRequest).where(MediaRequest.session_id == session_id)
+            total = s.exec(select(func.count()).select_from(MediaRequest).where(
+                MediaRequest.session_id == session_id, MediaRequest.job_id != "")).one()
+            rows = s.exec(select(MediaRequest).where(MediaRequest.session_id == session_id, MediaRequest.job_id != "")
                           .order_by(MediaRequest.id).offset(offset).limit(limit)).all()
             items = [media_out(m) for m in rows]
         return MediaPage(items=items, total=total, limit=limit, offset=offset)
 
-    @r.get("/sessions/{session_id}/media/{job_id}", response_model=MediaOut)
+    @r.get("/sessions/{session_id}/media/{job_id:path}", response_model=MediaOut)
     async def get_media(session_id: str, job_id: str, p: P):
         """Statut d'un média demandé pour la session (relai de `get_job`). Le fichier se récupère chez rpg-media."""
         p.require_scope("gm-agents:turn")
@@ -275,14 +279,22 @@ def build_router(svc: Services) -> APIRouter:
         await require_member(p, g.campaign_ref, svc.membership, live=False)
         with Session(svc.engine) as s:
             m = s.exec(select(MediaRequest).where(MediaRequest.session_id == session_id,
-                                                  MediaRequest.job_id == job_id)).first()
-            if m is None:
+                                                  MediaRequest.job_id.in_((job_id, "job/" + job_id)))).first()
+            if m is None or not m.job_id:
                 raise NotFound("Not found")
             s.expunge(m)
         if m.status not in ("done", "failed"):  # état final : plus d'appel amont
             ctx = CallContext(view="gm", session_id=session_id, campaign_ref=g.campaign_ref, universe_ref=g.universe_ref,
                               edition_id=g.edition_id, lang=g.lang)
-            res = await svc.registry.call(ENGINE, "get_job", {"ident": job_id}, ctx)
+            now = time.monotonic()
+            if now - refreshed.get(m.job_id, 0.0) < 2.0:  # pas d'appel amont à chaque requête
+                return media_out(m)
+            refreshed[m.job_id] = now
+            if len(refreshed) > 5000:
+                refreshed.clear()
+            res = await svc.registry.call(ENGINE, "get_job", {"ident": m.job_id.removeprefix("job/")}, ctx)  # media : UUID nu
+            if not res.ok:
+                log_event("media.refresh_failed", code=res.error_code or "error", session_id=session_id)
             if res.ok and res.data.get("status") in ("queued", "running", "done", "failed"):
                 with Session(svc.engine) as s:
                     row = s.get(MediaRequest, m.id)

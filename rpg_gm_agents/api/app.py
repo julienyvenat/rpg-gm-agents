@@ -22,7 +22,10 @@ def create_app(services=None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
         async with mcp_app.router.lifespan_context(mcp_app):
-            yield
+            try:
+                yield
+            finally:
+                await app.state.services.turns.shutdown()
 
     app = FastAPI(title="rpg-gm-agents", version="0.1.0", docs_url="/api/docs", redoc_url=None,
                   openapi_url="/api/openapi.json", lifespan=lifespan)

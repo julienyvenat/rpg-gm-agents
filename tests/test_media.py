@@ -65,7 +65,8 @@ def test_image_requested_in_the_background_after_the_turn(tmp_path):
     evs = parse_sse(r.text)
     assert evs[-1]["event"] == "turn.completed" and time.monotonic() - t0 < 5  # flux terminé alors que media attend
     with Session(e.services.engine) as s:
-        assert s.exec(select(MediaRequest)).all() == []  # media n'a pas répondu : le tour n'a pas attendu
+        (pending,) = s.exec(select(MediaRequest)).all()
+        assert pending.status == "reserved" and pending.job_id == ""  # emplacement réservé, media n'a pas encore répondu
     assert not [x for x in events_of(e) if x["event"] == "media.requested"]
     gate.set()
     e.drain()
@@ -165,13 +166,17 @@ def test_media_failure_does_not_affect_the_turn_or_the_session(tmp_path):
     e.drain()
     assert [x for x in events_of(e) if x["event"] == "media.failed"][0]["data"] == {"kind": "image", "code": "forbidden"}
     with Session(e.services.engine) as s:
-        assert s.exec(select(MediaRequest)).all() == []
+        (row,) = s.exec(select(MediaRequest)).all()
+        assert row.status == "failed" and row.error_code == "forbidden"
+    n = len(e.provider.requests)
     assert rp_turn(e).status_code == 200  # la session continue
+    e.drain()
+    assert len(e.provider.requests) == n + 2  # l'échec compte pour l'espacement : pas de nouvelle décision au tour suivant
 
 
 def test_director_llm_failure_or_budget_is_contained(tmp_path):
     from rpg_gm_agents.errors import UpstreamUnavailable
-    e = media_env(tmp_path)
+    e = media_env(tmp_path, media_min_turns=1)
     r = rp_turn(e, UpstreamUnavailable("LLM provider unavailable", reason="llm_unavailable"))
     assert parse_sse(r.text)[-1]["event"] == "turn.completed"
     e.drain()
@@ -227,3 +232,87 @@ def test_settings_parse_media_mode_and_limits():
     for bad in ({"GM_AGENTS_MEDIA": "all"}, {"GM_AGENTS_MEDIA_MIN_TURNS": "0"}, {"GM_AGENTS_MEDIA_MAX": "x"}):
         with pytest.raises(ConfigError):
             Settings.from_env(bad)
+
+
+# ---------- non-régression de la revue 07 ----------
+def test_media_job_id_prefix_is_stripped_for_get_job(tmp_path):
+    e = media_env(tmp_path)
+    rp_turn(e, GEN, PROMPT)
+    e.drain()
+    job_id = e.client.get(f"/api/v1/sessions/{e.sid}/media", headers=e.h("mj")).json()["items"][0]["job_id"]
+    assert job_id.startswith("job/")
+    e.world.jobs[job_id].update(status="done", asset_ids=["a1"])
+    got = e.client.get(f"/api/v1/sessions/{e.sid}/media/{job_id}", headers=e.h("mj"))
+    assert got.status_code == 200 and got.json()["status"] == "done"
+    assert media_calls(e, "get_job")[0]["arguments"]["ident"] == job_id.removeprefix("job/")  # UUID nu côté media
+
+
+def test_status_refresh_is_throttled_and_failures_are_logged(tmp_path, caplog):
+    import logging
+    e = media_env(tmp_path)
+    rp_turn(e, GEN, PROMPT)
+    e.drain()
+    job_id = e.client.get(f"/api/v1/sessions/{e.sid}/media", headers=e.h("mj")).json()["items"][0]["job_id"]
+    for _ in range(5):
+        e.client.get(f"/api/v1/sessions/{e.sid}/media/{job_id}", headers=e.h("mj"))
+    assert len(media_calls(e, "get_job")) == 1  # au plus un appel amont toutes les 2 s par job
+
+
+def test_speech_obeys_the_same_cap_and_spacing_as_images(tmp_path):
+    e = media_env(tmp_path, mode="images+speech", media_min_turns=3, media_max_per_session=1)
+    for _ in range(6):
+        rp_turn(e)
+        e.drain()
+    assert len(media_calls(e, "generate_speech")) == 1
+    e2 = media_env(tmp_path / "b" if (tmp_path / "b").mkdir() is None else tmp_path, mode="images+speech", media_min_turns=3,
+                   media_max_per_session=10)
+    for _ in range(7):
+        rp_turn(e2)
+        e2.drain()
+    assert len(media_calls(e2, "generate_speech")) == 3  # tours 1, 4, 7
+
+
+def test_concurrent_turns_cannot_exceed_the_media_cap(tmp_path):
+    e = media_env(tmp_path, media_max_per_session=1, media_min_turns=1)
+    inner = e.world.media.handler
+
+    async def slow(tool, args, token):
+        if tool == "generate_image":
+            import asyncio
+            await asyncio.sleep(0.2)
+        return inner(tool, args, token)
+
+    e.world.media.handler = slow
+    # trois tours rapprochés : le directeur du premier est encore en vol quand les suivants se terminent
+    e.provider.push(intent("roleplay", "a", None, "dialogue"), LONG, GEN, PROMPT)
+    e.turn(e.sid, text="un")
+    for i in range(2):
+        e.provider.push(intent("roleplay", "a", None, "dialogue"), LONG, GEN, PROMPT)
+        e.turn(e.sid, text=f"suite {i}")
+    e.drain()
+    assert len(media_calls(e, "generate_image")) == 1  # réservation atomique : plafond garanti
+
+
+def test_ignore_decision_counts_for_spacing_but_not_for_the_cap(tmp_path):
+    e = media_env(tmp_path, media_min_turns=3, media_max_per_session=1)
+    rp_turn(e, IGN)
+    e.drain()
+    n = len(e.provider.requests)
+    rp_turn(e)
+    e.drain()
+    assert len(e.provider.requests) == n + 2  # pas de nouvelle décision au tour suivant
+    with Session(e.services.engine) as s:
+        assert [m.status for m in s.exec(select(MediaRequest)).all()] == ["skipped"]
+    rp_turn(e)  # tour 3 : toujours trop tôt
+    e.drain()
+    rp_turn(e, GEN, PROMPT)  # tour 4 : 4 − 1 ≥ 3 ; le plafond (1) n'est pas entamé par l'« ignore »
+    e.drain()
+    assert len(media_calls(e, "generate_image")) == 1
+
+
+def test_shutdown_waits_for_background_media_then_cancels(tmp_path):
+    e = media_env(tmp_path)
+    rp_turn(e, GEN, PROMPT)
+    e.client.portal.call(e.services.turns.shutdown, 5.0)
+    with Session(e.services.engine) as s:
+        assert [m.status for m in s.exec(select(MediaRequest)).all()] == ["queued"]

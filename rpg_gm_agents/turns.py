@@ -308,6 +308,14 @@ class TurnService:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    async def shutdown(self, timeout: float = 10.0) -> None:
+        """Arrêt propre : laisse finir les tâches de fond (tours, médias), puis annule le reste."""
+        try:
+            await asyncio.wait_for(self.drain(), timeout)
+        except asyncio.TimeoutError:
+            for task in list(self._tasks):
+                task.cancel()
+
     async def drain(self) -> None:
         """Attend les tâches de fond (tests, arrêt propre)."""
         while self._tasks:
