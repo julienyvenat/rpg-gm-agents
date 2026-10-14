@@ -21,7 +21,7 @@ structurée), `narrator.py`, `scene_editor.py`, `image_prompter.py`,
 | D1 | Aucun accès direct à une base d'un autre service : rules, characters, codex, media (puis hub, table) par MCP seulement. |
 | D2 | La mémoire de session (historique, résumé glissant) est possédée ici (corrige le narrateur d'AIGM sans historique). Stockage SQLModel, SQLite en dev, Postgres en prod. |
 | D3 | Fournisseurs LLM interchangeables (OpenRouter, OpenAI, Gemini) derrière une interface unique, appelés en HTTP (`httpx`), sans SDK fournisseur. Modèle par rôle (`MODEL_<ROLE>`), plafonds de jetons et de coût par tour et par session. |
-| D4 | L'arbitre **cite** les règles appliquées (`rules:<type>/<slug>` + `edition_id`) ; une résolution mécanique sans citation est invalide et refusée par le validateur. |
+| D4 | L'arbitre **cite** les règles appliquées (`rules:<type>/<slug>` pour une entité, `rules:section/<section_id>` pour une section, + `edition_id`) ; une résolution mécanique sans citation est invalide et refusée par le validateur. |
 | D5 | Le LLM ne tire jamais un dé lui-même : il appelle l'outil `roll_dice`. Tant que `table` n'existe pas, cet outil est **local**, journalisé, à graine reproductible (§4). |
 | D6 | Le LLM ne modifie jamais un état directement : il émet des **propositions d'effets** que le code valide puis applique (mode IA) ou ne fait que présenter (mode MJ humain). |
 | D7 | Testable sans table ni réseau : fournisseur LLM factice scriptable, clients MCP en mémoire, harnais CLI de partie scriptée. |
@@ -33,13 +33,20 @@ structurée), `narrator.py`, `scene_editor.py`, `image_prompter.py`,
 | Rôle | Entrée → sortie | Outils exposés (registre, tâche 03) |
 |---|---|---|
 | `router` | texte joueur + contexte court → `PlayerIntent` (`action`, `roleplay`, `system`, `ignore`) | aucun |
-| `arbiter` | intention d'action + état du PJ → `Resolution` (rolls, règles citées, effets proposés) | rules (`search_rules`, `get_section`, `get_entity`, `query_entities`, `get_character_mechanics`), characters lecture (`get_character`, `check_bonus`), `roll_dice` local |
+| `arbiter` | intention d'action + état du PJ → `Resolution` (rolls, règles citées, effets proposés) | rules (`search_rules`, `get_section`, `get_entity`, `query_entities`, `get_character_mechanics`), characters lecture (`get_character`), `roll_dice` local ; rules `list_editions`, `list_entity_types` |
 | `narrator` | résolution + mémoire + lore → texte | codex lecture (`search_lore`, `get_location`, `get_npc`, `get_scene`), characters lecture publique |
 | `director` | narration → décision média + prompts | media (`list_styles`) ; la génération est lancée par le code, pas par le LLM |
-| `architect` | consigne → brouillon d'univers | codex écriture (`create_entity`), rules lecture |
+| `architect` | consigne → brouillon d'univers (sortie structurée) | rules lecture seulement ; **aucun outil de mutation codex** |
 
 Chaque rôle ne voit **que** les outils de sa ligne. Le LLM n'a pas d'autre
 levier que ces outils et la sortie structurée.
+
+Le bonus d'un jet n'est **pas** demandé à `check_bonus` (capacité non
+exposée par characters, erreur contrôlée `unsupported` traitée comme cas
+normal) : l'arbitre le calcule depuis `get_character_mechanics` (catalogue
+de l'édition épinglée) et `get_character`, et cite les règles utilisées.
+Si une donnée manque, la résolution est refusée proprement (`effect.rejected`
+motif `insufficient_data`), jamais estimée.
 
 ## 3. Contrat de tour
 
@@ -61,7 +68,7 @@ levier que ces outils et la sortie structurée.
 voir §3.4). `operation_id` rend le tour idempotent : rejouer le même UUID
 renvoie les événements enregistrés sans relancer le LLM ni réappliquer
 d'effet. La session porte `campaign_ref`, `universe_ref`, `edition_id`,
-`seed`, un état (`open`/`closed`) et son budget.
+un état (`open`/`closed`) et son budget.
 
 ### 3.2 Événements émis (SSE, `text/event-stream`)
 
@@ -70,21 +77,31 @@ garanti :
 
 | `event` | Contenu |
 |---|---|
-| `turn.started` | `turn_id`, `session_id`, `mode`, `seed` |
+| `turn.started` | `turn_id`, `session_id`, `mode` (la graine n'est **jamais** émise, voir §4) |
 | `intent` | `intent`, `summary`, `target`, `action_type` |
 | `roll` | `roll_id`, `expression`, `dice`, `modifier`, `total`, `reason` (jamais produit par le LLM) |
-| `rule.cited` | `ref` (`rules:spell/fireball`), `edition_id`, `excerpt` court, `license`, `attribution` |
+| `rule.cited` | `ref` (`rules:spell/fireball`, ou `rules:section/spells/casting-spells` pour une section), `edition_id`, `excerpt` court, `license`, `attribution` |
 | `effect.proposed` | `effect_id`, `kind` (`damage`, `heal`, `spend_slot`, `add_condition`), cible, paramètres, `rule_refs` |
 | `effect.applied` / `effect.rejected` | `effect_id`, résultat du MCP characters (`receipt`) ou `code` d'erreur |
 | `narration` | `text` (un événement final ; `narration.delta` pour le flux), `lang`, `visibility` |
-| `media.requested` | `job_id`, `kind` (`image`/`speech`), `status=queued` ; non bloquant |
+| `media.requested` | `job_id` (id du job media), `kind` (`image`/`speech`), `status=queued` ; non bloquant. Le client suit le job via `GET /sessions/{id}/media/{job_id}` (relai de `get_job`/`get_asset`, droits media conservés) ; `media.ready` (`asset_id`) est émis sur un tour de la même session s'il est encore ouvert, sinon récupéré par cette route |
 | `turn.completed` | `turn_id`, `usage` (jetons, coût estimé), `duration_ms` |
 | `error` | enveloppe d'erreur commune (§6) ; le flux se termine |
 
+**Filtrage par destinataire** : chaque événement porte `visibility`
+(`all`|`gm`) fixée par le code. Le flux d'un joueur ne contient que les
+événements `all` (pas de `rule.cited`/`effect.proposed` issus de contexte
+`gm`, pas de narration `gm`) ; le MJ de la campagne reçoit tout. Le filtrage
+est appliqué à l'émission **et** à la relecture `GET …/turns/{turn_id}`.
+
 Les événements sont persistés (`TurnEvent`) : `GET /api/v1/sessions/{id}/turns/{turn_id}`
-les relit sans LLM. Un tour **non-jeu** (`system`, `ignore`) n'émet que
+les relit sans LLM. Intention `system` : réponse courte du narrateur à partir de lectures (état du PJ, règles citées), sans jet ni effet. Intention `ignore` : aucun appel LLM supplémentaire, aucune narration. Un tour **non-jeu** (`system`, `ignore`) n'émet que
 `turn.started`, `intent`, éventuellement `narration` (réponse système
 courte, sans effet) et `turn.completed`.
+
+**Concurrence** : un seul tour actif par session (verrou). Un second `POST
+…/turns` pendant un tour répond 409 `conflict` (`turn_in_progress`) ;
+`seq`, la graine et la mémoire restent donc strictement ordonnés.
 
 ### 3.3 Propositions vs effets appliqués
 
@@ -97,6 +114,14 @@ courte, sans effet) et `turn.completed`.
    application. Succès → `effect.applied` ; refus → `effect.rejected`,
    la narration est alors produite **à partir des effets réellement
    appliqués**, jamais des propositions refusées.
+   Paramètres par `kind` : `damage` / `heal` : `amount` entier 1..1000000 ;
+   `spend_slot` : `pool` (`spellcasting`|`pact`) et `level` 1..9 ;
+   `add_condition` : `ref` du catalogue rules. `operation_id` = UUIDv5 de
+   `turn_id:effect_id`. `expected_version` (≥ 1) est relu (`get_character`)
+   **avant chaque effet** (plusieurs effets sur un PJ = relectures
+   successives) ; sur 409, une seule relecture + un retry, puis
+   `effect.rejected` (`version_conflict`). État non initialisé : le service
+   n'a pas `characters:write`, l'effet est rejeté (`state_not_initialized`).
 4. Les effets sur des PNJ/monstres ne sont **pas** appliqués en v1 (pas
    d'état de table) : ils sont émis comme `effect.proposed` avec
    `applicable=false` (voir hors v1).
@@ -111,12 +136,16 @@ automatiquement. Le MJ humain applique lui-même via characters/table.
 
 Tant que `table` n'est pas disponible, `roll_dice` est un outil local :
 
-- expressions `NdM[+|-K]`, N ≤ 100, M ≤ 1000, plus `adv`/`dis` pour d20
-  (avantage/désavantage) ; toute autre forme est refusée.
+- expressions `NdM[+|-K]`, N ≤ 100, M ≤ 1000 ; suffixes `adv` / `dis`
+  uniquement sur `1d20` (`1d20+5 adv` : deux d20, le meilleur/pire retenu,
+  les deux conservés dans l'événement) ; toute autre forme est refusée.
 - PRNG déterministe : `Random(f"{session.seed}:{turn_seq}:{roll_index}")`.
   Même graine + même séquence d'appels → mêmes résultats (reproductible
-  pour le banc d'évaluation). La graine est aléatoire à la création de la
-  session (`secrets`) sauf paramètre explicite.
+  pour le banc d'évaluation). La graine est tirée par le serveur (`secrets`) à la
+  création de la session, **reste secrète** (jamais dans un événement, une
+  réponse REST/MCP ou un log) et ne peut être fixée que par le MJ/opérateur
+  en mode évaluation (`GM_AGENTS_ENV=dev`, option `seed` refusée en
+  production). Sinon un joueur pourrait prédire ses jets.
 - chaque jet est un événement `roll` persisté avec `reason` et rattaché au
   tour ; il n'est pas modifiable par le LLM.
 - quand `table` existera, l'outil délègue au service table (même
@@ -126,7 +155,7 @@ Tant que `table` n'est pas disponible, `roll_dice` est un outil local :
 
 | Table | Champs principaux |
 |---|---|
-| `Session` | `id` (uuid), `campaign_ref`, `universe_ref`, `edition_id`, `owner_sub`, `seed`, `status`, `lang`, `budget_tokens`, `budget_eur`, `spent_tokens`, `spent_eur`, `created_at`, `closed_at` |
+| `Session` | `id` (uuid), `campaign_ref`, `universe_ref`, `edition_id`, `owner_sub`, `seed` (secrète, jamais sérialisée), `status`, `lang`, `budget_tokens`, `budget_eur`, `spent_tokens`, `spent_eur`, `created_at`, `closed_at` |
 | `Turn` | `id`, `session_id`, `seq`, `operation_id` (unique par session), `actor_ref`, `input_hash` (pas le texte brut en log), `intent`, `status`, `usage`, `created_at` |
 | `TurnEvent` | `turn_id`, `seq`, `event`, `data` (JSON) |
 | `MemoryMessage` | `session_id`, `seq`, `role` (`player`/`gm`/`system`), `visibility` (`all`/`gm`), `text`, `turn_id` |
@@ -147,6 +176,7 @@ fenêtre (`MEMORY_WINDOW`, défaut 20 messages) via le rôle `narrator`.
 | `POST /sessions/{id}/close` | clôturer | idem |
 | `POST /sessions/{id}/turns` | tour en SSE (§3) | `gm-agents:turn` |
 | `GET /sessions/{id}/turns/{turn_id}` | relecture des événements | `gm-agents:turn` |
+| `GET /sessions/{id}/media/{job_id}` | statut du média demandé | `gm-agents:turn` |
 | `GET /sessions/{id}/turns` | liste paginée (`limit/offset`, ordre `seq`, `id`) | `gm-agents:turn` |
 | `POST /consult/arbiter` · `/consult/narrator` · `/consult/scene` | consultation MJ humain, sans effet | `gm-agents:consult` + MJ |
 | `POST /generate/universe` · `GET /generate/{job_id}` · `POST /generate/{job_id}/publish` | architecte, brouillon puis publication humaine | `gm-agents:generate` |
@@ -155,10 +185,12 @@ fenêtre (`MEMORY_WINDOW`, défaut 20 messages) via le rôle `narrator`.
 Conventions : `lang=en|fr` (défaut `en`), pagination `items/total/limit/offset`,
 enveloppe d'erreur unique `{error:{code,message,details},request_id}`,
 `X-Request-ID`, logs JSON UTC sans secret, OpenAPI `/api/docs`.
-Codes propres : `budget_exceeded` (429), `llm_unavailable` (503),
-`upstream_unavailable` (503), `rule_citation_missing` (422 côté
-consultation ; en tour, résolution repliée sur un refus propre),
-`session_closed` (409).
+Pas de code d'erreur hors table commune : le motif précis va dans
+`details[{code}]` — `budget_exceeded` → 429 `rate_limited`,
+`llm_unavailable` / `upstream_unavailable` → 503 `service_unavailable`,
+`rule_citation_missing` → 422 `validation_error` (consultation ; en tour,
+repli sur un refus propre), `session_closed` et `turn_in_progress` → 409
+`conflict`. Les `error` SSE reprennent la même enveloppe.
 
 ## 7. Outils MCP exposés (tâche 11)
 
@@ -176,23 +208,55 @@ Descriptions rédigées pour un agent MJ. Erreurs métier `isError=true` avec
 code commun. Attribution (`license`, `attribution`/`sources`) dans chaque
 résultat qui cite des règles ou du lore.
 
+### Façades et scopes
+
+| Façade | Usage | Scopes |
+|---|---|---|
+| REST `/api/v1` | web/hub/table | tableau §6 |
+| MCP HTTP `/mcp` | agent externe, MJ humain | `consult_arbiter`, `consult_narrator`, `suggest_scene` : `gm-agents:consult` ; `generate_content` : `gm-agents:generate` ; `service_info` public |
+| MCP stdio | local | idem, jeton lu dans `RPG_TOKEN_FILE` avant chaque outil protégé |
+| CLI | `rpg-gm-agents serve`, `mcp`, `play` (harnais de partie scriptée, tâche 06), `eval` (banc, tâche 10) | jetons dev |
+
+`GET /healthz` → `{"status": "ok", "service": "rpg-gm-agents"}`, sans appel
+fournisseur ni dépendance. Mêmes règles d'autorisation et mêmes erreurs
+sur REST et MCP (logique partagée).
+
 ## 8. Identité et autorisation
 
 - Utilisateur : JWT RS256 `aud=rpg-gm-agents`, scopes `gm-agents:turn`,
-  `gm-agents:consult`, `gm-agents:generate`. Seul le **MJ de la campagne**
-  (claim `campaigns`) peut créer une session et lancer un tour `ai_gm` ;
-  un joueur de la campagne peut soumettre un tour sur son propre PJ dans une
-  session ouverte par le MJ. Les écritures re-vérifient l'appartenance au
+  `gm-agents:consult`, `gm-agents:generate`. Règle unique : seul le **MJ de la
+  campagne** (claim `campaigns` = `gm`) crée/clôture une session ; un
+  **joueur de la campagne** (claim `player`) peut soumettre un tour dont
+  `actor.character_ref` est **son propre PJ** (propriétaire vérifié via
+  characters `get_character`), dans une session `open` de cette campagne.
+  Un utilisateur hors campagne : 404. `mode=human_gm` n'est autorisé qu'au MJ. Les écritures re-vérifient l'appartenance au
   hub quand il existe (sinon refus en production, contrat identité).
 - Appels sortants : jeton de service par audience (`rpg-rules`,
   `rpg-characters`, `rpg-codex`, `rpg-media`), scopes minimaux
   (`rules:read`, `characters:read`, `characters:state`, `codex:read`,
-  `codex:write`, `media:generate`). Aucune usurpation de `sub`
+  `codex:write`, `media:generate`, `media:read`). Aucune usurpation de `sub`
   utilisateur. Dev : fichiers jetons par audience (`GM_AGENTS_TOKEN_DIR`),
   issuer dev interdit en production.
-- Le service ne contourne pas la visibilité du codex : le narrateur reçoit
-  la **vue joueur** du lore pour toute sortie `visibility=all` ; la vue MJ
-  ne sert qu'aux sorties `visibility=gm` (§9).
+- Le service ne contourne pas la visibilité du codex. Il détient **deux
+  identités sortantes** vers codex : `service/gm-agents` avec délégation MJ
+  (vue MJ, utilisée seulement pour les sorties `visibility=gm` et les
+  consultations MJ) et un jeton **sans délégation MJ** (vue « joueur de la
+  campagne », champs révélés seulement) pour tout contenu destiné aux
+  joueurs. Le choix du jeton est fait par le code selon `visibility`, jamais
+  par le LLM. Test de non-fuite obligatoire (tâche 05) : un secret `gm` ne
+  doit apparaître dans aucun prompt ni sortie `visibility=all`.
+
+### 8.1 Publication des brouillons
+
+L'architecte ne produit qu'un `GenerationJob.draft` stocké localement. La
+**publication** (`POST /generate/{job}/publish`) est une action humaine : elle
+exige le JWT **de l'utilisateur** propriétaire de l'univers (ou MJ autorisé
+par délégation codex) ; le service relaie les créations vers codex
+(`create_entity`) avec **le jeton utilisateur** transmis (jeton dédié à
+l'audience `rpg-codex`, obtenu via le hub), jamais avec ses droits de service.
+Sans identité utilisateur valable : 403. Les entités sont créées en statut
+brouillon côté codex si le contrat codex le permet, sinon la publication
+reste la seule écriture.
 
 ## 9. Visibilité et révélations
 
