@@ -187,16 +187,17 @@ def test_director_llm_failure_or_budget_is_contained(tmp_path):
     assert fails and "SECRET" not in json.dumps(fails)
 
 
-def test_speech_mode_requests_audio_for_the_public_narration(tmp_path):
+def test_speech_mode_requests_audio_and_image_for_the_public_narration(tmp_path):
     e = media_env(tmp_path, mode="images+speech")
-    rp_turn(e, IGN)
+    rp_turn(e, GEN, PROMPT)
     e.drain()
     (call,) = media_calls(e, "generate_speech")
     body = call["arguments"]["body"]
     assert body["speech"]["text"] == LONG and body["speech"]["lang"] == "fr" and body["provider"] == "openrouter-speech"
     assert body["speech"]["voice_id"] == "alloy" and body["campaign_ref"] == CAMPAIGN
+    assert len(media_calls(e, "generate_image")) == 1  # le mode images+speech fait les deux
     with Session(e.services.engine) as s:
-        assert [m.kind for m in s.exec(select(MediaRequest)).all()] == ["speech"]
+        assert sorted(m.kind for m in s.exec(select(MediaRequest)).all()) == ["image", "speech"]
 
 
 def test_media_status_routes_refresh_from_media_and_respect_membership(tmp_path):
@@ -258,18 +259,18 @@ def test_status_refresh_is_throttled_and_failures_are_logged(tmp_path, caplog):
     assert len(media_calls(e, "get_job")) == 1  # au plus un appel amont toutes les 2 s par job
 
 
-def test_speech_obeys_the_same_cap_and_spacing_as_images(tmp_path):
+def test_speech_obeys_the_shared_cap_and_its_own_spacing(tmp_path):
     e = media_env(tmp_path, mode="images+speech", media_min_turns=3, media_max_per_session=1)
-    for _ in range(6):
-        rp_turn(e)
+    for i in range(6):
+        rp_turn(e, *([IGN] if i == 0 else []))  # décision d'image au tour 1 seulement (espacement)
         e.drain()
-    assert len(media_calls(e, "generate_speech")) == 1
-    e2 = media_env(tmp_path / "b" if (tmp_path / "b").mkdir() is None else tmp_path, mode="images+speech", media_min_turns=3,
-                   media_max_per_session=10)
-    for _ in range(7):
-        rp_turn(e2)
+    assert len(media_calls(e, "generate_speech")) == 1  # plafond commun (1) atteint par la voix
+    e2 = media_env(tmp_path / "b" if (tmp_path / "b").mkdir() is None else tmp_path, mode="images+speech",
+                   media_min_turns=3, media_max_per_session=10)
+    for i in range(7):
+        rp_turn(e2, *([IGN] if i in (0, 3, 6) else []))  # tours 1, 4, 7
         e2.drain()
-    assert len(media_calls(e2, "generate_speech")) == 3  # tours 1, 4, 7
+    assert len(media_calls(e2, "generate_speech")) == 3
 
 
 def test_concurrent_turns_cannot_exceed_the_media_cap(tmp_path):

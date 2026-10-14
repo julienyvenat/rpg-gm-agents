@@ -87,14 +87,17 @@ class MediaDirector:
         return (self.settings.media_mode != "off" and mode == "ai_gm" and intent in ("action", "roleplay")
                 and not refused and len((narration or "").strip()) >= MIN_NARRATION)
 
-    def _counts(self, session_id: str) -> tuple[int, int]:
-        """(demandes qui comptent pour le plafond, dernier tour tenté). Un échec ou un « ignore » compte pour l'espacement
-        (pas de nouvel appel LLM/media à chaque tour) mais pas pour le plafond."""
+    def _counts(self, session_id: str, kind: str | None = None) -> tuple[int, int]:
+        """(demandes qui comptent pour le plafond [tous types], dernier tour tenté pour `kind`). Un échec ou un « ignore »
+        compte pour l'espacement (pas de nouvel appel LLM/media à chaque tour) mais pas pour le plafond."""
         with Session(self.engine) as s:
             total = s.exec(select(func.count()).select_from(MediaRequest).where(
                 MediaRequest.session_id == session_id,
                 MediaRequest.status.in_(("reserved", "queued", "running", "done")))).one()
-            last = s.exec(select(func.max(MediaRequest.turn_seq)).where(MediaRequest.session_id == session_id)).one()
+            q = select(func.max(MediaRequest.turn_seq)).where(MediaRequest.session_id == session_id)
+            if kind:
+                q = q.where(MediaRequest.kind == kind)
+            last = s.exec(q).one()
         return total, last or 0
 
     def _reserve(self, session_id: str, turn_id: str, turn_seq: int, kind: str) -> int:
@@ -143,14 +146,16 @@ class MediaDirector:
 
         s = self.settings
         sb = SessionBudget(limits, spent_tokens=spent_tokens, spent_eur=spent_eur)
+
+        def due(kind: str) -> bool:
+            total, last = self._counts(session_id, kind)
+            return total < s.media_max_per_session and (last == 0 or turn_seq - last >= s.media_min_turns)
+
         try:
-            total, last_turn = self._counts(session_id)
-            if total >= s.media_max_per_session or not (last_turn == 0 or turn_seq - last_turn >= s.media_min_turns):
-                return  # plafond atteint ou trop tôt : aucun appel LLM, aucun appel media
-            if s.media_mode == "images+speech":
-                await self._speech(session_id, turn_id, turn_seq, narration, lang, ctx)  # la voix passe par la même réservation
-                return
-            await self._image(session_id, turn_id, turn_seq, narration, lang, ctx, sb)
+            if due("image"):
+                await self._image(session_id, turn_id, turn_seq, narration, lang, ctx, sb)
+            if s.media_mode == "images+speech" and due("speech"):  # plafond commun, espacement propre à chaque type
+                await self._speech(session_id, turn_id, turn_seq, narration, lang, ctx)
         finally:
             add_spend(self.engine, session_id, sb)
 
