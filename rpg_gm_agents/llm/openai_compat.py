@@ -1,0 +1,74 @@
+"""Fournisseurs OpenAI et OpenRouter (API chat completions), via httpx."""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+
+from rpg_gm_agents.errors import InvalidModelOutput, LLMUnavailable
+from rpg_gm_agents.llm.schema import strict_schema
+from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, Message, ToolCall, Usage
+
+DEFAULT_URLS = {"openai": "https://api.openai.com/v1", "openrouter": "https://openrouter.ai/api/v1"}
+
+
+def _message(m: Message) -> dict[str, Any]:
+    if m.role == "tool":
+        return {"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content or ""}
+    out: dict[str, Any] = {"role": m.role, "content": m.content}
+    if m.tool_calls:
+        out["tool_calls"] = [{"id": c.id, "type": "function",
+                              "function": {"name": c.name, "arguments": json.dumps(c.arguments)}}
+                             for c in m.tool_calls]
+    return out
+
+
+class OpenAICompatProvider:
+    def __init__(self, name: str, api_key: str, *, base_url: str | None = None, timeout: float = 60.0,
+                 client: httpx.AsyncClient | None = None):
+        if name not in DEFAULT_URLS:
+            raise ValueError(name)
+        self.name = name
+        self._key = api_key
+        self._url = (base_url or DEFAULT_URLS[name]).rstrip("/")
+        self._client = client or httpx.AsyncClient(timeout=timeout)
+
+    def build_body(self, r: LLMRequest) -> dict[str, Any]:
+        body: dict[str, Any] = {"model": r.model, "messages": [_message(m) for m in r.messages],
+                                "temperature": r.temperature}
+        body["max_completion_tokens" if self.name == "openai" else "max_tokens"] = r.max_tokens
+        if r.tools:
+            body["tools"] = [{"type": "function", "function": {"name": t.name, "description": t.description,
+                                                              "parameters": t.parameters}} for t in r.tools]
+            body["tool_choice"] = "auto"
+        if r.response_schema is not None:
+            body["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": "output", "strict": True, "schema": strict_schema(r.response_schema)}}
+        return body
+
+    async def complete(self, request: LLMRequest) -> LLMResponse:
+        try:
+            resp = await self._client.post(f"{self._url}/chat/completions", json=self.build_body(request),
+                                           headers={"Authorization": f"Bearer {self._key}"})
+        except httpx.HTTPError:
+            raise LLMUnavailable() from None  # jamais le message httpx : il peut citer l'URL
+        if resp.status_code == 429 or resp.status_code >= 500:
+            raise LLMUnavailable(reason="llm_unavailable")
+        if resp.status_code >= 400:
+            raise LLMUnavailable(f"LLM provider refused the request (HTTP {resp.status_code})",
+                                 reason="llm_rejected")
+        try:
+            data = resp.json()
+            msg = data["choices"][0]["message"]
+            calls = [ToolCall(id=c["id"], name=c["function"]["name"],
+                              arguments=json.loads(c["function"]["arguments"] or "{}"))
+                     for c in msg.get("tool_calls") or []]
+            usage = data.get("usage") or {}
+            return LLMResponse(content=msg.get("content"), tool_calls=calls, model=data.get("model", request.model),
+                               usage=Usage(int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))))
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            raise InvalidModelOutput() from None
+
+    async def aclose(self) -> None:
+        await self._client.aclose()

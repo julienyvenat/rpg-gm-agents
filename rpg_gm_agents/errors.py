@@ -1,0 +1,73 @@
+"""Erreurs métier du service, mappées sur les codes communs (conventions §Erreurs)."""
+from __future__ import annotations
+
+
+class GMError(Exception):
+    """Erreur sûre : le message ne contient ni secret, ni prompt, ni corps fournisseur."""
+
+    status = 500
+    code = "internal_error"
+
+    def __init__(self, message: str = "Internal error", *, reason: str | None = None):
+        super().__init__(message)
+        self.message = message
+        self.reason = reason
+
+    @property
+    def details(self) -> list[dict]:
+        return [{"code": self.reason}] if self.reason else []
+
+
+class BudgetExceeded(GMError):
+    status, code = 429, "rate_limited"
+
+    def __init__(self, message: str = "Budget exceeded", *, reason: str = "budget_exceeded"):
+        super().__init__(message, reason=reason)
+
+
+class LLMUnavailable(GMError):
+    status, code = 503, "service_unavailable"
+
+    def __init__(self, message: str = "LLM provider unavailable", *, reason: str = "llm_unavailable"):
+        super().__init__(message, reason=reason)
+
+
+class UpstreamUnavailable(GMError):
+    status, code = 503, "service_unavailable"
+
+    def __init__(self, message: str = "Upstream service unavailable", *, reason: str = "upstream_unavailable"):
+        super().__init__(message, reason=reason)
+
+
+class InvalidModelOutput(GMError):
+    status, code = 503, "service_unavailable"
+
+    def __init__(self, message: str = "The model returned an invalid output", *, reason: str = "invalid_model_output"):
+        super().__init__(message, reason=reason)
+
+
+class ConfigError(GMError):
+    status, code = 503, "service_unavailable"
+
+    def __init__(self, message: str = "Service misconfigured", *, reason: str = "misconfigured"):
+        super().__init__(message, reason=reason)
+
+
+class Conflict(GMError):
+    status, code = 409, "conflict"
+
+
+class NotFound(GMError):
+    status, code = 404, "not_found"
+
+
+class Forbidden(GMError):
+    status, code = 403, "forbidden"
+
+
+class Unauthorized(GMError):
+    status, code = 401, "unauthorized"
+
+
+class ValidationFailed(GMError):
+    status, code = 422, "validation_error"

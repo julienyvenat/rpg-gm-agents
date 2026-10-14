@@ -1,0 +1,26 @@
+from __future__ import annotations
+
+import httpx
+
+from rpg_gm_agents.config import Settings
+from rpg_gm_agents.llm.client import LLMClient
+from rpg_gm_agents.llm.fake import FakeProvider
+from rpg_gm_agents.llm.gemini import GeminiProvider
+from rpg_gm_agents.llm.openai_compat import OpenAICompatProvider
+from rpg_gm_agents.llm.types import LLMProvider
+
+
+def make_provider(settings: Settings, *, http: httpx.AsyncClient | None = None) -> LLMProvider:
+    p = settings.provider
+    if p == "fake":
+        return FakeProvider()
+    key = settings.api_key()
+    url = settings.base_urls.get(p)
+    if p == "gemini":
+        return GeminiProvider(key, base_url=url, timeout=settings.timeout_s, client=http)
+    return OpenAICompatProvider(p, key, base_url=url, timeout=settings.timeout_s, client=http)
+
+
+def make_client(settings: Settings | None = None, provider: LLMProvider | None = None) -> LLMClient:
+    settings = settings or Settings.from_env()
+    return LLMClient(provider or make_provider(settings), settings)

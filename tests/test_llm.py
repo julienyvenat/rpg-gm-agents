@@ -1,0 +1,274 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+from pydantic import BaseModel
+
+from rpg_gm_agents.config import Limits, Price, Settings
+from rpg_gm_agents.errors import BudgetExceeded, ConfigError, InvalidModelOutput, LLMUnavailable
+from rpg_gm_agents.llm.budget import SessionBudget
+from rpg_gm_agents.llm.client import LLMClient
+from rpg_gm_agents.llm.factory import make_client, make_provider
+from rpg_gm_agents.llm.fake import FakeProvider
+from rpg_gm_agents.llm.gemini import GeminiProvider
+from rpg_gm_agents.llm.openai_compat import OpenAICompatProvider
+from rpg_gm_agents.llm.schema import gemini_schema, strict_schema
+from rpg_gm_agents.llm.types import LLMRequest, Message, ToolSpec
+
+SECRET = "sk-SENTINEL-SECRET"
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+class Intent(BaseModel):
+    intent: str
+    target: str | None = None
+
+
+class Wrapper(BaseModel):
+    inner: Intent
+    items: list[Intent] = []
+
+
+def mock_client(handler):
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+# ---------- config ----------
+def test_settings_defaults_and_models():
+    s = Settings.from_env({"MODEL_ARBITER": "gpt-x", "LLM_PROVIDER": "openai", "OPENAI_API_KEY": SECRET})
+    assert s.model_for("arbiter") == "gpt-x"
+    with pytest.raises(ConfigError):
+        s.model_for("narrator")  # MODEL_NARRATOR absent
+    with pytest.raises(ConfigError):
+        s.model_for("wizard")
+    assert SECRET not in repr(s)
+
+
+def test_settings_validation():
+    with pytest.raises(ConfigError):
+        Settings.from_env({"LLM_PROVIDER": "bogus"})
+    with pytest.raises(ConfigError):
+        Settings.from_env({"LLM_PROVIDER": "fake", "GM_AGENTS_ENV": "production"})
+    with pytest.raises(ConfigError):
+        Settings.from_env({"LLM_PRICES": "not json"})
+    with pytest.raises(ConfigError):
+        Settings.from_env({"MAX_TOKENS_PER_TURN": "-1"})
+    s = Settings.from_env({"LLM_PRICES": json.dumps({"m": {"input": 1, "output": 2}}), "MAX_COST_EUR_PER_TURN": "0.5"})
+    assert s.prices["m"] == Price(1.0, 2.0) and s.limits.max_eur_per_turn == 0.5
+
+
+def test_missing_api_key():
+    with pytest.raises(ConfigError):
+        make_provider(Settings.from_env({"LLM_PROVIDER": "gemini"}))
+
+
+# ---------- fournisseur factice + passerelle ----------
+def fake_client(script, **limits):
+    s = Settings(provider="fake", limits=Limits(**limits) if limits else Limits())
+    return LLMClient(FakeProvider(script), s), SessionBudget(s.limits)
+
+
+def test_fake_structured_ok_and_retry():
+    c, sb = fake_client(["not json", {"intent": "action", "target": "gobelin"}])
+    out = run(c.structured("router", [Message("user", "hi")], Intent, sb.new_turn()))
+    assert out == Intent(intent="action", target="gobelin")
+    # la relance contient le rappel du schéma
+    assert "Invalid output" in c.provider.requests[1].messages[-1].content
+    assert c.provider.requests[0].response_schema["properties"]["intent"]
+
+
+def test_structured_gives_up():
+    c, sb = fake_client(["x", "y"])
+    with pytest.raises(InvalidModelOutput):
+        run(c.structured("router", [Message("user", "hi")], Intent, sb.new_turn()))
+
+
+def test_fake_script_exhausted_and_exception():
+    c, sb = fake_client([LLMUnavailable()])
+    with pytest.raises(LLMUnavailable):
+        run(c.complete("router", [Message("user", "a")], sb.new_turn()))
+    with pytest.raises(LLMUnavailable):
+        run(c.complete("router", [Message("user", "a")], sb.new_turn()))  # script épuisé
+
+
+def test_tool_loop():
+    c, sb = fake_client([{"tool": "roll_dice", "arguments": {"expression": "1d20"}}, "Fini"])
+    seen = []
+
+    async def execute(name, args):
+        seen.append((name, args))
+        return '{"total": 12}'
+
+    tools = [ToolSpec("roll_dice", "d", {"type": "object", "properties": {}})]
+    resp, msgs = run(c.run_tools("arbiter", [Message("user", "go")], tools, execute, sb.new_turn()))
+    assert resp.content == "Fini" and seen == [("roll_dice", {"expression": "1d20"})]
+    assert [m.role for m in msgs] == ["user", "assistant", "tool"]
+    assert c.provider.requests[1].messages[-1].content == '{"total": 12}'
+
+
+def test_tool_error_is_sanitized_and_loop_bounded():
+    c, sb = fake_client([{"tool": "t", "arguments": {}}] * 3)
+
+    async def boom(name, args):
+        raise RuntimeError(f"secret {SECRET}")
+
+    with pytest.raises(InvalidModelOutput):
+        run(c.run_tools("arbiter", [Message("user", "go")], [], boom, sb.new_turn(), max_rounds=3))
+    tool_msgs = [m for r in c.provider.requests for m in r.messages if m.role == "tool"]
+    assert tool_msgs and all(SECRET not in (m.content or "") for m in tool_msgs)
+
+
+# ---------- budgets ----------
+def priced_client(script, price=Price(1.0, 1.0), **limits):
+    s = Settings(provider="openai", models={"arbiter": "m"}, prices={"m": price}, limits=Limits(**limits))
+    # fournisseur factice, mais la passerelle applique les prix du modèle (provider.name != fake)
+    p = FakeProvider(script)
+    p.name = "scripted"
+    return LLMClient(p, s), SessionBudget(s.limits)
+
+
+def test_unknown_price_refused():
+    s = Settings(provider="openai", models={"arbiter": "unpriced"})
+    p = FakeProvider(["x"]); p.name = "scripted"
+    c, sb = LLMClient(p, s), SessionBudget(s.limits)
+    with pytest.raises(BudgetExceeded) as e:
+        run(c.complete("arbiter", [Message("user", "a")], sb.new_turn()))
+    assert e.value.reason == "unknown_price" and not p.requests
+
+
+def test_turn_token_cap_reduces_max_tokens_then_blocks():
+    c, sb = priced_client(["a", "b"], max_tokens_per_turn=100, max_tokens_per_session=1000)
+    turn = sb.new_turn()
+    run(c.complete("arbiter", [Message("user", "x" * 40)], turn, max_tokens=500))
+    assert c.provider.requests[0].max_tokens <= 90  # 100 - ~10 jetons d'entrée
+    assert turn.tokens == 20  # usage factice : 10 entrée estimée + 10 sortie
+    with pytest.raises(BudgetExceeded):
+        run(c.complete("arbiter", [Message("user", "x" * 400)], turn, max_tokens=500))
+    assert len(c.provider.requests) == 1  # le second appel n'a jamais quitté le service
+
+
+def test_session_cap_persists_across_turns_and_cost_cap():
+    c, sb = priced_client(["a", "b", "c"], price=Price(1000.0, 1000.0), max_tokens_per_session=10_000,
+                          max_eur_per_session=0.05, max_eur_per_turn=0.05)
+    run(c.complete("arbiter", [Message("user", "x" * 40)], sb.new_turn(), max_tokens=20))
+    assert sb.spent_eur == pytest.approx(0.02)
+    run(c.complete("arbiter", [Message("user", "x" * 40)], sb.new_turn(), max_tokens=20))
+    with pytest.raises(BudgetExceeded):  # 0,04 dépensés ; il ne reste pas de quoi payer l'entrée + 1 jeton
+        run(c.complete("arbiter", [Message("user", "x" * 400)], sb.new_turn(), max_tokens=20))
+
+
+# ---------- OpenAI / OpenRouter ----------
+def test_openai_request_and_parse():
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers["authorization"]
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"model": "gpt-x", "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+                                         "choices": [{"message": {"content": None, "tool_calls": [
+                                             {"id": "c1", "type": "function",
+                                              "function": {"name": "roll_dice", "arguments": "{\"expression\": \"2d6\"}"}}]}}]})
+
+    p = OpenAICompatProvider("openai", SECRET, client=mock_client(handler))
+    req = LLMRequest("gpt-x", [Message("system", "s"), Message("user", "u"),
+                               Message("assistant", None, tool_calls=[]),
+                               ], tools=[ToolSpec("roll_dice", "d", {"type": "object", "properties": {}})],
+                     response_schema=Wrapper.model_json_schema(), max_tokens=50)
+    resp = run(p.complete(req))
+    assert seen["url"] == "https://api.openai.com/v1/chat/completions" and seen["auth"] == f"Bearer {SECRET}"
+    assert seen["body"]["max_completion_tokens"] == 50 and "max_tokens" not in seen["body"]
+    rf = seen["body"]["response_format"]["json_schema"]
+    assert rf["strict"] and "$defs" not in json.dumps(rf) and rf["schema"]["additionalProperties"] is False
+    assert resp.tool_calls[0].arguments == {"expression": "2d6"} and resp.usage.total == 10
+
+
+def test_openrouter_uses_max_tokens_and_base_url():
+    seen = {}
+
+    def handler(request):
+        seen["url"], seen["body"] = str(request.url), json.loads(request.content)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    p = OpenAICompatProvider("openrouter", SECRET, client=mock_client(handler))
+    run(p.complete(LLMRequest("a/b", [Message("user", "u")], max_tokens=9)))
+    assert seen["url"].startswith("https://openrouter.ai/api/v1/") and seen["body"]["max_tokens"] == 9
+
+
+@pytest.mark.parametrize("status,reason", [(429, "llm_unavailable"), (503, "llm_unavailable"), (401, "llm_rejected")])
+def test_openai_http_errors_are_sanitized(status, reason):
+    p = OpenAICompatProvider("openai", SECRET, client=mock_client(
+        lambda r: httpx.Response(status, text=f"bad key {SECRET} and prompt text")))
+    with pytest.raises(LLMUnavailable) as e:
+        run(p.complete(LLMRequest("m", [Message("user", "u")])))
+    assert e.value.reason == reason and SECRET not in str(e.value) and "prompt" not in str(e.value)
+
+
+def test_openai_network_error_and_garbage():
+    def boom(request):
+        raise httpx.ConnectError(f"cannot reach {SECRET}")
+
+    p = OpenAICompatProvider("openai", SECRET, client=mock_client(boom))
+    with pytest.raises(LLMUnavailable) as e:
+        run(p.complete(LLMRequest("m", [Message("user", "u")])))
+    assert SECRET not in str(e.value) and e.value.__cause__ is None
+    p = OpenAICompatProvider("openai", SECRET, client=mock_client(lambda r: httpx.Response(200, json={"x": 1})))
+    with pytest.raises(InvalidModelOutput):
+        run(p.complete(LLMRequest("m", [Message("user", "u")])))
+
+
+# ---------- Gemini ----------
+def test_gemini_request_and_parse():
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen["url"], seen["key"], seen["body"] = str(request.url), request.headers["x-goog-api-key"], json.loads(request.content)
+        return httpx.Response(200, json={"usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2},
+                                         "candidates": [{"content": {"parts": [
+                                             {"functionCall": {"name": "roll_dice", "args": {"expression": "1d20"}}}]}}]})
+
+    p = GeminiProvider(SECRET, client=mock_client(handler))
+    msgs = [Message("system", "sys"), Message("user", "u"),
+            Message("assistant", None, tool_calls=[__import__("rpg_gm_agents.llm.types", fromlist=["ToolCall"]).ToolCall("c", "roll_dice", {"expression": "1d20"})]),
+            Message("tool", '{"total": 3}', tool_call_id="c", name="roll_dice"),
+            Message("tool", "plain", tool_call_id="d", name="other")]
+    resp = run(p.complete(LLMRequest("gemini-x", msgs, response_schema=Wrapper.model_json_schema(), max_tokens=33)))
+    assert SECRET not in seen["url"] and seen["key"] == SECRET and seen["url"].endswith("gemini-x:generateContent")
+    b = seen["body"]
+    assert b["systemInstruction"]["parts"][0]["text"] == "sys" and b["generationConfig"]["maxOutputTokens"] == 33
+    assert [c["role"] for c in b["contents"]] == ["user", "model", "user"]
+    assert len(b["contents"][2]["parts"]) == 2  # deux résultats d'outil regroupés
+    assert b["contents"][2]["parts"][1]["functionResponse"]["response"] == {"result": "plain"}
+    assert "$ref" not in json.dumps(b["generationConfig"]["responseSchema"])
+    assert resp.tool_calls[0].name == "roll_dice" and resp.usage.total == 7
+
+
+def test_gemini_errors():
+    p = GeminiProvider(SECRET, client=mock_client(lambda r: httpx.Response(500, text=SECRET)))
+    with pytest.raises(LLMUnavailable) as e:
+        run(p.complete(LLMRequest("m", [Message("user", "u")])))
+    assert SECRET not in str(e.value)
+    p = GeminiProvider(SECRET, client=mock_client(lambda r: httpx.Response(200, json={"candidates": []})))
+    with pytest.raises(InvalidModelOutput):
+        run(p.complete(LLMRequest("m", [Message("user", "u")])))
+
+
+# ---------- schémas ----------
+def test_schema_helpers():
+    s = strict_schema(Wrapper.model_json_schema())
+    assert s["required"] == ["inner", "items"] and s["properties"]["inner"]["additionalProperties"] is False
+    g = gemini_schema(Wrapper.model_json_schema())
+    dumped = json.dumps(g)
+    assert "$ref" not in dumped and "anyOf" not in dumped and "title" not in dumped
+    assert g["properties"]["inner"]["properties"]["target"]["nullable"] is True
+    with pytest.raises(ValueError):
+        strict_schema({"$ref": "#/$defs/Missing", "$defs": {}})
+
+
+def test_make_client_fake_default():
+    c = make_client(Settings.from_env({}))
+    assert c.provider.name == "fake"

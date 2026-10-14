@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.routing import Route
 
+from rpg_gm_agents.api.errors import install as install_errors
 from rpg_gm_agents.mcp.server import create_mcp
 
 
@@ -26,6 +27,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="rpg-gm-agents", version="0.1.0", docs_url="/api/docs", redoc_url=None,
                   openapi_url="/api/openapi.json", lifespan=lifespan)
     app.state.mcp = mcp
+    install_errors(app)
 
     @app.get("/healthz", include_in_schema=False)
     def healthz():

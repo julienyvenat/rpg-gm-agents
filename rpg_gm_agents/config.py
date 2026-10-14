@@ -1,0 +1,98 @@
+"""Configuration par variables d'environnement (aucun secret par défaut, aucun log de la config)."""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from typing import Mapping
+
+from rpg_gm_agents.errors import ConfigError
+
+ROLES = ("router", "arbiter", "narrator", "director", "architect")
+PROVIDERS = ("openrouter", "openai", "gemini", "fake")
+
+
+@dataclass(frozen=True)
+class Price:
+    """Tarif en EUR par million de jetons."""
+
+    input: float
+    output: float
+
+
+@dataclass(frozen=True)
+class Limits:
+    max_tokens_per_turn: int = 8000
+    max_tokens_per_session: int = 200_000
+    max_eur_per_turn: float = 0.10
+    max_eur_per_session: float = 5.00
+
+
+@dataclass(frozen=True)
+class Settings:
+    provider: str = "fake"
+    models: Mapping[str, str] = field(default_factory=dict)
+    api_keys: Mapping[str, str] = field(default_factory=dict, repr=False)
+    prices: Mapping[str, Price] = field(default_factory=dict)
+    limits: Limits = field(default_factory=Limits)
+    env: str = "dev"
+    timeout_s: float = 60.0
+    base_urls: Mapping[str, str] = field(default_factory=dict)
+
+    def model_for(self, role: str) -> str:
+        if role not in ROLES:
+            raise ConfigError(f"Unknown role: {role}", reason="unknown_role")
+        model = self.models.get(role)
+        if not model:
+            if self.provider == "fake":
+                return "fake"
+            raise ConfigError(f"MODEL_{role.upper()} is not set", reason="model_not_configured")
+        return model
+
+    def api_key(self) -> str:
+        key = self.api_keys.get(self.provider, "")
+        if not key:
+            raise ConfigError(f"{self.provider.upper()}_API_KEY is not set", reason="api_key_missing")
+        return key
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> "Settings":
+        e = os.environ if environ is None else environ
+        provider = e.get("LLM_PROVIDER", "fake").strip().lower()
+        if provider not in PROVIDERS:
+            raise ConfigError(f"LLM_PROVIDER must be one of {', '.join(PROVIDERS)}", reason="bad_provider")
+        env = e.get("GM_AGENTS_ENV", "dev").strip().lower()
+        if env not in ("dev", "production"):
+            raise ConfigError("GM_AGENTS_ENV must be dev or production", reason="bad_env")
+        if env == "production" and provider == "fake":
+            raise ConfigError("The fake provider is forbidden in production", reason="fake_in_production")
+        prices: dict[str, Price] = {}
+        raw = e.get("LLM_PRICES", "").strip()
+        if raw:
+            try:
+                for model, p in json.loads(raw).items():
+                    prices[model] = Price(float(p["input"]), float(p["output"]))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise ConfigError("LLM_PRICES must be JSON {model: {input, output}}", reason="bad_prices") from None
+        try:
+            limits = Limits(
+                max_tokens_per_turn=int(e.get("MAX_TOKENS_PER_TURN", Limits.max_tokens_per_turn)),
+                max_tokens_per_session=int(e.get("MAX_TOKENS_PER_SESSION", Limits.max_tokens_per_session)),
+                max_eur_per_turn=float(e.get("MAX_COST_EUR_PER_TURN", Limits.max_eur_per_turn)),
+                max_eur_per_session=float(e.get("MAX_COST_EUR_PER_SESSION", Limits.max_eur_per_session)),
+            )
+        except ValueError:
+            raise ConfigError("Invalid budget limit", reason="bad_limits") from None
+        if min(limits.max_tokens_per_turn, limits.max_tokens_per_session) <= 0 or \
+                min(limits.max_eur_per_turn, limits.max_eur_per_session) <= 0:
+            raise ConfigError("Budget limits must be positive", reason="bad_limits")
+        return cls(
+            provider=provider,
+            models={r: e[f"MODEL_{r.upper()}"].strip() for r in ROLES if e.get(f"MODEL_{r.upper()}", "").strip()},
+            api_keys={p: e[f"{p.upper()}_API_KEY"] for p in ("openrouter", "openai", "gemini")
+                      if e.get(f"{p.upper()}_API_KEY")},
+            prices=prices, limits=limits, env=env,
+            timeout_s=float(e.get("LLM_TIMEOUT_S", "60")),
+            base_urls={p: e[f"{p.upper()}_BASE_URL"] for p in ("openrouter", "openai", "gemini")
+                       if e.get(f"{p.upper()}_BASE_URL")},
+        )
