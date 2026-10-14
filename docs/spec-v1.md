@@ -116,7 +116,7 @@ courte, sans effet) et `turn.completed`.
    la narration est alors produite **à partir des effets réellement
    appliqués**, jamais des propositions refusées.
    Ordre d'application : les `spend_slot` d'abord ; si le coût échoue, les autres effets de la résolution sont rejetés (`prerequisite_failed`).
-   Paramètres par `kind` : `damage` / `heal` : `amount` entier 1..1000000 (dérivé des jets) ;
+   Paramètres par `kind` : `damage` / `heal` : `amount` entier 1..500 (dérivé des jets réels ; un jet d20 n'est pas un jet de dégâts, un jet ne sert qu'à un type d'effet et à une seule fois par cible) ;
    `spend_slot` : `pool` (`spellcasting`|`pact`) et `level` 1..9 ;
    `add_condition` : `ref` du catalogue rules. `operation_id` = UUIDv5 de
    `turn_id:effect_id`. `expected_version` (≥ 1) est relu (`get_character`)

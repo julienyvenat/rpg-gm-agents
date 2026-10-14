@@ -329,7 +329,7 @@ def test_human_gm_and_consult_modes_never_apply():
 
 
 def test_multiple_effects_reread_version_and_zero_hp_is_flagged():
-    s = Setup([read("weapon", "longsword"), roll("1d20+30", "a"), roll("1d20+30", "b")],
+    s = Setup([read("weapon", "longsword"), roll("2d6+30", "a"), roll("2d6+30", "b")],
               lambda s: out(rule_refs=["rules:weapon/longsword"], roll_ids=["r0", "r1"], effects=[
                   effect("damage", s.pc, roll_ids=["r0"]), effect("damage", s.pc, roll_ids=["r1"])]), hp=20)
     res, _ = s.go()
@@ -353,3 +353,21 @@ def test_llm_budget_exhaustion_propagates():
     s.budget.session.limits = Limits(max_tokens_per_turn=5, max_tokens_per_session=5)
     with pytest.raises(BudgetExceeded):
         s.go()
+
+
+def test_roll_reuse_and_dice_abuse_are_rejected():
+    s = Setup([read("weapon", "longsword"), roll("1d20+5", "attack"), roll("1d8", "dmg"), roll("100d1000", "huge"),
+               roll("1d8+1", "dmg2")],
+              lambda s: out(rule_refs=["rules:weapon/longsword"], roll_ids=["r0", "r1"], effects=[
+                  effect("damage", s.pc, roll_ids=["r0"]),  # un d20 d'attaque n'est pas un jet de dégâts
+                  effect("damage", s.pc, roll_ids=["r1"]),  # ok
+                  effect("damage", s.pc, roll_ids=["r1"]),  # même jet, même cible : refusé
+                  effect("heal", s.pc, roll_ids=["r1"]),  # même jet utilisé pour soigner : refusé
+                  effect("damage", s.pc, roll_ids=["r2"]),  # 100d1000 : au-dessus du plafond par effet
+                  effect("damage", "Orc", "npc", roll_ids=["r1"]),  # même jet sur une autre cible (zone) : accepté
+                  effect("spend_slot", s.pc, pool="spellcasting", level=1),
+                  effect("spend_slot", s.pc, pool="spellcasting", level=2)]))  # deuxième emplacement : refusé
+    res, _ = s.go()
+    assert [(e.kind, e.target_kind) for e in res.effects] == [("damage", "pc"), ("damage", "npc"), ("spend_slot", "pc")]
+    assert sorted(d.split(":")[-1] for d in res.dropped if d.startswith("effect:")) == [
+        "bad_amount", "duplicate_slot", "roll_reused", "roll_reused", "roll_reused"]

@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 RULE_REF = re.compile(r"rules:(?:section/[a-z0-9]+(?:[_/-][a-z0-9]+)*|[a-z0-9]+(?:[_-][a-z0-9]+)*/[a-z0-9]+(?:[_-][a-z0-9]+)*)\Z")
 EFFECT_KINDS = ("damage", "heal", "spend_slot", "add_condition")
-MAX_AMOUNT = 1_000_000
+MAX_AMOUNT = 500  # par effet : au-delà de ce que le SRD produit (ex. météores 40d6 ≈ 240)
 CONDITION_REF = re.compile(r"(?:rules:)?(condition/[a-z0-9]+(?:[_-][a-z0-9]+)*)\Z")
 
 

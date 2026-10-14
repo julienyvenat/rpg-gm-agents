@@ -190,8 +190,9 @@ def validate(out: ArbiterOutput, roller: DiceRoller, consulted: Consulted, ctx: 
         res.refused, res.success = "rule_citation_missing", None
         return res
     res.citations = [{"ref": r, "edition_id": ctx.edition_id, **consulted.refs[r]} for r in cited]
+    seen: dict[str, Any] = {"pairs": set(), "kinds": {}, "slots": set()}  # anti-réutilisation d'un même jet
     for i, d in enumerate(out.effects):
-        e = _effect(f"a{action_index}.e{i}", d, real, consulted, res, ctx)
+        e = _effect(f"a{action_index}.e{i}", d, real, consulted, res, ctx, seen)
         if e:
             res.effects.append(e)
     return res
@@ -207,7 +208,8 @@ def _valid_refs(refs: list[str], consulted: Consulted, res: Resolution) -> list[
     return out
 
 
-def _effect(eid: str, d, real: dict[str, Any], consulted: Consulted, res: Resolution, ctx: CallContext) -> Effect | None:
+def _effect(eid: str, d, real: dict[str, Any], consulted: Consulted, res: Resolution, ctx: CallContext,
+            seen: dict[str, Any]) -> Effect | None:
     def drop(why: str) -> None:
         res.dropped.append(f"effect:{eid}:{why}")
 
@@ -222,16 +224,28 @@ def _effect(eid: str, d, real: dict[str, Any], consulted: Consulted, res: Resolu
         if not roll_ids or any(i not in real for i in roll_ids):
             drop("no_real_roll")  # un montant sans jet réel n'existe pas
             return None
+        # un jet d'attaque/sauvegarde (d20) n'est pas un jet de dégâts ; un jet ne sert qu'à un seul type d'effet ;
+        # le même jet peut frapper plusieurs cibles (zone) mais pas deux fois la même cible
+        if any(real[i].natural is not None for i in roll_ids) or any(
+                seen["kinds"].setdefault(i, d.kind) != d.kind for i in roll_ids) or any(
+                (i, d.target) in seen["pairs"] for i in roll_ids):
+            drop("roll_reused")
+            return None
         total = sum(real[i].total for i in roll_ids)
         amount = total // 2 if d.fraction == "half" else total
         if not 1 <= amount <= MAX_AMOUNT:
             drop("bad_amount")
             return None
         params = {"amount": amount}
+        seen["pairs"].update((i, d.target) for i in roll_ids)
     elif d.kind == "spend_slot":
         if d.pool not in ("spellcasting", "pact") or not isinstance(d.level, int) or not 1 <= d.level <= 9:
             drop("bad_slot")
             return None
+        if d.target in seen["slots"]:
+            drop("duplicate_slot")  # une résolution = au plus un emplacement par lanceur
+            return None
+        seen["slots"].add(d.target)
         params = {"pool": d.pool, "level": d.level}
     else:
         m = CONDITION_REF.fullmatch(d.condition or "")
