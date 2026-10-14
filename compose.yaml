@@ -1,0 +1,67 @@
+# Image prête pour Traefik (réseau `net-multimedia`). Aucune mise en ligne : voir README. Aucun secret ici : tout vient de .env.
+services:
+  gm-agents:
+    build:
+      context: .
+      args:
+        RPG_UID: ${GM_AGENTS_UID:-10001}
+        RPG_GID: ${GM_AGENTS_GID:-10001}
+    image: rpg-gm-agents:local
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "127.0.0.1:${GM_AGENTS_PORT:-8002}:8000"
+    volumes:
+      - gm_agents_data:/var/gm-agents
+    environment:
+      GM_AGENTS_ENV: ${GM_AGENTS_ENV:-production}
+      GM_AGENTS_DATABASE_URL: ${GM_AGENTS_DATABASE_URL:-sqlite:////var/gm-agents/gm-agents.sqlite}
+      GM_AGENTS_ALLOWED_HOSTS: ${GM_AGENTS_HOST:-gm-agents.jdr.yvenat.eu},${GM_AGENTS_HOST:-gm-agents.jdr.yvenat.eu}:*
+      GM_AGENTS_HUB_URL: ${GM_AGENTS_HUB_URL:-https://hub.jdr.yvenat.eu}
+      GM_AGENTS_HUB_SECRET: ${GM_AGENTS_HUB_SECRET:-}
+      GM_AGENTS_ISSUER: ${GM_AGENTS_ISSUER:-}
+      GM_AGENTS_JWKS_URL: ${GM_AGENTS_JWKS_URL:-}
+      GM_AGENTS_MEDIA: ${GM_AGENTS_MEDIA:-off}
+      RULES_MCP_URL: ${RULES_MCP_URL:-http://rules:8000/mcp}
+      CHARACTERS_MCP_URL: ${CHARACTERS_MCP_URL:-http://characters:8000/mcp}
+      CODEX_MCP_URL: ${CODEX_MCP_URL:-}
+      MEDIA_MCP_URL: ${MEDIA_MCP_URL:-http://media:8000/mcp}
+      LLM_PROVIDER: ${LLM_PROVIDER:-openrouter}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      MODEL_ROUTER: ${MODEL_ROUTER:-}
+      MODEL_ARBITER: ${MODEL_ARBITER:-}
+      MODEL_NARRATOR: ${MODEL_NARRATOR:-}
+      MODEL_DIRECTOR: ${MODEL_DIRECTOR:-}
+      MODEL_ARCHITECT: ${MODEL_ARCHITECT:-}
+      LLM_PRICES: ${LLM_PRICES:-}
+      MAX_TOKENS_PER_TURN: ${MAX_TOKENS_PER_TURN:-8000}
+      MAX_TOKENS_PER_SESSION: ${MAX_TOKENS_PER_SESSION:-200000}
+      MAX_COST_EUR_PER_TURN: ${MAX_COST_EUR_PER_TURN:-0.10}
+      MAX_COST_EUR_PER_SESSION: ${MAX_COST_EUR_PER_SESSION:-5.00}
+    networks:
+      - net-multimedia
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: net-multimedia
+      traefik.http.routers.rpg-gm-agents.rule: Host(`${GM_AGENTS_HOST:-gm-agents.jdr.yvenat.eu}`)
+      traefik.http.routers.rpg-gm-agents.entrypoints: ${TRAEFIK_HTTPS_ENTRYPOINT:-websecure}
+      traefik.http.routers.rpg-gm-agents.tls: "true"
+      traefik.http.routers.rpg-gm-agents.tls.certresolver: ${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.rpg-gm-agents.service: rpg-gm-agents
+      traefik.http.services.rpg-gm-agents.loadbalancer.server.port: "8000"
+      traefik.http.services.rpg-gm-agents.loadbalancer.healthcheck.path: /healthz
+      traefik.http.services.rpg-gm-agents.loadbalancer.healthcheck.interval: 30s
+volumes:
+  gm_agents_data:
+networks:
+  net-multimedia:
+    external: true
+    name: net-multimedia

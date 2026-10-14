@@ -64,3 +64,15 @@ def test_logs_are_json_utc_and_allowlisted():
     assert all({"level", "service", "event", "message"} <= set(l) for l in lines)
     assert "SECRET-SENTINEL" not in buf.getvalue()
     assert any(l["event"] == "http.request" and l["route"] == "/healthz" for l in lines)
+
+
+def test_unknown_host_is_refused_with_the_common_error_envelope(monkeypatch):
+    monkeypatch.setenv("GM_AGENTS_ALLOWED_HOSTS", "gm-agents.jdr.yvenat.eu,gm-agents.jdr.yvenat.eu:*")
+    with TestClient(create_app(), base_url="http://127.0.0.1") as c:
+        assert c.get("/healthz").status_code == 200
+        assert c.get("/healthz", headers={"Host": "127.0.0.1:8000"}).status_code == 200
+        assert c.get("/healthz", headers={"Host": "gm-agents.jdr.yvenat.eu"}).status_code == 200
+        assert c.get("/healthz", headers={"Host": "gm-agents.jdr.yvenat.eu:443"}).status_code == 200
+        for bad in ("evil.example", "gm-agents.jdr.yvenat.eu.evil.example", "localhost.evil.example", "evil.example:8000", ""):
+            r = c.get("/healthz", headers={"Host": bad})
+            assert r.status_code == 400 and r.json()["error"]["code"] == "bad_request" and r.json()["request_id"], bad

@@ -421,7 +421,7 @@ def test_concurrent_publish_is_serialized_and_cannot_publish_twice(tmp_path):
     tok = e.issuer.mint(sub="user/mj", aud="rpg-codex", scope=("codex:write",), campaigns={CAMPAIGN: "gm"})
 
     async def go():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=e.app), base_url="http://test") as c:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=e.app), base_url="http://testserver") as c:
             hd = {**e.h("mj", scope=GEN), "X-Codex-Token": tok}
             return await asyncio.gather(*[c.post(f"/api/v1/generate/{jid}/publish", json={"confirm_reviewed": True, "draft_hash": h}, headers=hd)
                                           for _ in range(3)])

@@ -165,7 +165,7 @@ def concurrent(e, bodies, path="scene"):
     import httpx
 
     async def go():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=e.app), base_url="http://test") as c:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=e.app), base_url="http://testserver") as c:
             return await asyncio.gather(*[c.post(f"/api/v1/consult/{path}", json=b, headers=e.h("mj", scope=CONSULT))
                                           for b in bodies])
 

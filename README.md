@@ -28,3 +28,6 @@ Outils `consult_arbiter`, `consult_narrator`, `suggest_scene`, `generate_content
 RPG_TOKEN_FILE=/chemin/prive/gm-agents.token rpg-gm-agents mcp
 ```
 Les outils consultent seulement (rien n'est appliqué), réservés au MJ de la campagne (scopes `gm-agents:consult`, `gm-agents:generate`).
+
+## Docker
+Image multi-étapes non root, `compose.yaml` pour Traefik (`net-multimedia`), `.env.example` sans secret : voir [docs/docker.md](docs/docker.md).

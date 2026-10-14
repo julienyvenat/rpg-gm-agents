@@ -23,7 +23,21 @@ def envelope(status: int, code: str, message: str, details: list | None = None, 
                          "request_id": request_id_var.get()}, status_code=status, headers=headers)
 
 
+def allowed_hosts() -> list[str]:
+    """Hôtes acceptés (en-tête Host) : boucle locale + GM_AGENTS_ALLOWED_HOSTS (motifs `hote` ou `hote:*`)."""
+    import os
+    base = ["localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*", "[::1]", "[::1]:*"]
+    return base + [h.strip().lower() for h in os.environ.get("GM_AGENTS_ALLOWED_HOSTS", "").split(",") if h.strip()]
+
+
+def host_allowed(host: str, patterns: list[str]) -> bool:
+    host = (host or "").strip().lower()
+    return any(host == p or (p.endswith(":*") and host.split(":")[0] == p[:-2] and (":" in host or host == p[:-2])) for p in patterns)
+
+
 def install(app: FastAPI) -> None:
+    patterns = allowed_hosts()
+
     @app.middleware("http")
     async def request_context(request: Request, call_next):
         incoming = request.headers.get("x-request-id", "")
@@ -35,8 +49,12 @@ def install(app: FastAPI) -> None:
         t0 = time.monotonic()
         status = 500
         try:
-            response = await call_next(request)
-            status = response.status_code
+            if not host_allowed(request.headers.get("host", ""), patterns):  # Host inconnu : refus avant toute route
+                response = envelope(400, "bad_request", "Invalid host")
+                status = 400
+            else:
+                response = await call_next(request)
+                status = response.status_code
         except Exception:  # noqa: BLE001
             response = envelope(500, "internal_error", "Internal error")
         finally:

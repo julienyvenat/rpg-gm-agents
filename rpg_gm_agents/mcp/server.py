@@ -93,7 +93,7 @@ class RestBridge:
             if token is None:
                 status = "unauthorized"
                 return result(envelope("unauthorized", rid, "Authentication required"), True)
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app_getter()), base_url="http://internal",
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app_getter()), base_url="http://localhost",
                                          trust_env=False, timeout=120) as c:
                 r = await c.request(method, path, json=body, headers={"Authorization": f"Bearer {token}", "X-Request-ID": rid})
             payload = r.json()

@@ -258,7 +258,7 @@ def test_second_turn_during_a_running_turn_is_409_and_the_first_completes(tmp_pa
     sid = e.create_session().json()["id"]
 
     async def go():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=e.app), base_url="http://test") as c:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=e.app), base_url="http://testserver") as c:
             body = lambda: {"actor": {"character_ref": f"characters:character/{e.pc}", "name": "E"}, "text": "x",
                             "operation_id": str(uuid.uuid4())}
             first = asyncio.create_task(c.post(f"/api/v1/sessions/{sid}/turns", json=body(), headers=e.h("mj")))
@@ -276,7 +276,7 @@ def test_client_disconnect_does_not_abort_the_turn(tmp_path):
     sid = e.create_session().json()["id"]
 
     async def go():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=e.app), base_url="http://test") as c:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=e.app), base_url="http://testserver") as c:
             body = {"actor": {"character_ref": f"characters:character/{e.pc}", "name": "E"}, "text": "x",
                     "operation_id": str(uuid.uuid4())}
             async with c.stream("POST", f"/api/v1/sessions/{sid}/turns", json=body, headers=e.h("mj")) as r:
