@@ -44,11 +44,15 @@ def _field_ok(visibility: dict[str, Any], path: str) -> bool:
     return all(visibility.get(".".join(parts[:i]), "gm") == "players" for i in range(1, len(parts) + 1))
 
 
+LEAF_KEYS = frozenset({"text", "content_lang", "en", "fr"})  # texte localisé : feuille publique en bloc
+
+
 def _gate_data(value: Any, visibility: dict[str, Any], path: str) -> Any:
     if not _field_ok(visibility, path):
         return None
-    if isinstance(value, dict) and any(k.startswith(path + ".") for k in visibility):  # conteneur dont des enfants sont déclarés
-        return {k: g for k, v in value.items() if (g := _gate_data(v, visibility, f"{path}.{k}")) is not None}
+    if isinstance(value, dict) and not set(value) <= LEAF_KEYS:  # conteneur : chaque enfant doit être déclaré `players` (règle du codex)
+        kept = {k: g for k, v in value.items() if (g := _gate_data(v, visibility, f"{path}.{k}")) is not None}
+        return kept or None  # conteneur vidé : supprimé, comme dans la projection du codex
     return value  # feuille (ex. texte localisé {text, content_lang}) : publique en bloc
 
 

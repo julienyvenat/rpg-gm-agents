@@ -399,8 +399,7 @@ def test_scrub_honours_codex_field_visibility_of_a_full_gm_view():
                        "stat_block": {"base": {"ref": "monster/goblin"}, "overrides": {"hit_points": 99}}}}
     out = scrub_for_players({"location": entity, "relations": {"items": []}})
     assert out["location"] == {"id": "location/inn", "visibility": "players", "name": {"text": "Inn", "content_lang": "en"},
-                               "data": {"terrain": {"text": "harbor", "content_lang": "en"},
-                                        "stat_block": {"base": {"ref": "monster/goblin"}}}}
+                               "data": {"terrain": {"text": "harbor", "content_lang": "en"}}}  # base.ref non déclaré : masqué comme chez le codex
     assert "GM_SECRET" not in str(out) and "field_visibility" not in str(out)
     hidden = scrub_for_players({"id": "x", "visibility": "players", "field_visibility": {}, "name": {"text": "n"}, "body": {"text": "b"}})
     assert hidden == {"id": "x", "visibility": "players"}  # défaut du codex : champ non déclaré = MJ
@@ -430,3 +429,9 @@ def test_mixed_applied_and_rejected_keeps_the_downed_pc_in_facts_and_memory():
     n.remember(ctx, req, Narration("Elarion s'effondre.", "fr", "all"))
     lines = mem.context(sid, "player").lines
     assert any(l.startswith("system: [applied] damage {'amount': 4} on Elarion, hp now 0") for l in lines)
+
+
+def test_scrub_hides_undeclared_children_of_a_public_data_container():
+    e = {"id": "x", "visibility": "players", "name": {"text": "n"},
+         "data": {"public": "ok", "truth": "GM_SECRET"}, "field_visibility": {"name": "players", "data": "players"}}
+    assert "GM_SECRET" not in str(scrub_for_players(e))
