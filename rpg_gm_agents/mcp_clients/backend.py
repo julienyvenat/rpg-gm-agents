@@ -58,8 +58,15 @@ def _walk(exc: BaseException):
                 stack.append(nxt)
 
 
-def classify_transport_error(exc: BaseException) -> str:
-    """Distingue jeton refusé / scope manquant / outil absent / service indisponible (sans détail sensible)."""
+def classify_transport_error(exc: BaseException, http_status: int | None = None) -> str:
+    """Distingue jeton refusé / scope manquant / outil absent / service indisponible (sans détail sensible).
+
+    `http_status` : statut HTTP vu sur le fil. Le client MCP le perd parfois (codex répond 401 à un jeton invalide :
+    le SDK ne remonte qu'un MCPError -32603 sans statut)."""
+    if http_status == 401:
+        return "upstream_unauthorized"
+    if http_status == 403:
+        return "upstream_forbidden"
     for e in _walk(exc):
         status = getattr(getattr(e, "response", None), "status_code", None) or getattr(e, "status_code", None)
         if status == 401:
@@ -84,14 +91,20 @@ class HttpMcpBackend:
         headers = {"X-Request-ID": request_id}
         if token:
             headers["Authorization"] = f"Bearer {token}"
+        wire: dict[str, int] = {}
+
+        async def on_response(response: Any) -> None:
+            if response.status_code >= 400:
+                wire.setdefault("status", response.status_code)
+
         try:
             async with httpx2.AsyncClient(headers=headers, timeout=self._timeout, trust_env=False,
-                                          transport=self._transport) as http:
+                                          transport=self._transport, event_hooks={"response": [on_response]}) as http:
                 async with Client(streamable_http_client(self._url, http_client=http),
                                   read_timeout_seconds=self._timeout) as client:
                     return parse_call_result(await client.call_tool(tool, arguments))
         except Exception as exc:  # noqa: BLE001 - jamais le détail (URL, en-têtes) vers les logs ou le modèle
-            raise UpstreamUnavailable(reason=classify_transport_error(exc)) from None
+            raise UpstreamUnavailable(reason=classify_transport_error(exc, wire.get("status"))) from None
 
 
 class CallableBackend:

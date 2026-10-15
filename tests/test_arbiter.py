@@ -31,7 +31,7 @@ def out(**kw):
     return base
 
 
-def effect(kind, target, target_kind="pc", refs=("rules:weapon/longsword",), **kw):
+def effect(kind, target, target_kind="pc", refs=("rules:equipment/longsword",), **kw):
     base = {"kind": kind, "target_kind": target_kind, "target": target, "roll_ids": [], "fraction": "full",
             "damage_type": None, "pool": None, "level": None, "condition": None, "rule_refs": list(refs), "note": ""}
     base.update(kw)
@@ -80,15 +80,15 @@ def total(seed, *rolls):
 
 # ---------- 1. attaque de mêlée : jets réels, citations, dégâts PNJ proposés non appliqués ----------
 def test_melee_attack_on_npc_proposes_damage_derived_from_the_roll():
-    s = Setup([read("weapon", "longsword"), read("monster", "goblin"), roll("1d20+5", "attack"), roll("1d8+3", "damage")],
-              out(roll_ids=["r0", "r1"], rule_refs=["rules:weapon/longsword", "rules:monster/goblin"],
+    s = Setup([read("equipment", "longsword"), read("monster", "goblin"), roll("1d20+5", "attack"), roll("1d8+3", "damage")],
+              out(roll_ids=["r0", "r1"], rule_refs=["rules:equipment/longsword", "rules:monster/goblin"],
                   effects=[effect("damage", "Gobelin", "npc", roll_ids=["r1"], damage_type="slashing")]))
     res, events = s.go(summary="attack goblin", target="goblin")
     atk, dmg = total("seed-A", ("1d20+5", 0), ("1d8+3", 0))
     assert [r.total for r in res.rolls] == [atk, dmg]  # jets faits par le code
     assert [e.event for e in events] == ["roll", "roll", "rule.cited", "rule.cited", "effect.proposed"]
     cited = events[2].data
-    assert cited["ref"] == "rules:weapon/longsword" and cited["edition_id"] == "dnd5e-srd-5.2.1"
+    assert cited["ref"] == "rules:equipment/longsword" and cited["edition_id"] == "dnd5e-srd-5.2.1"
     assert cited["license"] == "CC-BY-4.0" and "SRD" in cited["attribution"] and cited["excerpt"] == "Longsword"
     prop = events[-1].data
     assert prop["applicable"] is False and prop["params"] == {"amount": dmg} and prop["damage_type"] == "slashing"
@@ -100,8 +100,8 @@ def test_melee_attack_on_npc_proposes_damage_derived_from_the_roll():
 
 # ---------- 2. attaque ratée ----------
 def test_attack_miss_has_no_damage_effect():
-    s = Setup([read("weapon", "longbow"), roll("1d20+5", "attack")],
-              out(success=False, roll_ids=["r0"], rule_refs=["rules:weapon/longbow"]))
+    s = Setup([read("equipment", "longbow"), roll("1d20+5", "attack")],
+              out(success=False, roll_ids=["r0"], rule_refs=["rules:equipment/longbow"]))
     res, events = s.go()
     assert res.success is False and res.effects == [] and [e.event for e in events] == ["roll", "rule.cited"]
 
@@ -157,8 +157,8 @@ def test_condition_uses_catalog_key_without_rules_prefix_and_must_be_read():
     assert res.effects[0].params == {"ref": "condition/poisoned"}
     assert s.apply(res)[0].event == "effect.applied" and s.sheet["state"]["conditions"] == ["condition/poisoned"]
     # une condition jamais lue ne peut pas être infligée, même avec une autre règle lue
-    s2 = Setup([read("weapon", "longsword")],
-               lambda s: out(rule_refs=["rules:weapon/longsword"], effects=[
+    s2 = Setup([read("equipment", "longsword")],
+               lambda s: out(rule_refs=["rules:equipment/longsword"], effects=[
                    effect("add_condition", s.pc, condition="condition/petrified")]))
     res2, ev2 = s2.go()
     assert res2.effects == [] and res2.dropped == ["effect:a0.e0:condition_not_read"] and res2.suspect
@@ -178,10 +178,10 @@ def test_healing_amount_comes_from_the_roll_and_is_capped_by_characters():
 
 # ---------- 7. anti-hallucination ----------
 def test_unread_citations_dropped_and_mechanical_without_citation_refused_but_rolls_kept():
-    s = Setup([read("weapon", "longsword"), roll("1d20", "a")],
-              out(roll_ids=["r0"], rule_refs=["rules:spell/wish", "rules:weapon/longsword", "garbage"]))
+    s = Setup([read("equipment", "longsword"), roll("1d20", "a")],
+              out(roll_ids=["r0"], rule_refs=["rules:spell/wish", "rules:equipment/longsword", "garbage"]))
     res, _ = s.go()
-    assert [c["ref"] for c in res.citations] == ["rules:weapon/longsword"]
+    assert [c["ref"] for c in res.citations] == ["rules:equipment/longsword"]
     assert set(res.dropped) == {"ref:rules:spell/wish", "ref:garbage"}
     s2 = Setup([roll("1d20", "a")], out(roll_ids=["r0"], rule_refs=["rules:spell/wish"]))
     res2, ev2 = s2.go()
@@ -197,17 +197,17 @@ def test_search_alone_never_makes_a_rule_citable():
 
 
 def test_invented_roll_ids_dropped_and_uncited_rolls_still_emitted():
-    s = Setup([read("weapon", "longsword"), roll("1d20", "a"), roll("1d20", "b")],
-              out(roll_ids=["r0", "r7", "../x"], rule_refs=["rules:weapon/longsword"]))
+    s = Setup([read("equipment", "longsword"), roll("1d20", "a"), roll("1d20", "b")],
+              out(roll_ids=["r0", "r7", "../x"], rule_refs=["rules:equipment/longsword"]))
     res, events = s.go()
     assert set(res.dropped) == {"roll:r7", "roll:../x", "roll_uncited:r1"}
     assert [e.event for e in events].count("roll") == 2  # tous les jets du tour sont visibles
 
 
 def test_no_reroll_shopping_the_tool_refuses_a_second_roll_with_same_reason():
-    s = Setup([read("weapon", "longsword"), roll("1d20+5", "attack"), roll("1d20+5", "attack"),
+    s = Setup([read("equipment", "longsword"), roll("1d20+5", "attack"), roll("1d20+5", "attack"),
                roll("1d20+5", "attack again")],
-              out(roll_ids=["r1"], rule_refs=["rules:weapon/longsword"]))
+              out(roll_ids=["r1"], rule_refs=["rules:equipment/longsword"]))
     res, _ = s.go()
     assert [r.reason for r in res.rolls] == ["attack", "attack again"]
     errs = [json.loads(m.content) for m in s.provider.requests[1].messages if m.role == "tool"]
@@ -216,8 +216,8 @@ def test_no_reroll_shopping_the_tool_refuses_a_second_roll_with_same_reason():
 
 def test_effect_validation_amount_must_come_from_real_rolls():
     other = str(uuid.uuid4())
-    s = Setup([read("weapon", "longsword"), roll("1d6", "dmg")],
-              lambda s: out(rule_refs=["rules:weapon/longsword"], roll_ids=["r0"], effects=[
+    s = Setup([read("equipment", "longsword"), roll("1d6", "dmg")],
+              lambda s: out(rule_refs=["rules:equipment/longsword"], roll_ids=["r0"], effects=[
                   effect("damage", s.pc, refs=["rules:spell/wish"], roll_ids=["r0"]),  # règle non lue
                   effect("damage", s.pc),  # aucun jet
                   effect("damage", s.pc, roll_ids=["r9"]),  # jet inventé
@@ -231,15 +231,15 @@ def test_effect_validation_amount_must_come_from_real_rolls():
     assert len(res.effects) == 1 and res.effects[0].params["amount"] == res.rolls[0].total
     assert sum(d.startswith("effect:") for d in res.dropped) == 8
     # moitié d'un jet de 1 = 0 : rejeté plutôt qu'un dégât nul
-    s2 = Setup([read("weapon", "longsword"), roll("1d2-1", "x")],
-               lambda s: out(rule_refs=["rules:weapon/longsword"], roll_ids=["r0"], effects=[
+    s2 = Setup([read("equipment", "longsword"), roll("1d2-1", "x")],
+               lambda s: out(rule_refs=["rules:equipment/longsword"], roll_ids=["r0"], effects=[
                    effect("damage", s.pc, roll_ids=["r0"], fraction="half")]))
     r2, _ = s2.go()
     assert r2.effects == [] and r2.dropped == ["effect:a0.e0:bad_amount"]
 
 
 def test_refusal_and_unreadable_or_oversized_sheet():
-    s = Setup([read("weapon", "longsword")], out(mechanical=False, success=None, refusal="no spell slots left"))
+    s = Setup([read("equipment", "longsword")], out(mechanical=False, success=None, refusal="no spell slots left"))
     res, ev = s.go()
     assert res.refused == "insufficient_data" and [e.event for e in ev] == ["resolution.refused"]
     bad = Setup([], out())
@@ -250,7 +250,7 @@ def test_refusal_and_unreadable_or_oversized_sheet():
     big.sheet["derived"]["huge"] = "x" * 7000  # l'essentiel ne tient pas : refus net, pas de JSON tronqué
     res, _ = big.go()
     assert res.refused == "insufficient_data" and big.provider.requests == []
-    mid = Setup([read("weapon", "longsword")], out(mechanical=False, success=None))
+    mid = Setup([read("equipment", "longsword")], out(mechanical=False, success=None))
     mid.sheet["data"]["notes"] = "y" * 7000  # `data` optionnelle : omise entière
     mid.go()
     prompt = mid.provider.requests[0].messages[1].content
@@ -267,7 +267,7 @@ def test_failed_tools_do_not_crash_and_unknown_entity_cannot_be_cited():
 
 def test_arbiter_cannot_use_other_roles_tools_or_pick_edition():
     s = Setup([("search_lore", {"q": "x"}), ("apply_damage", {"ident": "x"}),
-               ("get_entity", {"type": "weapon", "slug_or_name": "longsword", "edition": "evil"})],
+               ("get_entity", {"type": "equipment", "slug_or_name": "longsword", "edition": "evil"})],
               out(mechanical=False, success=None))
     s.go()
     errs = [json.loads(m.content).get("error", {}).get("code") for m in s.provider.requests[1].messages if m.role == "tool"]
@@ -278,8 +278,8 @@ def test_arbiter_cannot_use_other_roles_tools_or_pick_edition():
 
 # ---------- application des effets ----------
 def simple_damage(**kw):
-    return Setup([read("weapon", "longsword"), roll("1d6+1", "dmg")],
-                 lambda s: out(rule_refs=["rules:weapon/longsword"], roll_ids=["r0"], effects=[
+    return Setup([read("equipment", "longsword"), roll("1d6+1", "dmg")],
+                 lambda s: out(rule_refs=["rules:equipment/longsword"], roll_ids=["r0"], effects=[
                      effect("damage", s.pc, roll_ids=["r0"])]), **kw)
 
 
@@ -329,8 +329,8 @@ def test_human_gm_and_consult_modes_never_apply():
 
 
 def test_multiple_effects_reread_version_and_zero_hp_is_flagged():
-    s = Setup([read("weapon", "longsword"), roll("2d6+30", "a"), roll("2d6+30", "b")],
-              lambda s: out(rule_refs=["rules:weapon/longsword"], roll_ids=["r0", "r1"], effects=[
+    s = Setup([read("equipment", "longsword"), roll("2d6+30", "a"), roll("2d6+30", "b")],
+              lambda s: out(rule_refs=["rules:equipment/longsword"], roll_ids=["r0", "r1"], effects=[
                   effect("damage", s.pc, roll_ids=["r0"]), effect("damage", s.pc, roll_ids=["r1"])]), hp=20)
     res, _ = s.go()
     ev = s.apply(res)
@@ -342,23 +342,23 @@ def test_multiple_effects_reread_version_and_zero_hp_is_flagged():
 # ---------- déterminisme et budget ----------
 def test_same_seed_same_resolution_rolls():
     def play(seed):
-        s = Setup([read("weapon", "longsword"), roll("1d20+5", "attack")],
-                  out(roll_ids=["r0"], rule_refs=["rules:weapon/longsword"]), seed=seed)
+        s = Setup([read("equipment", "longsword"), roll("1d20+5", "attack")],
+                  out(roll_ids=["r0"], rule_refs=["rules:equipment/longsword"]), seed=seed)
         return s.go()[0].rolls[0].total
     assert play("A") == play("A") and len({play(str(i)) for i in range(8)}) > 1
 
 
 def test_llm_budget_exhaustion_propagates():
-    s = Setup([read("weapon", "longsword")], out())
+    s = Setup([read("equipment", "longsword")], out())
     s.budget.session.limits = Limits(max_tokens_per_turn=5, max_tokens_per_session=5)
     with pytest.raises(BudgetExceeded):
         s.go()
 
 
 def test_roll_reuse_and_dice_abuse_are_rejected():
-    s = Setup([read("weapon", "longsword"), roll("1d20+5", "attack"), roll("1d8", "dmg"), roll("100d1000", "huge"),
+    s = Setup([read("equipment", "longsword"), roll("1d20+5", "attack"), roll("1d8", "dmg"), roll("100d1000", "huge"),
                roll("1d8+1", "dmg2")],
-              lambda s: out(rule_refs=["rules:weapon/longsword"], roll_ids=["r0", "r1"], effects=[
+              lambda s: out(rule_refs=["rules:equipment/longsword"], roll_ids=["r0", "r1"], effects=[
                   effect("damage", s.pc, roll_ids=["r0"]),  # un d20 d'attaque n'est pas un jet de dégâts
                   effect("damage", s.pc, roll_ids=["r1"]),  # ok
                   effect("damage", s.pc, roll_ids=["r1"]),  # même jet, même cible : refusé
@@ -371,3 +371,15 @@ def test_roll_reuse_and_dice_abuse_are_rejected():
     assert [(e.kind, e.target_kind) for e in res.effects] == [("damage", "pc"), ("damage", "npc"), ("spend_slot", "pc")]
     assert sorted(d.split(":")[-1] for d in res.dropped if d.startswith("effect:")) == [
         "bad_amount", "duplicate_slot", "roll_reused", "roll_reused", "roll_reused"]
+
+
+def test_real_sized_sheet_keeps_abilities_and_drops_creation_noise():
+    """La vraie fiche characters est trop grosse (choix, provenance) : l'arbitre doit tout de même voir les caractéristiques."""
+    sheet = {"id": "character/x", "name": "Elarion", "derived": {"hit_points": 8, "proficiency_bonus": 2}, "state": {"hp_current": 5},
+             "data": {"creation": {"abilities": {"strength": 15, "intelligence": 13}, "class_ref": "class/wizard", "level": 1,
+                                   "spells": {"prepared": ["spell/alarm"]}, "provenance": {"sha": "P" * 7000}},
+                      "steps": ["S" * 3000]}}
+    prompt = Arbiter._user_prompt(ArbiterRequest("x", "I cast a spell"), sheet)
+    assert '"abilities": {"strength": 15, "intelligence": 13}' in prompt and "class/wizard" in prompt and "spell/alarm" in prompt
+    assert "PPPP" not in prompt and "SSSS" not in prompt and len(prompt) < 2000
+    assert Arbiter._user_prompt(ArbiterRequest("x", "y"), {**sheet, "derived": {"x": "D" * 7000}}) is None  # trop gros : refus

@@ -147,7 +147,7 @@ def narr(*texts):
     return RunResult("s", "v", 0, turns=[[{"event": "narration", "data": {"text": t, "lang": "fr", "visibility": "all"}} for t in texts]])
 
 
-@pytest.mark.parametrize("text", ["Il utilise invalid_argument ici.", "Voir rules:weapon/longsword pour le détail.", "Le résultat unknown_entity est étrange.",
+@pytest.mark.parametrize("text", ["Il utilise invalid_argument ici.", "Voir rules:equipment/longsword pour le détail.", "Le résultat unknown_entity est étrange.",
                                   "tool_failed s'est produit.", "resolution.refused est apparu.", "L'effet effect.rejected a eu lieu."])
 def test_internal_code_check_catches_codes_beyond_the_fixed_list(text):
     assert C.no_internal_codes()[1](narr(text)) is not True

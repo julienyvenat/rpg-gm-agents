@@ -87,7 +87,7 @@ def test_harness_fake_plays_a_scripted_game_deterministically():
     assert evs[1] == ["turn.started", "intent", "roll", "roll", "rule.cited", "effect.proposed", "narration", "turn.completed"]
     assert evs[2][-2:] == ["narration", "turn.completed"]
     out = harness.render(first)
-    assert "== Tour 2" in out and "règle rules:weapon/longbow" in out and "MJ : La flèche" in out
+    assert "== Tour 2" in out and "règle rules:equipment/longbow" in out and "MJ : La flèche" in out
 
 
 def test_harness_rejects_empty_script_and_real_mode_needs_refs():

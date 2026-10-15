@@ -35,14 +35,50 @@ def _norm(value: Any) -> str:
     return _NORM.sub("", str(value).lower())
 
 
+ENTITY_FIELDS = ("name", "body", "tags", "sources", "data")  # champs d'une entité codex gouvernés par `field_visibility`
+
+
+def _field_ok(visibility: dict[str, Any], path: str) -> bool:
+    """Règle du codex : un chemin n'est public que si lui ET chacun de ses préfixes valent `players` (défaut : MJ)."""
+    parts = path.split(".")
+    return all(visibility.get(".".join(parts[:i]), "gm") == "players" for i in range(1, len(parts) + 1))
+
+
+def _gate_data(value: Any, visibility: dict[str, Any], path: str) -> Any:
+    if not _field_ok(visibility, path):
+        return None
+    if isinstance(value, dict) and any(k.startswith(path + ".") for k in visibility):  # conteneur dont des enfants sont déclarés
+        return {k: g for k, v in value.items() if (g := _gate_data(v, visibility, f"{path}.{k}")) is not None}
+    return value  # feuille (ex. texte localisé {text, content_lang}) : publique en bloc
+
+
+def _gate_fields(entity: dict[str, Any]) -> dict[str, Any]:
+    """Entité codex en vue MJ (porte `field_visibility`) : ne garde que les champs explicitement `players`.
+    Le codex n'envoie pas cette carte dans ses projections joueur ; sa présence signale donc une vue complète."""
+    visibility = entity["field_visibility"]
+    out = {}
+    for k, v in entity.items():
+        if k == "field_visibility":
+            continue
+        if k in ENTITY_FIELDS:
+            v = _gate_data(v, visibility, k)
+            if v is None:
+                continue
+        out[k] = v
+    return out
+
+
 def scrub_for_players(node: Any) -> Any:
-    """Défense en profondeur (le codex filtre déjà selon le jeton) : en vue joueur, on retire aussi toute clé marquée MJ
+    """Défense en profondeur (le codex filtre déjà selon le jeton) : en vue joueur, on retire aussi toute clé marquée MJ,
+    tout champ d'entité non `players` dans `field_visibility` (le service reçoit la vue complète du codex)
     (comparaison normalisée : casse, séparateurs) et toute ressource dont `visibility` n'est pas explicitement publique
     (liste blanche), avant que le moindre texte n'atteigne un prompt. `None` = nœud supprimé."""
     if isinstance(node, dict):
         for k, v in node.items():
             if _norm(k) == "visibility" and (isinstance(v, (list, dict)) or _norm(v) not in PUBLIC_VISIBILITY):
                 return None
+        if isinstance(node.get("field_visibility"), dict):
+            node = _gate_fields(node)
         return {k: scrub_for_players(v) for k, v in node.items()
                 if _norm(k) not in GM_ONLY_KEYS and not _norm(k).startswith("gm")}
     if isinstance(node, list):

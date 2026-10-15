@@ -14,8 +14,8 @@ from rpg_gm_agents.mcp_clients.tokens import StaticTokenProvider
 EDITION = "dnd5e-srd-5.2.1"
 LICENSE = {"license": "CC-BY-4.0", "attribution": "SRD 5.2.1 © Wizards of the Coast, CC-BY-4.0"}
 ENTITIES = {
-    "weapon/longsword": {"name": {"en": "Longsword", "fr": "Épée longue"}, "damage": "1d8 slashing"},
-    "weapon/longbow": {"name": {"en": "Longbow", "fr": "Arc long"}, "damage": "1d8 piercing"},
+    "equipment/longsword": {"name": {"en": "Longsword", "fr": "Épée longue"}, "damage": "1d8 slashing"},
+    "equipment/longbow": {"name": {"en": "Longbow", "fr": "Arc long"}, "damage": "1d8 piercing"},
     "spell/fireball": {"name": {"en": "Fireball", "fr": "Boule de feu"}, "level": 3,
                        "text": "8d6 fire damage, Dexterity save for half"},
     "spell/hold-person": {"name": {"en": "Hold Person", "fr": "Immobilisation de personne"}, "level": 2,

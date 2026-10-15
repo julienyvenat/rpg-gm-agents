@@ -52,7 +52,7 @@ def tok(e, who="mj", scope=("gm-agents:consult", "gm-agents:generate")):
 
 
 def arbiter_script(pc):
-    return [calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"}),
+    return [calls(("get_entity", {"type": "equipment", "slug_or_name": "longsword"}),
                   ("roll_dice", {"expression": "1d20+5", "reason": "attack"}),
                   ("roll_dice", {"expression": "1d8+3", "reason": "damage"})), "done", arbiter_out(pc)]
 
@@ -84,7 +84,7 @@ def test_consult_arbiter_over_mcp_equals_rest_and_carries_attribution(setup):
     body = r["structuredContent"]
     assert body["applied"] is False and [x["event"] for x in body["events"]] == ["roll", "roll", "rule.cited", "effect.proposed"]
     assert body["sources"] and body["sources"][0]["license"] == "CC-BY-4.0" and "SRD" in body["sources"][0]["attribution"]
-    assert body["sources"][0]["ref"] == "rules:weapon/longsword" and "modifications" in body["sources"][0]
+    assert body["sources"][0]["ref"] == "rules:equipment/longsword" and "modifications" in body["sources"][0]
     assert json.loads(r["content"][0]["text"])["sources"] == body["sources"]  # texte et contenu structuré cohérents
     # même voie que REST : mêmes garanties (aucun effet), mêmes jets pour une consultation équivalente sur une session identique
     rest = e.client.post("/api/v1/consult/arbiter", json=args, headers=e.h("mj", scope=("gm-agents:consult",))).json()

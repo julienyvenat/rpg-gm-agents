@@ -36,17 +36,17 @@ def intent(kind="action", summary="attack", target="gobelin", action_type="attac
 
 def arbiter_out(pc, amount_roll="r1", **kw):
     base = {"action_type": "attack", "mechanical": True, "success": True, "summary": "hit", "roll_ids": ["r0", "r1"],
-            "rule_refs": ["rules:weapon/longsword"], "refusal": None,
+            "rule_refs": ["rules:equipment/longsword"], "refusal": None,
             "effects": [{"kind": "damage", "target_kind": "pc", "target": pc, "roll_ids": [amount_roll], "fraction": "full",
                          "damage_type": "slashing", "pool": None, "level": None, "condition": None,
-                         "rule_refs": ["rules:weapon/longsword"], "note": ""}]}
+                         "rule_refs": ["rules:equipment/longsword"], "note": ""}]}
     base.update(kw)
     return base
 
 
 def action_script(pc, narration="Elarion encaisse le coup."):
     return [intent(),
-            calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"}),
+            calls(("get_entity", {"type": "equipment", "slug_or_name": "longsword"}),
                   ("roll_dice", {"expression": "1d20+5", "reason": "attack"}),
                   ("roll_dice", {"expression": "1d8+3", "reason": "damage"})),
             "done", arbiter_out(pc), narration]

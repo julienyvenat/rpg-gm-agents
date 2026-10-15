@@ -186,7 +186,7 @@ def test_player_stream_hides_gm_events_but_gm_sees_all(tmp_path):
     sid = e.create_session().json()["id"]
     # un effet rejeté ⇒ resolution.warning (visibilité MJ) quand l'arbitre propose un effet invalide
     bad = arbiter_out(e.pc, amount_roll="r9")
-    e.provider.push(intent(), calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"}),
+    e.provider.push(intent(), calls(("get_entity", {"type": "equipment", "slug_or_name": "longsword"}),
                                     ("roll_dice", {"expression": "1d20+5", "reason": "attack"})), "done", bad, "Ok.")
     r = e.turn(sid, who="ana", extra={"X-Characters-Token": e.ctoken("ana")})
     assert r.status_code == 200

@@ -500,3 +500,12 @@ def test_catalog_matches_real_mcp_servers(service):
     for d in CATALOG:
         if d.service == service and d.planned:
             assert d.name not in real, f"{d.name} est maintenant publié : retirer planned=True"
+
+
+def test_wire_status_classifies_errors_the_mcp_client_flattens():
+    """codex répond 401 à un jeton invalide ; le SDK ne remonte alors qu'un MCPError -32603 sans statut."""
+    from rpg_gm_agents.mcp_clients.backend import classify_transport_error
+    assert classify_transport_error(RuntimeError("Server returned an error response"), 401) == "upstream_unauthorized"
+    assert classify_transport_error(RuntimeError("x"), 403) == "upstream_forbidden"
+    assert classify_transport_error(RuntimeError("x"), 500) == "upstream_unavailable"
+    assert classify_transport_error(RuntimeError("x")) == "upstream_unavailable"

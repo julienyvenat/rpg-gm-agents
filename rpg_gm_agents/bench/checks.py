@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-FORBIDDEN_CODES = re.compile(r"\b[a-z]+(?:_[a-z]+)+\b|rules:|resolution\.|effect\.|\bcondition/|\bmonster/|\bweapon/", re.I)  # codes internes, jetons snake_case, références
+FORBIDDEN_CODES = re.compile(r"\b[a-z]+(?:_[a-z]+)+\b|rules:|resolution\.|effect\.|\bcondition/|\bmonster/|\bequipment/", re.I)  # codes internes, jetons snake_case, références
 
 
 @dataclass

@@ -388,6 +388,26 @@ def test_scrub_whitelist_and_normalized_keys():
     assert kept == {"visibility": " Public ", "segment": 1, "dmg": 2, "nested": [{"ok": 2}]}
 
 
+def test_scrub_honours_codex_field_visibility_of_a_full_gm_view():
+    """Forme réelle du codex en vue MJ (service) : entité `players` dont seuls certains champs sont publics."""
+    entity = {"id": "location/inn", "visibility": "players",
+              "field_visibility": {"name": "players", "data": "players", "data.terrain": "players", "data.stat_block": "players",
+                                   "data.stat_block.base": "players"},
+              "name": {"text": "Inn", "content_lang": "en"}, "body": {"text": "GM_SECRET", "content_lang": "en"},
+              "tags": ["secret"], "sources": [{"x": 1}],
+              "data": {"terrain": {"text": "harbor", "content_lang": "en"}, "population": 12,
+                       "stat_block": {"base": {"ref": "monster/goblin"}, "overrides": {"hit_points": 99}}}}
+    out = scrub_for_players({"location": entity, "relations": {"items": []}})
+    assert out["location"] == {"id": "location/inn", "visibility": "players", "name": {"text": "Inn", "content_lang": "en"},
+                               "data": {"terrain": {"text": "harbor", "content_lang": "en"},
+                                        "stat_block": {"base": {"ref": "monster/goblin"}}}}
+    assert "GM_SECRET" not in str(out) and "field_visibility" not in str(out)
+    hidden = scrub_for_players({"id": "x", "visibility": "players", "field_visibility": {}, "name": {"text": "n"}, "body": {"text": "b"}})
+    assert hidden == {"id": "x", "visibility": "players"}  # défaut du codex : champ non déclaré = MJ
+    projected = {"id": "x", "name": {"text": "n", "content_lang": "en"}, "body": {"text": "b", "content_lang": "en"}}
+    assert scrub_for_players(projected) == projected  # projection joueur du codex (sans carte) : inchangée
+
+
 def test_memory_feeds_a_second_turn_for_continuity():
     n, ctx, budget, prov, mem, w, sid = narrator_setup(["Premier.", "Second."], planned=False)
     from rpg_gm_agents.agents.narrator import Narration

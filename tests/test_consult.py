@@ -12,7 +12,7 @@ CONSULT = ("gm-agents:consult",)
 
 
 def arbiter_script(pc):
-    return [calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"}),
+    return [calls(("get_entity", {"type": "equipment", "slug_or_name": "longsword"}),
                   ("roll_dice", {"expression": "1d20+5", "reason": "attack"}),
                   ("roll_dice", {"expression": "1d8+3", "reason": "damage"})), "done", arbiter_out(pc)]
 
@@ -143,7 +143,7 @@ def test_consult_budget_and_failures_are_clean_and_accounted(tmp_path):
 
 def test_consult_arbiter_refusal_is_reported_not_applied(tmp_path):
     e = setup(tmp_path)
-    e.provider.push(calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"})), "ok",
+    e.provider.push(calls(("get_entity", {"type": "equipment", "slug_or_name": "longsword"})), "ok",
                     arbiter_out(e.pc, mechanical=False, success=None, refusal="no ammunition", effects=[], roll_ids=[]))
     body = post(e, "arbiter", arb_body(e)).json()
     assert body["refused"] == "insufficient_data" and [x["event"] for x in body["events"]] == ["resolution.refused"]
@@ -200,7 +200,7 @@ def test_concurrent_consults_get_distinct_numbers_and_roll_spaces(tmp_path):
         if req.response_schema is not None:
             return arbiter_out(e.pc)
         if not any(m.role == "tool" for m in req.messages):
-            return calls(("get_entity", {"type": "weapon", "slug_or_name": "longsword"}),
+            return calls(("get_entity", {"type": "equipment", "slug_or_name": "longsword"}),
                          ("roll_dice", {"expression": "1d20+5", "reason": "attack"}),
                          ("roll_dice", {"expression": "1d8+3", "reason": "damage"}))
         return "done"

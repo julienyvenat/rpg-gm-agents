@@ -68,7 +68,7 @@ async def _apply_one(e: Effect, registry: ToolRegistry, ctx: CallContext) -> Eve
             return _reject(e, exc.reason or exc.code)
         if res.ok:
             return Event("effect.applied", {"effect_id": e.effect_id, "kind": e.kind, "target": e.target,
-                                            "receipt": _receipt(res.data, e)})
+                                            "receipt": _receipt(res.data, e, op)})
         if res.error_code in CONFLICT_CODES and attempt == 0:
             continue
         if res.error_code in CONFLICT_CODES:
@@ -79,10 +79,11 @@ async def _apply_one(e: Effect, registry: ToolRegistry, ctx: CallContext) -> Eve
     return _reject(e, "version_conflict")
 
 
-def _receipt(data: dict[str, Any], e: Effect) -> dict[str, Any]:
+def _receipt(data: dict[str, Any], e: Effect, op: str) -> dict[str, Any]:
+    """Le vrai characters ne renvoie pas d'identifiant de receipt : la clé d'idempotence (operation_id) en tient lieu."""
     state = data.get("state") if isinstance(data.get("state"), dict) else {}
     hp = state.get("hp_current")
-    out = {"version": data.get("version"), "hp_current": hp, "receipt": data.get("receipt")}
+    out = {"version": data.get("version"), "hp_current": hp, "receipt": data.get("receipt") or op}
     if e.kind == "damage":
         out["at_zero_hp"] = hp == 0  # jets de mort / stabilisation hors v1 : le narrateur doit le raconter
         out["concentration_dc"] = max(10, e.params["amount"] // 2)  # si le PJ se concentre (non suivi en v1)

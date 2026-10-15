@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from typing import Any
+from typing import Any, Mapping
 
 from sqlmodel import Session
 
@@ -42,6 +42,7 @@ async def play_script(script: dict[str, Any], services, character_ids: list[str]
                           operation_id=str(uuid.uuid4()), request_id=str(uuid.uuid4()))
         events = [{"seq": ev.seq, "event": ev.event, "visibility": ev.visibility, "data": ev.data}
                   async for ev in await services.turns.start(req, "gm")]
+        await services.turns.drain()  # le directeur de scène tourne en tâche de fond : on l'attend avant le tour suivant
         transcript.append({"turn": i + 1, "text": turn["text"], "events": events})
     return transcript
 
@@ -93,14 +94,30 @@ def _resolve(item: Any, ids: list[str]) -> Any:
     return json.loads(text)
 
 
-def run_real(script: dict[str, Any]) -> list[dict[str, Any]]:
-    """Partie contre les vrais MCP : `characters[i].ref` (characters:character/<uuid>) doit exister chez characters."""
+def real_services(script: dict[str, Any], env: Mapping[str, str] | None = None):
+    """Services branchés sur les vrais MCP (`*_MCP_URL`, hub) ; retourne (services, ids des PJ, noms).
+
+    Le modèle est celui de `LLM_PROVIDER` ; avec `fake`, il rejoue `script["llm"]` (le monde, lui, reste réel).
+    `characters[i].ref` (characters:character/<uuid>) doit exister chez characters.
+    """
+    from rpg_gm_agents.config import Settings
+    from rpg_gm_agents.llm.client import LLMClient
+    from rpg_gm_agents.llm.fake import FakeProvider
     from rpg_gm_agents.services import build_services
 
     refs = [c.get("ref", "") for c in script.get("characters", [])]
     ids = [character_id(r) for r in refs]
     if not ids or any(i is None for i in ids):
         raise ValidationFailed("Real mode needs characters[].ref = characters:character/<uuid>")
-    svc = build_services()
+    settings = Settings.from_env(env)
+    llm = None
+    if settings.provider == "fake":
+        llm = LLMClient(FakeProvider([_resolve(item, ids) for item in script.get("llm", [])]), settings)
     names = [c.get("name", "Character") for c in script["characters"]]
+    return build_services(env=env, settings=settings, llm=llm), ids, names
+
+
+def run_real(script: dict[str, Any], env: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+    """Partie contre les vrais MCP (voir `real_services`) ; `env` : variables d'environnement (défaut : os.environ)."""
+    svc, ids, names = real_services(script, env)
     return asyncio.run(play_script(script, svc, ids, names))

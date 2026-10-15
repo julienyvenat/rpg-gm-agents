@@ -38,7 +38,8 @@ PROCÉDURE
    nombre inventé, JAMAIS de relance : un seul jet par raison. Un jet par cible pour une sauvegarde.
 4. Attaque : d20 + modificateurs de la fiche contre la CA. 20 naturel : touche toujours, les dés de dégâts sont doublés (pas les
    bonus) ; 1 naturel : rate toujours. `adv`/`dis` seulement si une règle lue ou une condition de la fiche/cible l'impose.
-5. Sauvegarde : d20 + bonus du sauveur contre le DD du lanceur (fiche : spell_save_dc). Réussite : demi-dégâts si la règle le dit
+5. Sauvegarde : d20 + bonus du sauveur contre le DD du lanceur (fiche : spell_save_dc ; absent, DD = 8 + bonus de maîtrise + modificateur
+   de la caractéristique d'incantation ; un modificateur = (valeur - 10) // 2 depuis `abilities`). Réussite : demi-dégâts si la règle le dit
    (fraction "half", arrondi inférieur, appliqué par le code).
 6. Effets (damage, heal, spend_slot, add_condition), un par cible et par composante de dégâts (un type de dégâts = un effet = ses
    propres jets). damage/heal : donne `roll_ids` (le code additionne les totaux) ; ne donne JAMAIS de montant. Un sort à emplacement
@@ -66,6 +67,22 @@ def register_dice_tool(registry: ToolRegistry) -> None:
         _obj({"expression": {"type": "string", "maxLength": 20},
               "reason": {"type": "string", "minLength": 1, "maxLength": 200}}, ["expression", "reason"]),
         ("arbiter",)), handler)
+
+
+# Champs de `data.creation` (fiche characters) utiles à l'arbitre : caractéristiques (les modificateurs ne sont pas dérivés
+# par le service), classe/niveau, maîtrises, sorts et équipement. Le reste (choix, provenance, validation) est du bruit.
+CREATION_KEYS = ("abilities", "class_ref", "species_ref", "background_ref", "level", "skill_proficiencies", "spells",
+                 "equipment", "feats", "tool_proficiencies", "languages", "class_granted_spells", "origin_spells")
+
+
+DERIVED_NOISE = frozenset({"provenance", "validation"})  # empreintes et drapeaux de validation du service characters
+
+
+def creation_essentials(data: Any, keys: tuple[str, ...]) -> dict[str, Any] | None:
+    creation = data.get("creation") if isinstance(data, dict) else None
+    if not isinstance(creation, dict):
+        return None
+    return {"creation": {k: creation[k] for k in keys if k in creation}}
 
 
 @dataclass
@@ -147,14 +164,22 @@ class Arbiter:
     @staticmethod
     def _user_prompt(req: ArbiterRequest, sheet: dict[str, Any]) -> str | None:
         """Fiche compacte par sections, jamais tronquée en plein JSON : trop grande pour l'essentiel → refus."""
-        parts: dict[str, Any] = {"id": sheet.get("id"), "name": sheet.get("name"), "derived": sheet.get("derived"),
-                                 "state": sheet.get("state")}
+        derived = sheet.get("derived")
+        if isinstance(derived, dict):
+            derived = {k: v for k, v in derived.items() if k not in DERIVED_NOISE}
+        parts: dict[str, Any] = {"id": sheet.get("id"), "name": sheet.get("name"), "derived": derived, "state": sheet.get("state")}
         base = json.dumps(parts, ensure_ascii=False)
         if len(base) > MAX_SHEET_CHARS:
             return None
         data = json.dumps(sheet.get("data"), ensure_ascii=False)
         if len(base) + len(data) <= MAX_SHEET_CHARS:
             parts["data"] = sheet.get("data")
+        else:  # vraie fiche (characters) : `data` embarque choix, journaux et provenance ; on n'en garde que l'utile au jeu
+            for keys in (CREATION_KEYS, CREATION_KEYS[:6]):
+                essentials = creation_essentials(sheet.get("data"), keys)
+                if essentials is not None and len(base) + len(json.dumps(essentials, ensure_ascii=False)) <= MAX_SHEET_CHARS:
+                    parts["data"] = essentials
+                    break
         scene = f"\nScene facts (kept by the game, authoritative):\n{req.scene_context[:1500]}" if req.scene_context else ""
         return (f"Acting character (UUID {req.actor_id}) sheet:\n{json.dumps(parts, ensure_ascii=False)}{scene}\n\n"
                 f"Player action: {req.text}\nClassified as: {req.summary or 'n/a'}; target: {req.target or 'none'}.")
