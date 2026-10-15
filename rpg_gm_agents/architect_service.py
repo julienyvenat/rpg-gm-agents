@@ -181,7 +181,7 @@ class ArchitectService:
             for local_id, payload in entities:
                 if local_id in created:
                     continue  # reprise après échec partiel : jamais de doublon
-                res = await self.s.registry.call(ENGINE, "create_entity", {"body": payload}, ctx)
+                res = await self.s.registry.call(ENGINE, "create_entity", {"entity": payload}, ctx)
                 if not res.ok and res.error_code == "conflict":
                     # ids propres à ce job : un conflit ne peut venir que d'une création précédente dont l'accusé s'est perdu
                     res = ToolResult(True, {"id": local_id, "revision": 1})
@@ -197,9 +197,8 @@ class ArchitectService:
                 for scene_id, data in patches:
                     if f"patch:{scene_id}" in created:
                         continue
-                    body = {"id": scene_id, "universe_id": job.universe_ref,
-                            "expected_revision": int(created.get(scene_id, "1")), "data": data}
-                    res = await self.s.registry.call(ENGINE, "update_entity", {"body": body}, ctx)
+                    patch = {"expected_revision": int(created.get(scene_id, "1")), "data": data}
+                    res = await self.s.registry.call(ENGINE, "update_entity", {"entity_id": scene_id, "patch": patch}, ctx)
                     if not res.ok and res.error_code in ("conflict", "version_conflict"):
                         res = ToolResult(True, {})  # révision déjà avancée : le lien a été posé (accusé perdu à l'essai précédent)
                     if not res.ok:

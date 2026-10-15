@@ -82,9 +82,9 @@ def test_context_injection_overrides_model_values():
                                  "lang": "fr"}
     assert sent["token"] == "T-rules"
     run(reg.call("narrator", "search_lore", {"q": "dragon", "campaign_ref": "campaign/other",
-                                             "universe_ref": "universe/other"}, CTX))
+                                             "universe_id": "universe/other"}, CTX))
     sent = b["codex"].calls[0]["arguments"]
-    assert sent["campaign_ref"] == "campaign/demo" and sent["universe_ref"] == "universe/aria"
+    assert sent["campaign_ref"] == "campaign/demo" and sent["universe_id"] == "universe/aria"
 
 
 def test_schema_validation_blocks_bad_arguments():
@@ -321,7 +321,18 @@ from pathlib import Path  # noqa: E402
 from rpg_gm_agents.mcp_clients.backend import classify_transport_error  # noqa: E402
 
 
-def test_planned_codex_tools_are_hidden_and_refused_by_default():
+@pytest.fixture
+def planned_search_lore(monkeypatch):
+    """Aucun outil du catalogue n'est plus « prévu » : on simule un outil pas encore publié par un service."""
+    import dataclasses
+
+    from rpg_gm_agents.mcp_clients import registry as reg_mod
+    d = dataclasses.replace(reg_mod.BY_NAME["search_lore"], planned=True)
+    monkeypatch.setattr(reg_mod, "CATALOG", tuple(d if x.name == "search_lore" else x for x in reg_mod.CATALOG))
+    monkeypatch.setitem(reg_mod.BY_NAME, "search_lore", d)
+
+
+def test_planned_tools_are_hidden_and_refused_by_default(planned_search_lore):
     reg, b = make_registry(planned=False)
     assert "search_lore" not in {s.name for s in reg.specs_for("narrator")}
     res = run(reg.call("narrator", "search_lore", {"q": "x"}, CTX))
@@ -353,17 +364,15 @@ def test_character_ident_must_belong_to_the_session():
 
 def test_create_entity_never_uses_the_service_token():
     d = next(x for x in CATALOG if x.name == "create_entity")
-    assert d.planned and d.user_token and d.roles == (ENGINE,) and d.scope == "codex:write"
+    assert not d.planned and d.user_token and d.roles == (ENGINE,) and d.scope == "codex:write"
     reg, b = make_registry(planned=False)
-    assert run(reg.call(ENGINE, "create_entity", {"body": {}}, CTX)).error_code == "tool_unavailable"
-    reg, b = make_registry(planned=True)
     with pytest.raises(Exception) as e:  # pas de jeton utilisateur : refus, jamais de repli sur le jeton de service
-        run(reg.call(ENGINE, "create_entity", {"body": {}}, CTX))
+        run(reg.call(ENGINE, "create_entity", {"entity": {}}, CTX))
     assert getattr(e.value, "reason", "") == "user_token_required" and not b["codex"].calls
     mine = CallContext(**{**CTX.__dict__, "user_tokens": {"rpg-codex": "USER-TOKEN"}})
-    assert run(reg.call(ENGINE, "create_entity", {"body": {"id": "lore/x"}}, mine)).ok
+    assert run(reg.call(ENGINE, "create_entity", {"entity": {"id": "lore/x"}}, mine)).ok
     assert b["codex"].calls[0]["token"] == "USER-TOKEN"  # jeton de l'utilisateur, pas T-codex-gm
-    assert run(reg.call("narrator", "create_entity", {"body": {}}, mine)).error_code == "tool_not_allowed"  # jamais un LLM
+    assert run(reg.call("narrator", "create_entity", {"entity": {}}, mine)).error_code == "tool_not_allowed"  # jamais un LLM
 
 
 def test_oversized_attribution_is_bounded():

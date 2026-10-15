@@ -82,14 +82,14 @@ def codex_ok(e, fail_at=None):
 
     def handler(tool, args, token):
         if tool == "update_entity":
-            e.updated.append((args["body"]["id"], args["body"], token))
-            return {"id": args["body"]["id"], "revision": 2}
+            e.updated.append((args["entity_id"], args["patch"], token))
+            return {"id": args["entity_id"], "revision": 2}
         if tool != "create_entity":
             return {"items": []}
         if fail_at is not None and len(e.created) == fail_at:
             return ToolResult(False, {"error": {"code": "forbidden"}}, "forbidden")
-        e.created.append((args["body"]["id"], token))
-        return {"id": args["body"]["id"], "revision": 1}
+        e.created.append((args["entity"]["id"], token))
+        return {"id": args["entity"]["id"], "revision": 1}
     e.world.codex.handler = handler
 
 
@@ -248,11 +248,11 @@ def test_published_entities_are_gm_only_drafts_matching_the_real_codex_schema(tm
 
     def handler(t, a, k):
         if t == "create_entity":
-            payloads.append(a["body"])
-            return {"id": a["body"]["id"], "revision": 1}
+            payloads.append(a["entity"])
+            return {"id": a["entity"]["id"], "revision": 1}
         if t == "update_entity":
-            patches.append(a["body"])
-            return {"id": a["body"]["id"], "revision": 2}
+            patches.append({"id": a["entity_id"], **a["patch"]})
+            return {"id": a["entity_id"], "revision": 2}
         return {"items": []}
 
     e.world.codex.handler = handler
@@ -303,12 +303,13 @@ def test_partial_publication_resumes_without_duplicates(tmp_path):
     assert len(ids) == len(set(ids)) and len(ids) == len(to_entities(get(e, jid).json()["draft"], UNI, "dnd5e-srd-5.2.1", "x")[0])
 
 
-def test_publication_unavailable_while_codex_has_no_create_entity(tmp_path):
-    e = setup(tmp_path, planned=False)  # état réel aujourd'hui : l'outil codex est « prévu »
+def test_publication_unavailable_when_codex_lacks_create_entity(tmp_path):
+    e = setup(tmp_path, planned=True)
+    e.world.codex.handler = lambda tool, args, token: ToolResult(False, {"error": {"code": "tool_unavailable"}}, "tool_unavailable")
     jid = ready(e)
     r = publish(e, jid)
     assert r.status_code == 503 and r.json()["error"]["details"] == [{"code": "publish_unavailable"}]
-    assert e.world.codex.calls == [] and get(e, jid).json()["status"] == "ready"  # le brouillon reste consultable
+    assert get(e, jid).json()["status"] == "ready"  # le brouillon reste consultable
 
 
 def test_slugify_and_generation_does_not_leak_instruction_into_logs(tmp_path, caplog):
@@ -439,11 +440,11 @@ def test_lost_acknowledgement_is_recovered_on_retry(tmp_path):
     state = {"first": True}
 
     def flaky(t, a, k):
-        if t == "create_entity" and a["body"]["type"] == "location" and state["first"]:
+        if t == "create_entity" and a["entity"]["type"] == "location" and state["first"]:
             state["first"] = False
             inner(t, a, k)  # créé côté codex...
             return ToolResult(False, {"error": {"code": "service_unavailable"}}, "service_unavailable")  # ...mais accusé perdu
-        if t == "create_entity" and a["body"]["id"] in {i for i, _ in e.created}:
+        if t == "create_entity" and a["entity"]["id"] in {i for i, _ in e.created}:
             return ToolResult(False, {"error": {"code": "conflict"}}, "conflict")
         return inner(t, a, k)
 

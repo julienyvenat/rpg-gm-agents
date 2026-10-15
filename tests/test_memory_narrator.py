@@ -286,7 +286,12 @@ def test_view_mismatch_is_refused_and_no_tool_call_happens():
     assert prov.requests == [] and not w.codex.calls
 
 
-def test_codex_tools_hidden_while_planned_and_narration_still_works():
+def test_codex_tools_hidden_while_planned_and_narration_still_works(monkeypatch):
+    import dataclasses
+
+    from rpg_gm_agents.mcp_clients import registry as reg_mod
+    d = dataclasses.replace(reg_mod.BY_NAME["search_lore"], planned=True)
+    monkeypatch.setattr(reg_mod, "CATALOG", tuple(d if x.name == "search_lore" else x for x in reg_mod.CATALOG))
     n, ctx, budget, prov, mem, w, sid = narrator_setup(["Une salle sombre."], planned=False)
     out = run(n.narrate(NarrationRequest("E", "x"), ctx, budget))
     assert out.text == "Une salle sombre." and "search_lore" not in {t.name for t in prov.requests[0].tools}

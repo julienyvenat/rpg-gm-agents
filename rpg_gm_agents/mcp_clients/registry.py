@@ -107,7 +107,8 @@ def _obj(props: dict[str, Any], required: list[str] | None = None) -> dict[str, 
 _S, _I = {"type": "string", "maxLength": 500}, {"type": "integer"}
 _PAGE = {"limit": {"type": "integer", "minimum": 1, "maximum": 50}, "offset": {"type": "integer", "minimum": 0}}
 _RULES_INJECT = {"edition": "edition_id", "lang": "lang"}
-_CODEX_INJECT = {"universe_ref": "universe_ref", "campaign_ref": "campaign_ref", "lang": "lang"}
+_CODEX_INJECT = {"universe_id": "universe_ref", "campaign_ref": "campaign_ref", "lang": "lang"}
+_CODEX_WRITE_INJECT = {"universe_id": "universe_ref", "campaign_ref": "campaign_ref"}
 _ARB = ("arbiter",)
 
 CATALOG: tuple[ToolDef, ...] = (
@@ -140,13 +141,13 @@ CATALOG: tuple[ToolDef, ...] = (
     ToolDef("search_lore", "codex", "codex:read",
             "Search the world lore (locations, NPCs, factions, scenes) visible to the current audience.",
             _obj({"q": _S, "types": {"type": "array", "items": _S, "maxItems": 10}, **_PAGE}, ["q"]),
-            ("narrator", "architect"), _CODEX_INJECT, audience_view=True, planned=True),
+            ("narrator", "architect"), _CODEX_INJECT, audience_view=True),
     ToolDef("get_location", "codex", "codex:read", "Read a location by id (location/<slug>).",
-            _obj({"id": _S}, ["id"]), ("narrator",), _CODEX_INJECT, audience_view=True, planned=True),
+            _obj({"location_id": _S}, ["location_id"]), ("narrator",), _CODEX_INJECT, audience_view=True),
     ToolDef("get_npc", "codex", "codex:read", "Read an NPC by id (npc/<slug>).",
-            _obj({"id": _S}, ["id"]), ("narrator",), _CODEX_INJECT, audience_view=True, planned=True),
+            _obj({"npc_id": _S}, ["npc_id"]), ("narrator",), _CODEX_INJECT, audience_view=True),
     ToolDef("get_scene", "codex", "codex:read", "Read a scenario scene by id (scene/<slug>).",
-            _obj({"id": _S}, ["id"]), ("narrator",), _CODEX_INJECT, audience_view=True, planned=True),
+            _obj({"scene_id": _S}, ["scene_id"]), ("narrator",), _CODEX_INJECT, audience_view=True),
     ToolDef("list_styles", "media", "media:read", "List image styles and formats available for the universe.",
             _obj({"type": {"type": "string", "enum": ["portrait", "scene", "battlemap", "cover"]}}),
             ("director",), {"universe_ref": "universe_ref", "lang": "lang"}),
@@ -174,12 +175,12 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"ident": _S, "ref": _S, "expected_version": _I, "operation_id": _S},
                  ["ident", "ref", "expected_version", "operation_id"]), (ENGINE,), {"lang": "lang"},
             character_arg="ident"),
-    # Écriture codex : toujours au nom de l'UTILISATEUR (spec §8.1), jamais avec les droits du service. Prévu (planned) :
-    # le serveur MCP du codex ne publie pas encore `create_entity` (spec codex §7).
+    # Écriture codex : toujours au nom de l'UTILISATEUR (spec §8.1), jamais avec les droits du service.
     ToolDef("create_entity", "codex", "codex:write", "Create a codex entity (publication of a reviewed draft).",
-            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), {}, planned=True, user_token=True),
+            _obj({"entity": {"type": "object"}}, ["entity"]), (ENGINE,), _CODEX_WRITE_INJECT, user_token=True),
     ToolDef("update_entity", "codex", "codex:write", "Update a codex entity (links of a published draft).",
-            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), {}, planned=True, user_token=True),
+            _obj({"entity_id": _S, "patch": {"type": "object"}}, ["entity_id", "patch"]), (ENGINE,),
+            _CODEX_WRITE_INJECT, user_token=True),
 )
 BY_NAME: dict[str, ToolDef] = {t.name: t for t in CATALOG}
 LocalHandler = Callable[[dict[str, Any], CallContext], Awaitable[dict[str, Any]]]
