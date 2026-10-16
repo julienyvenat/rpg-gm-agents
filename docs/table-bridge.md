@@ -48,6 +48,9 @@ Les humains peuvent utiliser la création idempotente liée en donnant
 `operation_id` sans `subject_sub` ; le chemin historique sans opération reste
 compatible.
 
+Les arrivées et changements de PJ utilisent la [synchronisation explicite du
+roster](table-roster.md), sans recréer la session ou rejouer ses effets.
+
 ## Tours, projection et reprise
 
 `POST /api/v1/sessions/{gm_uuid}/turns` :

@@ -1,5 +1,6 @@
 """Narrow service/table delegation; authority always comes from the live hub."""
 import hashlib
+import asyncio
 import json
 import re
 import time
@@ -52,6 +53,19 @@ class BridgeConsultReceipt(SQLModel, table=True):
     result: dict = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
 
 
+class RosterState(SQLModel, table=True):
+    session_id: str = Field(primary_key=True,foreign_key='game_session.id')
+    revision: int = 1
+
+
+class RosterSyncReceipt(SQLModel, table=True):
+    session_id: str = Field(primary_key=True,foreign_key='game_session.id')
+    operation_id: str = Field(primary_key=True)
+    subject_sub: str
+    fingerprint: str
+    result: dict = Field(sa_column=Column(JSON,nullable=False))
+
+
 @dataclass
 class Authority:
     subject_sub: str
@@ -65,8 +79,14 @@ class Authority:
 class TableBridge:
     def __init__(self, services):
         self.s = services
-        for model in (BridgeSessionReceipt, BridgeTurn, BridgeCancelReceipt, BridgeConsultReceipt):
+        for model in (BridgeSessionReceipt, BridgeTurn, BridgeCancelReceipt, BridgeConsultReceipt,RosterState,RosterSyncReceipt):
             model.__table__.create(self.s.engine, checkfirst=True)
+        # Additive migration: old linked sessions start at roster revision 1.
+        with Session(self.s.engine) as db:
+            for session_id in db.exec(select(TableLink.session_id)):
+                if db.get(RosterState,session_id) is None:
+                    db.add(RosterState(session_id=session_id))
+            db.commit()
 
     def machine(self, principal):
         if not principal.is_user:
@@ -220,6 +240,75 @@ class TableBridge:
                 or normalize_universe_ref(game.universe_ref)!=normalize_universe_ref(authority.context['universe_ref'])
                 or game.edition_id!=authority.context['edition_id']):
             raise Conflict('Table binding changed')
+
+    def roster_revision(self,session_id):
+        with Session(self.s.engine) as db:
+            state=db.get(RosterState,session_id)
+            return state.revision if state else None
+
+    async def sync_roster(self,game,principal,subject_sub,operation_id,expected_revision):
+        from rpg_gm_agents.db import GameSession,Turn
+        link=self.link(game.id)
+        authority=await self.authorize(principal,link.table_session_id,subject_sub,need_gm=True)
+        self.verify_binding(game,authority)
+        hashed=fingerprint({'operation_id':str(operation_id),'expected_roster_revision':expected_revision,
+            'subject_sub':authority.subject_sub})
+
+        def prior(db):
+            receipt=db.get(RosterSyncReceipt,(game.id,str(operation_id)))
+            if receipt:
+                if receipt.subject_sub!=authority.subject_sub or receipt.fingerprint!=hashed:
+                    raise Conflict('Roster operation changed')
+                return receipt.result
+            return None
+
+        with Session(self.s.engine) as db:
+            result=prior(db)
+            if result is not None: return result
+        lock=self.s.turns._locks.setdefault(game.id,asyncio.Lock())
+        if lock.locked(): raise Conflict('Turn or roster synchronization in progress',reason='turn_in_progress')
+        await lock.acquire()
+        try:
+            with Session(self.s.engine) as db:
+                if db.exec(select(Turn).where(Turn.session_id==game.id,Turn.status=='running')).first():
+                    raise Conflict('Turn in progress',reason='turn_in_progress')
+                revision=db.get(RosterState,game.id)
+                if revision is None or revision.revision!=expected_revision:
+                    raise Conflict('Roster revision changed',reason='roster_changed')
+            if not 1<=len(authority.owners)<=12:
+                raise ValidationFailed('The active table roster must contain 1 to 12 characters')
+            names={}
+            for ref in sorted(authority.owners):
+                current=await self.authorize(principal,link.table_session_id,subject_sub,need_gm=True,
+                    actor_ref=ref,expected=authority.stamp)
+                names[ref.split('/')[-1]]=current.name
+            current=await self.authorize(principal,link.table_session_id,subject_sub,need_gm=True,expected=authority.stamp)
+            self.verify_binding(game,current)
+            with Session(self.s.engine) as db:
+                if self.s.engine.dialect.name=='sqlite': db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+                row=db.exec(select(GameSession).where(GameSession.id==game.id).with_for_update()).one()
+                self.credentials(principal)
+                result=prior(db)
+                if result is not None: return result
+                if db.exec(select(Turn).where(Turn.session_id==game.id,Turn.status=='running')).first():
+                    raise Conflict('Turn in progress',reason='turn_in_progress')
+                revision=db.get(RosterState,game.id)
+                if revision is None or revision.revision!=expected_revision:
+                    raise Conflict('Roster revision changed',reason='roster_changed')
+                if row.status!='open': raise Conflict('Session is closed',reason='session_closed')
+                row.character_ids=list(names)
+                row.character_names=names
+                revision.revision+=1
+                result={'session_id':row.id,'table_session_id':link.table_session_id,'operation_id':str(operation_id),
+                    'roster_revision':revision.revision,'character_refs':['characters:character/'+ident for ident in names]}
+                db.add(row);db.add(revision)
+                db.add(RosterSyncReceipt(session_id=row.id,operation_id=str(operation_id),subject_sub=authority.subject_sub,
+                    fingerprint=hashed,result=result))
+                db.commit()
+                return result
+        finally:
+            lock.release()
+            if self.s.turns._locks.get(game.id) is lock: self.s.turns._locks.pop(game.id,None)
 
     def begin_consult(self, session_id, operation_id, values):
         if operation_id is None:

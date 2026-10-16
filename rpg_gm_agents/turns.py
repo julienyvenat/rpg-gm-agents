@@ -55,6 +55,7 @@ class TurnRequest:
     command_hash: str = ''
     authority_hash: str = ''
     authorize: Callable[[], Awaitable] | None = None
+    roster_revision: int | None = None
 
 
 @dataclass
@@ -112,6 +113,8 @@ class TurnService:
                                                  Turn.operation_id == req.operation_id)).first()
             actor = character_id(req.actor_ref)
             if actor is None or actor not in sess.character_ids:
+                if req.authority_hash:
+                    raise Conflict('The table roster must be synchronized by its GM',reason='roster_changed')
                 raise NotFound("Not found")
             if existing is not None:
                 if req.command_hash:
@@ -243,6 +246,17 @@ class TurnService:
         for _ in range(5):
             try:
                 with Session(self.engine) as s:
+                    if self.engine.dialect.name=='sqlite': s.connection().exec_driver_sql('BEGIN IMMEDIATE')
+                    game=s.exec(select(GameSession).where(GameSession.id==req.session_id).with_for_update()).one()
+                    if game.status!='open': raise Conflict('Session is closed',reason='session_closed')
+                    if req.roster_revision is not None:
+                        from rpg_gm_agents.table_bridge import RosterState
+                        revision=s.get(RosterState,req.session_id)
+                        if (revision is None or revision.revision!=req.roster_revision
+                                or character_id(req.actor_ref) not in game.character_ids):
+                            raise Conflict('Roster changed',reason='roster_changed')
+                    if req.roster_revision is not None and s.exec(select(Turn).where(Turn.session_id==req.session_id,Turn.status=='running')).first():
+                        raise Conflict('Turn in progress',reason='turn_in_progress')
                     seq = (s.exec(select(func.max(Turn.seq)).where(Turn.session_id == req.session_id)).one() or 0) + 1
                     t = Turn(session_id=req.session_id, seq=seq, operation_id=req.operation_id, actor_ref=req.actor_ref,
                              input_hash=_hash(req.text))

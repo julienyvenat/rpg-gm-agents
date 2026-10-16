@@ -33,4 +33,6 @@ Les outils consultent seulement (rien n'est appliqué), réservés au MJ de la c
 Image multi-étapes non root, `compose.yaml` pour Traefik (`net-multimedia`), `.env.example` sans secret : voir [docs/docker.md](docs/docker.md).
 
 Pont de table authentifié : [DTO, délégation humaine, SSE, reprise et annulation](docs/table-bridge.md).
+
+Roster lié : [synchronisation explicite MJ, révision et reçus](docs/table-roster.md).
 Les parties liées utilisent `gm-agents:run` ; seul `service/table` peut déléguer explicitement un sujet humain courant.

@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import func
 from sqlmodel import Session, select
 
@@ -24,7 +24,7 @@ from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.refs import UNIVERSE_REF_MAX, normalize_universe_ref
 from rpg_gm_agents.services import Services
 from rpg_gm_agents.table_dice import TableLink
-from rpg_gm_agents.table_bridge import TableBridge, BridgeSessionReceipt, BridgeTurn, fingerprint
+from rpg_gm_agents.table_bridge import TableBridge, BridgeSessionReceipt, BridgeTurn, RosterState, fingerprint
 from sqlalchemy.exc import IntegrityError
 from rpg_gm_agents.turns import TurnRequest, character_id
 
@@ -57,6 +57,7 @@ class SessionCreate(Strict):
 
 
 class SessionOut(Strict):
+    roster_revision: Optional[int] = None
     table_session_id: Optional[str] = None
     id: str
     campaign_ref: str
@@ -172,6 +173,7 @@ def build_router(svc: Services) -> APIRouter:
                 '/api/v1/sessions/{session_id}/turns/{turn_id}',
                 '/api/v1/sessions/{session_id}/turn-operations/{operation_id}',
                 '/api/v1/sessions/{session_id}/turns/{turn_id}/cancel',
+                '/api/v1/sessions/{session_id}/roster','/api/v1/sessions/{session_id}/roster/sync',
                 '/api/v1/consult/arbiter','/api/v1/consult/narrator','/api/v1/consult/scene'}
             if request.scope['route'].path not in allowed:
                 raise Forbidden('A user identity is required')
@@ -189,7 +191,8 @@ def build_router(svc: Services) -> APIRouter:
 
     def output(g, role='gm'):
         link = svc.table.linked(g.id)
-        return session_out(g, role).model_copy(update={'table_session_id': link.table_session_id if link else None})
+        return session_out(g, role).model_copy(update={'table_session_id': link.table_session_id if link else None,
+            'roster_revision':bridge.roster_revision(g.id) if role=='gm' and link else None})
 
     async def delegated(game,p,subject_sub,**kwargs):
         link=bridge.link(game.id)
@@ -238,6 +241,7 @@ def build_router(svc: Services) -> APIRouter:
                 raise Conflict('Too many open sessions')
             db.add(g);db.flush()
             db.add(TableLink(session_id=g.id,table_session_id=str(body.table_session_id),campaign_ref=g.campaign_ref))
+            db.add(RosterState(session_id=g.id))
             db.add(BridgeSessionReceipt(operation_id=str(body.operation_id),subject_sub=authority.subject_sub,
                 fingerprint=hashed,session_id=g.id))
             try:
@@ -308,6 +312,7 @@ def build_router(svc: Services) -> APIRouter:
             s.flush()
             if body.table_session_id:
                 s.add(TableLink(session_id=g.id, table_session_id=str(body.table_session_id), campaign_ref=g.campaign_ref))
+                s.add(RosterState(session_id=g.id))
             try:
                 s.commit()
             except IntegrityError:
@@ -341,6 +346,25 @@ def build_router(svc: Services) -> APIRouter:
                 s.commit()
             s.refresh(row)
             return session_out(row)
+
+    class RosterSyncBody(Strict):
+        operation_id:uuid.UUID
+        expected_roster_revision:StrictInt=Field(ge=1)
+        subject_sub:str|None=Field(default=None,max_length=100)
+
+    @r.get('/sessions/{session_id}/roster')
+    async def get_roster(session_id:str,p:P,subject_sub:str|None=None):
+        game=load(session_id)
+        authority=await delegated(game,p,subject_sub,need_gm=True)
+        return {'session_id':game.id,'table_session_id':bridge.link(game.id).table_session_id,
+            'roster_revision':bridge.roster_revision(game.id),
+            'character_refs':['characters:character/'+ident for ident in game.character_ids],
+            'roster_changed':set('characters:character/'+ident for ident in game.character_ids)!=set(authority.owners)}
+
+    @r.post('/sessions/{session_id}/roster/sync')
+    async def synchronize_roster(session_id:str,body:RosterSyncBody,p:P):
+        game=load(session_id)
+        return await bridge.sync_roster(game,p,body.subject_sub,body.operation_id,body.expected_roster_revision)
 
     async def owns(p: Principal, cid: str, user_token: str | None, request_id: str) -> bool:
         backend = svc.registry.backend("characters")
@@ -430,7 +454,8 @@ def build_router(svc: Services) -> APIRouter:
                           request_id=request_id_var.get() or str(uuid.uuid4()),
                           subject_sub=authority.subject_sub if authority else p.sub,
                           command_hash=fingerprint(body.model_dump(mode='json')),
-                          authority_hash=authority.stamp if authority else '',authorize=guard)
+                          authority_hash=authority.stamp if authority else '',authorize=guard,
+                          roster_revision=bridge.roster_revision(g.id) if authority else None)
         stream = await svc.turns.start(req, role)
 
         async def frames():
