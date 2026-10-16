@@ -131,7 +131,7 @@ class Stack:
         elif name == "characters":
             base |= {"CHARACTERS_RULES_ORIGIN": self.urls["rules"], "CHARACTERS_CODEX_ORIGIN": self.urls["codex"],
                      "CHARACTERS_HUB_TOKEN_FILE": str(members / "characters.token"),
-                     "CHARACTERS_CODEX_TOKEN_FILE": str(self.tmp / "codex-owner.token"),
+                     "CHARACTERS_CODEX_TOKEN_FILE": str(members / "characters-codex.token"),
                      "CHARACTERS_RULES_TRANSPORT": "rest", "CHARACTERS_UI_ORIGIN": f"http://127.0.0.1:{port}"}
         elif name == "media":
             base |= {"MEDIA_DATABASE_URL": "sqlite:///" + str(self.tmp / "media.sqlite"),
@@ -214,6 +214,8 @@ class Stack:
         self.api("codex", "POST", f"/api/v1/universes/{slug}/campaigns", tok, json={"campaign_ref": cid})
         self.api("codex", "POST", f"/api/v1/universes/{slug}/service-grants", tok,
                  json={"service_sub": "service/gm-agents", "campaign_ref": cid, "operations": ["read"]})
+        self.api("codex", "POST", f"/api/v1/universes/{slug}/service-grants", tok,
+                 json={"service_sub": "service/characters", "campaign_ref": cid, "operations": ["read"]})
         ent = {"universe_id": UNIVERSE, "visibility": "players", "tags": ["tavern"],
                "field_visibility": {"name": "players", "body": "players", "tags": "players"}}
         self.api("codex", "POST", f"/api/v1/universes/{slug}/entities", tok, json={
@@ -234,31 +236,24 @@ class Stack:
 
     def _seed_characters(self) -> None:
         """Un PJ (magicien niv. 1, choix valides du catalogue réel) créé PAR son joueur, état initialisé, blessé."""
-        import sqlite3
-
         from tests.support.creation_choices import valid_choices
 
         snap = httpx.get(self.urls["rules"] + f"/api/v1/editions/{EDITION}/character-mechanics",
                          params={"lang": "en", "version": "1.2.0"}, timeout=30, trust_env=False).json()
         tok = self.user_token("alice", "characters")
         created = self.api("characters", "POST", "/api/v1/characters", tok, json={
-            "name": "Elarion", "universe_ref": "codex:" + UNIVERSE, "expected_version": 0,
+            "name": "Elarion", "universe_ref": "codex:" + UNIVERSE, "campaign_ref":self.hub['campaign_id'], "expected_version": 0,
             "operation_id": str(uuid.uuid4()), "choices": valid_choices(snap, "wizard", "human", "sage")}).json()
         ident = created["id"].split("/")[-1]
         init = self.api("characters", "POST", f"/api/v1/characters/{ident}/state", tok, json={
             "kind": "initialize", "expected_version": created["version"], "operation_id": str(uuid.uuid4())}).json()
-        # Aucune API ne rattache un PJ à une campagne (voir docs/integration.md) : comme les tests de rpg-characters,
-        # on pose la colonne directement ; sans elle le service refuse toute lecture/écriture à un service (404).
-        db = sqlite3.connect(self.tmp / "characters" / "characters.sqlite")
-        with db:
-            db.execute("UPDATE character SET campaign_ref = ? WHERE id = ?", (self.hub["campaign_id"], created["id"]))
-        db.close()
         tok = self.user_token("alice", "characters")  # jeton recalculé : porte maintenant la campagne
         hurt = self.api("characters", "POST", f"/api/v1/characters/{ident}/state", tok, json={
             "kind": "damage", "amount": 3, "expected_version": init["version"], "operation_id": str(uuid.uuid4())}).json()
         self.seed |= {"character_id": ident, "character_name": "Elarion", "hp_after_seed": hurt["state"]["hp_current"]}
 
     def _seed(self) -> None:
+        assert self.hub_cmd(op='configure_services',origins=self.urls)=={'ok':True}
         self._seed_codex()
         self._seed_characters()
 

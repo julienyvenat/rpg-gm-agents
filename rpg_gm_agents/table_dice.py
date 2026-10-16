@@ -50,6 +50,8 @@ class RemoteRoller:
         self.rolls, self.failed = [], False
 
     async def roll(self, expression, reason=''):
+        if getattr(self,'authorize',None):
+            await self.authorize()
         if self.failed:
             raise UpstreamUnavailable(reason='table_roll_uncertain')
         reason = reason.strip()

@@ -75,7 +75,7 @@ class ConsultService:
                               input_hash=hashlib.sha256(text.encode()).hexdigest(), tokens=tb.tokens, eur=tb.eur))
             db.commit()
 
-    async def arbiter(self, session_id: str, sub: str, actor_ref: str, text: str, lang: str | None = None, *, operation_id=None) -> dict[str, Any]:
+    async def arbiter(self, session_id: str, sub: str, actor_ref: str, text: str, lang: str | None = None, *, operation_id=None,authorize=None) -> dict[str, Any]:
         g = self._session(session_id)
         actor = character_id(actor_ref)
         if actor is None or actor not in g.character_ids:
@@ -91,6 +91,8 @@ class ConsultService:
         tb = sb.open_turn()
         try:
             roller = self.s.table.roller(g.id, g.seed, -(n + 1), ctx.turn_id, 'gm', lang or g.lang)  # identité de consultation distincte des tours
+            if authorize:
+                roller.authorize=authorize
             res, events = await self.s.arbiter.resolve(
                 ArbiterRequest(actor, clean(text, 1500), "", None, lang or g.lang), ctx, tb, roller)
         except BaseException:

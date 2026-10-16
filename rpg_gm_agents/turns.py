@@ -11,7 +11,7 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable, Awaitable
 
 from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
@@ -51,6 +51,10 @@ class TurnRequest:
     mode: str  # ai_gm | human_gm
     operation_id: str
     request_id: str
+    subject_sub: str = ''
+    command_hash: str = ''
+    authority_hash: str = ''
+    authorize: Callable[[], Awaitable] | None = None
 
 
 @dataclass
@@ -59,9 +63,11 @@ class StoredEvent:
     event: str
     visibility: str
     data: dict[str, Any]
+    turn_id: str = ''
 
     def sse(self) -> str:
-        return f"id: {self.seq}\nevent: {self.event}\ndata: {json.dumps(self.data, ensure_ascii=False)}\n\n"
+        data=self.data | {'turn_id':self.turn_id,'seq':self.seq,'event_visibility':self.visibility}
+        return f"id: {self.seq}\nevent: {self.event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
 def visible_to(ev: StoredEvent, viewer_role: str) -> bool:
@@ -79,6 +85,10 @@ class TurnService:
         self.budgets = budgets or SessionBudgets()
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task] = set()
+        self._turn_tasks = {}
+        self._turn_queues = {}
+        self._run_started = set()
+        self._cancelled_tasks = set()
 
     # ---------- lecture ----------
     def events(self, session_id: str, turn_id: str, viewer_role: str) -> list[StoredEvent]:
@@ -87,7 +97,7 @@ class TurnService:
             if turn is None or turn.session_id != session_id:
                 raise NotFound("Not found")
             rows = s.exec(select(TurnEvent).where(TurnEvent.turn_id == turn_id).order_by(TurnEvent.seq)).all()
-        return [e for e in (StoredEvent(r.seq, r.event, r.visibility, r.data) for r in rows) if visible_to(e, viewer_role)]
+        return [e for e in (StoredEvent(r.seq, r.event, r.visibility, r.data,turn_id) for r in rows) if visible_to(e, viewer_role)]
 
     # ---------- exécution ----------
     async def start(self, req: TurnRequest, viewer_role: str) -> AsyncIterator[StoredEvent]:
@@ -104,6 +114,13 @@ class TurnService:
             if actor is None or actor not in sess.character_ids:
                 raise NotFound("Not found")
             if existing is not None:
+                if req.command_hash:
+                    from rpg_gm_agents.table_bridge import BridgeTurn
+                    binding=s.get(BridgeTurn,existing.id)
+                    if (binding is None and req.authority_hash or binding is not None and
+                            (binding.command_hash!=req.command_hash or binding.authority_hash!=req.authority_hash
+                             or binding.subject_sub!=req.subject_sub)):
+                        raise Conflict('Turn operation or authoritative context changed',reason='operation_conflict')
                 if existing.actor_ref != req.actor_ref or existing.input_hash != _hash(req.text):
                     raise Conflict("operation_id reused with a different request", reason="operation_conflict")
                 if existing.status == "running":
@@ -125,12 +142,94 @@ class TurnService:
         queue: asyncio.Queue = asyncio.Queue()
         task = asyncio.create_task(self._run(req, turn_id, seq, queue, lock))
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._turn_tasks[turn_id]=task
+        self._turn_queues[turn_id]=queue
+        def finished(done):
+            self._tasks.discard(done)
+            self._turn_tasks.pop(turn_id,None)
+            self._turn_queues.pop(turn_id,None)
+            if turn_id not in self._run_started:
+                queue.put_nowait(_DONE)
+                if lock.locked(): lock.release()
+                if self._locks.get(req.session_id) is lock: self._locks.pop(req.session_id,None)
+            self._run_started.discard(turn_id)
+            self._cancelled_tasks.discard(turn_id)
+        task.add_done_callback(finished)
         return self._stream(queue, viewer_role)
 
     async def _replay(self, session_id, turn_id, viewer_role):
         for ev in self.events(session_id, turn_id, viewer_role):
             yield ev
+
+    async def _authority(self,req,turn_id):
+        with Session(self.engine) as db:
+            turn=db.get(Turn,turn_id)
+            from rpg_gm_agents.table_bridge import BridgeTurn
+            binding=db.get(BridgeTurn,turn_id) if req.command_hash else None
+            if turn is None or turn.status=='cancelled' or binding and binding.cancel_requested:
+                raise asyncio.CancelledError()
+        if req.authorize:
+            await req.authorize()
+            # A cancellation may have arrived while the hub/character checks were in flight.
+            with Session(self.engine) as db:
+                turn=db.get(Turn,turn_id)
+                binding=db.get(BridgeTurn,turn_id)
+                if turn is None or turn.status=='cancelled' or binding and binding.cancel_requested:
+                    raise asyncio.CancelledError()
+
+    def _cancel_terminal(self,turn_id):
+        with Session(self.engine) as db:
+            if self.engine.dialect.name=='sqlite': db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+            turn=db.get(Turn,turn_id)
+            if turn is None or turn.status!='running': return
+            turn.status='cancelled'
+            seq=(db.exec(select(func.max(TurnEvent.seq)).where(TurnEvent.turn_id==turn_id)).one() or 0)+1
+            preserved=db.exec(select(TurnEvent).where(TurnEvent.turn_id==turn_id,TurnEvent.event=='effect.applied')).first()
+            first=db.exec(select(TurnEvent).where(TurnEvent.turn_id==turn_id,TurnEvent.event=='turn.started')).first()
+            visibility='gm' if first and first.data.get('mode')=='human_gm' else 'all'
+            event=StoredEvent(seq,'turn.cancelled',visibility,
+                {'turn_id':turn_id,'status':'cancelled','effects_preserved':preserved is not None,'rollback':False},turn_id)
+            db.add(turn)
+            db.add(TurnEvent(turn_id=turn_id,seq=seq,event=event.event,visibility=visibility,data=event.data))
+            db.commit()
+        queue=self._turn_queues.get(turn_id)
+        if queue: queue.put_nowait(event)
+
+    async def cancel(self,session_id,turn_id,operation_id,subject_sub,viewer_role):
+        from rpg_gm_agents.table_bridge import BridgeTurn, BridgeCancelReceipt
+        with Session(self.engine) as db:
+            if self.engine.dialect.name=='sqlite': db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+            turn=db.get(Turn,turn_id)
+            binding=db.get(BridgeTurn,turn_id)
+            if turn is None or turn.session_id!=session_id: raise NotFound('Not found')
+            if viewer_role!='gm' and (binding is None or binding.subject_sub!=subject_sub): raise NotFound('Not found')
+            prior=db.get(BridgeCancelReceipt,str(operation_id))
+            if prior:
+                if prior.subject_sub!=subject_sub or prior.turn_id!=turn_id: raise Conflict('Cancellation operation changed')
+                if prior.result: return prior.result
+            else:
+                db.add(BridgeCancelReceipt(operation_id=str(operation_id),subject_sub=subject_sub,turn_id=turn_id,result={}))
+            if turn.status=='running' and binding:
+                binding.cancel_requested=True;db.add(binding)
+            db.commit()
+        task=self._turn_tasks.get(turn_id)
+        if task and not task.done():
+            # One cancellation request, even under concurrent identical retries.
+            if turn_id not in self._cancelled_tasks:
+                self._cancelled_tasks.add(turn_id)
+                task.cancel()
+            await asyncio.gather(asyncio.shield(task),return_exceptions=True)
+        self._cancel_terminal(turn_id)
+        with Session(self.engine) as db:
+            if self.engine.dialect.name=='sqlite': db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+            receipt=db.get(BridgeCancelReceipt,str(operation_id))
+            if receipt.result: return receipt.result
+            turn=db.get(Turn,turn_id)
+            applied=db.exec(select(TurnEvent).where(TurnEvent.turn_id==turn_id,TurnEvent.event=='effect.applied')).first()
+            result={'turn_id':turn_id,'operation_id':str(operation_id),'status':turn.status,
+                    'effects_preserved':applied is not None,'rollback':False}
+            receipt.result=result;db.add(receipt);db.commit()
+            return result
 
     async def _stream(self, queue, viewer_role):
         while True:
@@ -148,6 +247,11 @@ class TurnService:
                     t = Turn(session_id=req.session_id, seq=seq, operation_id=req.operation_id, actor_ref=req.actor_ref,
                              input_hash=_hash(req.text))
                     s.add(t)
+                    s.flush()
+                    if req.command_hash:
+                        from rpg_gm_agents.table_bridge import BridgeTurn
+                        s.add(BridgeTurn(turn_id=t.id,subject_sub=req.subject_sub,
+                            command_hash=req.command_hash,authority_hash=req.authority_hash))
                     s.commit()
                     return t.id, seq
             except IntegrityError:
@@ -161,12 +265,16 @@ class TurnService:
         counter[0] += 1
         vis = force_visibility or ev.visibility
         with Session(self.engine) as s:
+            turn=s.get(Turn,turn_id)
+            if turn is None or turn.status!='running':
+                return
             s.add(TurnEvent(turn_id=turn_id, seq=counter[0], event=ev.event, visibility=vis, data=ev.data))
             s.commit()
-        queue.put_nowait(StoredEvent(counter[0], ev.event, vis, ev.data))
+        queue.put_nowait(StoredEvent(counter[0], ev.event, vis, ev.data,turn_id))
 
     async def _run(self, req: TurnRequest, turn_id: str, seq: int, queue: asyncio.Queue, lock: asyncio.Lock) -> None:
         """Corps d'un tour. Quoi qu'il arrive, le flux est terminé et le verrou relâché (chaque étape finale est isolée)."""
+        self._run_started.add(turn_id)
         t0 = time.monotonic()
         counter = [0]
         human = req.mode == "human_gm"
@@ -179,6 +287,7 @@ class TurnService:
         ctx_holder: dict[str, Any] = {}
         limits_holder: dict[str, Any] = {}
         try:
+            await self._authority(req,turn_id)
             with Session(self.engine) as s:
                 sess = s.get(GameSession, req.session_id)
                 limits = Limits(self.settings.limits.max_tokens_per_turn, sess.budget_tokens,
@@ -194,6 +303,8 @@ class TurnService:
                               lang=req.lang, character_ids=frozenset(data["pcs"]), request_id=req.request_id)
             ctx_holder["ctx"] = ctx
             roller = self.dice_factory(req.session_id, data["seed"], seq, turn_id, "gm" if human else "public", req.lang) if self.dice_factory else DiceRoller(data["seed"], seq)
+            if req.authorize:
+                roller.authorize=lambda:self._authority(req,turn_id)
             emit(Event("turn.started", {"turn_id": turn_id, "session_id": req.session_id, "mode": req.mode}))
             actor = character_id(req.actor_ref)
             hist = self.memory.context(req.session_id, ctx.view).lines
@@ -210,6 +321,9 @@ class TurnService:
                                           "duration_ms": int((time.monotonic() - t0) * 1000)}))
         except GMError as e:
             self._safe(self._fail, emit, e.code, e.message, e.details, req, type(e).__name__)
+        except asyncio.CancelledError:
+            state['status']='cancelled'
+            self._safe(self._cancel_terminal,turn_id)
         except Exception as exc:  # noqa: BLE001 - jamais de détail interne vers le client
             self._safe(self._fail, emit, "internal_error", "Internal error", [], req, type(exc).__name__)
         finally:
@@ -235,10 +349,22 @@ class TurnService:
     def recover_interrupted(self) -> int:
         """Au démarrage : un tour resté `running` (arrêt brutal) devient `failed`, son operation_id peut être rejoué."""
         with Session(self.engine) as s:
+            from sqlalchemy import inspect
+            from rpg_gm_agents.table_bridge import BridgeTurn
+            has_binding=inspect(self.engine).has_table(BridgeTurn.__tablename__)
             rows = s.exec(select(Turn).where(Turn.status == "running")).all()
             for t in rows:
-                t.status = "failed"
+                binding=s.get(BridgeTurn,t.id) if has_binding else None
+                cancelled=bool(binding and binding.cancel_requested)
+                t.status = 'cancelled' if cancelled else "failed"
                 s.add(t)
+                if cancelled:
+                    first=s.exec(select(TurnEvent).where(TurnEvent.turn_id==t.id,TurnEvent.event=='turn.started')).first()
+                    applied=s.exec(select(TurnEvent).where(TurnEvent.turn_id==t.id,TurnEvent.event=='effect.applied')).first()
+                    s.add(TurnEvent(turn_id=t.id,seq=(s.exec(select(func.max(TurnEvent.seq)).where(TurnEvent.turn_id==t.id)).one() or 0)+1,
+                        event='turn.cancelled',visibility='gm' if first and first.data.get('mode')=='human_gm' else 'all',
+                        data={'turn_id':t.id,'status':'cancelled','effects_preserved':applied is not None,'rollback':False}))
+                    continue
                 s.add(TurnEvent(turn_id=t.id, seq=(s.exec(select(func.max(TurnEvent.seq)).where(TurnEvent.turn_id == t.id)).one() or 0) + 1,
                                 event="error", visibility="all",
                                 data={"error": {"code": "service_unavailable", "message": "Turn interrupted",
@@ -261,7 +387,9 @@ class TurnService:
     def _finish(self, session_id, turn_id, status, intent, sb, budget) -> None:
         with Session(self.engine) as s:
             t = s.get(Turn, turn_id)
-            t.status, t.intent = status, intent
+            if t.status=='running':
+                t.status=status
+            t.intent = intent
             t.usage = {"tokens": budget.tokens, "eur": round(budget.eur, 6)} if budget else {}
             s.add(t)
             s.commit()
@@ -280,9 +408,9 @@ class TurnService:
             self._checkpoint(req.session_id, sb)
             for ev in events:
                 emit(ev)
-            applied = await apply_effects(res.effects, self.registry, ctx, mode="human_gm" if human else req.mode)
-            for ev in applied:
-                emit(ev)
+            await self._authority(req,ctx.turn_id)
+            applied = await apply_effects(res.effects, self.registry, ctx, mode="human_gm" if human else req.mode,
+                authorize=(lambda:self._authority(req,ctx.turn_id)) if req.authorize else None,on_event=emit)
             nreq.resolution, nreq.effect_events = res, applied
         elif intent.intent == "system":
             sheet = await self.registry.call(ENGINE, "get_character", {"ident": actor}, ctx)
@@ -290,6 +418,7 @@ class TurnService:
                 nreq.pc_state = {"name": sheet.data.get("name"), "derived": sheet.data.get("derived"),
                                  "state": sheet.data.get("state")}
         narration = await self.narrator.narrate(nreq, ctx, budget)
+        await self._authority(req,ctx.turn_id)
         self._checkpoint(req.session_id, sb)
         emit(Event("narration", {"text": narration.text, "lang": narration.lang, "visibility": narration.visibility},
                    narration.visibility))

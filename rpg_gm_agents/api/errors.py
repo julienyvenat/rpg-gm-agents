@@ -63,6 +63,8 @@ def install(app: FastAPI) -> None:
                       status=status, duration_ms=int((time.monotonic() - t0) * 1000), request_id=rid)
             request_id_var.reset(token)
         response.headers["X-Request-ID"] = rid
+        if request.url.path.startswith(("/api/v1/", "/mcp")):
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     @app.exception_handler(GMError)

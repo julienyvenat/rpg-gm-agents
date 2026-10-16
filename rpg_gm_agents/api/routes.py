@@ -24,6 +24,7 @@ from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.refs import UNIVERSE_REF_MAX, normalize_universe_ref
 from rpg_gm_agents.services import Services
 from rpg_gm_agents.table_dice import TableLink
+from rpg_gm_agents.table_bridge import TableBridge, BridgeSessionReceipt, BridgeTurn, fingerprint
 from sqlalchemy.exc import IntegrityError
 from rpg_gm_agents.turns import TurnRequest, character_id
 
@@ -42,6 +43,8 @@ class Strict(BaseModel):
 
 
 class SessionCreate(Strict):
+    subject_sub: Optional[str] = Field(default=None,max_length=100)
+    operation_id: Optional[uuid.UUID] = None
     table_session_id: Optional[uuid.UUID] = None
     campaign_ref: str = Field(pattern=CAMPAIGN)
     universe_ref: UniverseRef
@@ -76,6 +79,7 @@ class Actor(Strict):
 
 
 class TurnBody(Strict):
+    subject_sub: Optional[str] = Field(default=None,max_length=100)
     actor: Actor
     text: str = Field(min_length=1, max_length=2000)
     lang: Optional[Literal["en", "fr"]] = None
@@ -101,6 +105,7 @@ class MediaPage(Strict):
 
 
 class ConsultBase(Strict):
+    subject_sub: Optional[str] = Field(default=None,max_length=100)
     operation_id: Optional[uuid.UUID] = None
     session_id: str = Field(min_length=1, max_length=64)
     text: str = Field(min_length=1, max_length=2000)
@@ -155,11 +160,21 @@ def session_out(g: GameSession, role: str = "gm") -> SessionOut:
 def build_router(svc: Services) -> APIRouter:
     r = APIRouter(prefix="/api/v1")
     refreshed: dict[str, float] = {}
+    bridge = TableBridge(svc)
+    svc.bridge = bridge
 
     async def principal(request: Request) -> Principal:
         p = await svc.auth.principal(request)
         if not p.is_user:
-            raise Forbidden("A user identity is required")  # v1 : pas d'appel machine sur les tours
+            bridge.machine(p)
+            allowed = {'/api/v1/sessions','/api/v1/table-sessions/{table_session_id}',
+                '/api/v1/sessions/{session_id}','/api/v1/sessions/{session_id}/turns',
+                '/api/v1/sessions/{session_id}/turns/{turn_id}',
+                '/api/v1/sessions/{session_id}/turn-operations/{operation_id}',
+                '/api/v1/sessions/{session_id}/turns/{turn_id}/cancel',
+                '/api/v1/consult/arbiter','/api/v1/consult/narrator','/api/v1/consult/scene'}
+            if request.scope['route'].path not in allowed:
+                raise Forbidden('A user identity is required')
         return p
 
     P = Annotated[Principal, Depends(principal)]
@@ -176,8 +191,80 @@ def build_router(svc: Services) -> APIRouter:
         link = svc.table.linked(g.id)
         return session_out(g, role).model_copy(update={'table_session_id': link.table_session_id if link else None})
 
+    async def delegated(game,p,subject_sub,**kwargs):
+        link=bridge.link(game.id)
+        authority=await bridge.authorize(p,link.table_session_id,subject_sub,**kwargs)
+        bridge.verify_binding(game,authority)
+        return authority
+
+    async def create_delegated(body,p):
+        if body.table_session_id is None or body.operation_id is None or body.seed is not None:
+            raise ValidationFailed('A table UUID and operation_id are required; fixed seeds are forbidden')
+        authority=await bridge.authorize(p,str(body.table_session_id),body.subject_sub,need_gm=True)
+        hashed=fingerprint({'body':body.model_dump(mode='json'),'authority':authority.stamp})
+        with Session(svc.engine) as db:
+            receipt=db.get(BridgeSessionReceipt,str(body.operation_id))
+            if receipt:
+                if receipt.fingerprint!=hashed or receipt.subject_sub!=authority.subject_sub:
+                    raise Conflict('Creation operation changed')
+                return output(load(receipt.session_id))
+        context=authority.context
+        if (body.campaign_ref!=context['campaign_ref'] or body.universe_ref!=normalize_universe_ref(context['universe_ref'])
+                or body.edition_id!=context['edition_id'] or set(body.character_refs)!=set(authority.owners)
+                or len(body.character_refs)!=len(set(body.character_refs))):
+            raise ValidationFailed('Creation differs from the current table roster or context')
+        await svc.table.verify_link(str(body.table_session_id),body.campaign_ref,body.universe_ref,body.edition_id)
+        names={}
+        for ref in body.character_refs:
+            owner=await bridge.authorize(p,str(body.table_session_id),body.subject_sub,need_gm=True,
+                actor_ref=ref,expected=authority.stamp)
+            names[ref.split('/')[-1]]=owner.name
+        limit=svc.settings.limits
+        g=GameSession(campaign_ref=body.campaign_ref,universe_ref=body.universe_ref,edition_id=body.edition_id,
+            owner_sub=authority.subject_sub,lang=body.lang,character_ids=list(names),character_names=names,
+            budget_tokens=min(body.budget_tokens or limit.max_tokens_per_session,limit.max_tokens_per_session),
+            budget_eur=min(body.budget_eur or limit.max_eur_per_session,limit.max_eur_per_session))
+        with Session(svc.engine) as db:
+            if svc.engine.dialect.name=='sqlite':
+                db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+            receipt=db.get(BridgeSessionReceipt,str(body.operation_id))
+            if receipt:
+                if receipt.fingerprint!=hashed:
+                    raise Conflict('Creation operation changed')
+                return output(load(receipt.session_id))
+            count=db.exec(select(func.count()).select_from(GameSession).where(
+                GameSession.campaign_ref==g.campaign_ref,GameSession.status=='open')).one()
+            if count>=MAX_OPEN_SESSIONS:
+                raise Conflict('Too many open sessions')
+            db.add(g);db.flush()
+            db.add(TableLink(session_id=g.id,table_session_id=str(body.table_session_id),campaign_ref=g.campaign_ref))
+            db.add(BridgeSessionReceipt(operation_id=str(body.operation_id),subject_sub=authority.subject_sub,
+                fingerprint=hashed,session_id=g.id))
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                raise Conflict('Table is already bound') from None
+            db.refresh(g);db.expunge(g)
+        return output(g)
+
+    @r.get('/table-sessions/{table_session_id}',response_model=SessionOut)
+    async def lookup_table_session(table_session_id:uuid.UUID,p:P,subject_sub:str|None=None):
+        authority=await bridge.authorize(p,str(table_session_id),subject_sub)
+        with Session(svc.engine) as db:
+            link=db.exec(select(TableLink).where(TableLink.table_session_id==str(table_session_id))).first()
+            if link is None:
+                raise NotFound('Not found')
+        game=load(link.session_id)
+        bridge.verify_binding(game,authority)
+        return output(game,authority.role)
+
     @r.post("/sessions", response_model=SessionOut, status_code=201)
     async def create_session(body: SessionCreate, p: P):
+        if not p.is_user or body.table_session_id and body.operation_id:
+            return await create_delegated(body,p)
+        if body.subject_sub is not None:
+            raise Forbidden('Delegation requires the table identity')
         p.require_scope("gm-agents:run" if body.table_session_id else "gm-agents:turn")
         if body.seed is not None and svc.settings.env != "dev":
             raise Forbidden("A fixed seed is only allowed in development")
@@ -230,9 +317,14 @@ def build_router(svc: Services) -> APIRouter:
             return output(g)
 
     @r.get("/sessions/{session_id}", response_model=SessionOut)
-    async def get_session(session_id: str, p: P):
+    async def get_session(session_id: str, p: P, subject_sub: str | None = None):
         p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
         g = load(session_id)
+        if svc.table.linked(session_id):
+            authority=await delegated(g,p,subject_sub)
+            return output(g,authority.role)
+        if subject_sub is not None:
+            raise Forbidden('Delegation requires the table identity')
         role = await require_member(p, g.campaign_ref, svc.membership, live=False)
         return output(g, role)
 
@@ -262,46 +354,117 @@ def build_router(svc: Services) -> APIRouter:
         res = await backend.call("get_character", {"ident": cid}, token=user_token, request_id=request_id)
         return res.ok and ("derived" in res.data or "state" in res.data)  # vue complète = propriétaire (ou MJ)
 
+    def turn_output(session_id,turn_id,role):
+        events=svc.turns.events(session_id,turn_id,role)
+        with Session(svc.engine) as db:
+            turn=db.get(Turn,turn_id)
+            status=turn.status
+        return {'turn_id':turn_id,'status':status,'events':[
+            {'seq':event.seq,'event':event.event,'visibility':event.visibility,'data':event.data} for event in events]}
+
+    @r.get('/sessions/{session_id}/turn-operations/{operation_id}')
+    async def lookup_turn_operation(session_id:str,operation_id:uuid.UUID,p:P,subject_sub:str|None=None):
+        game=load(session_id)
+        if svc.table.linked(session_id):
+            authority=await delegated(game,p,subject_sub)
+            role=authority.role
+        else:
+            if not p.is_user: raise Forbidden('A linked table is required')
+            p.require_scope('gm-agents:turn')
+            role=await require_member(p,game.campaign_ref,svc.membership)
+        with Session(svc.engine) as db:
+            turn=db.exec(select(Turn).where(Turn.session_id==session_id,Turn.operation_id==str(operation_id))).first()
+            if turn is None: raise NotFound('Not found')
+        return turn_output(session_id,turn.id,role)
+
+    class CancelBody(Strict):
+        operation_id:uuid.UUID
+        subject_sub:str|None=Field(default=None,max_length=100)
+
+    @r.post('/sessions/{session_id}/turns/{turn_id}/cancel')
+    async def cancel_turn(session_id:str,turn_id:str,body:CancelBody,p:P):
+        game=load(session_id)
+        if svc.table.linked(session_id):
+            authority=await delegated(game,p,body.subject_sub)
+            role,subject=authority.role,authority.subject_sub
+        else:
+            if not p.is_user: raise Forbidden('A linked table is required')
+            if body.subject_sub is not None: raise Forbidden('Delegation requires the table identity')
+            p.require_scope('gm-agents:turn')
+            role=await require_member(p,game.campaign_ref,svc.membership)
+            subject=p.sub
+        result=await svc.turns.cancel(session_id,turn_id,body.operation_id,subject,role)
+        if svc.table.linked(session_id):
+            current=await delegated(game,p,body.subject_sub)
+            if current.role!=role:
+                raise Conflict('Cancellation authorizer changed')
+        return result
+
     @r.post("/sessions/{session_id}/turns")
     async def post_turn(session_id: str, body: TurnBody, request: Request, p: P,
                         x_characters_token: Annotated[Optional[str], Header()] = None):
         p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
         g = load(session_id)
-        role = await require_member(p, g.campaign_ref, svc.membership)  # écriture : appartenance courante
+        authority=None
+        guard=None
+        if svc.table.linked(session_id):
+            authority=await delegated(g,p,body.subject_sub,actor_ref=body.actor.character_ref,mode=body.mode)
+            role=authority.role
+            async def guard():
+                return await delegated(g,p,body.subject_sub,actor_ref=body.actor.character_ref,mode=body.mode,
+                    expected=authority.stamp)
+        else:
+            if body.subject_sub is not None:
+                raise Forbidden('Delegation requires the table identity')
+            role = await require_member(p, g.campaign_ref, svc.membership)  # écriture : appartenance courante
         if body.mode == "human_gm" and role != "gm":
             raise Forbidden("GM role required")
         cid = character_id(body.actor.character_ref)
-        if role != "gm":
+        if role != "gm" and authority is None:
             from rpg_gm_agents.api.errors import request_id_var
             if not await owns(p, cid, x_characters_token, request_id_var.get()):
                 raise NotFound("Not found")  # on ne confirme pas l'existence d'un PJ qui n'est pas le sien
         from rpg_gm_agents.api.errors import request_id_var
-        req = TurnRequest(session_id=session_id, actor_ref=body.actor.character_ref, actor_name=body.actor.name,
+        req = TurnRequest(session_id=session_id, actor_ref=body.actor.character_ref, actor_name=authority.name if authority else body.actor.name,
                           text=body.text, lang=body.lang or g.lang, mode=body.mode, operation_id=str(body.operation_id),
-                          request_id=request_id_var.get() or str(uuid.uuid4()))
+                          request_id=request_id_var.get() or str(uuid.uuid4()),
+                          subject_sub=authority.subject_sub if authority else p.sub,
+                          command_hash=fingerprint(body.model_dump(mode='json')),
+                          authority_hash=authority.stamp if authority else '',authorize=guard)
         stream = await svc.turns.start(req, role)
 
         async def frames():
             async for ev in stream:
+                if guard:
+                    try:
+                        await guard()
+                    except GMError:
+                        return
                 yield ev.sse()
 
         return StreamingResponse(frames(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     @r.get("/sessions/{session_id}/turns/{turn_id}")
-    async def get_turn(session_id: str, turn_id: str, p: P):
+    async def get_turn(session_id: str, turn_id: str, p: P,subject_sub:str|None=None):
         p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
         g = load(session_id)
-        role = await require_member(p, g.campaign_ref, svc.membership, live=False)
-        evs = svc.turns.events(session_id, turn_id, role)
-        return {"turn_id": turn_id, "events": [{"seq": e.seq, "event": e.event, "data": e.data} for e in evs]}
+        authority=await delegated(g,p,subject_sub) if svc.table.linked(session_id) else None
+        if p.is_user and subject_sub is not None:
+            raise Forbidden('Delegation requires the table identity')
+        role = authority.role if authority else await require_member(p, g.campaign_ref, svc.membership, live=False)
+        return turn_output(session_id,turn_id,role)
 
     @r.get("/sessions/{session_id}/turns", response_model=TurnPage)
     async def list_turns(session_id: str, p: P, limit: Annotated[int, Query(ge=1, le=200)] = 50,
-                         offset: Annotated[int, Query(ge=0)] = 0):
+                         offset: Annotated[int, Query(ge=0)] = 0,subject_sub:str|None=None):
         p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
         g = load(session_id)
-        await require_member(p, g.campaign_ref, svc.membership, live=False)
+        if svc.table.linked(session_id):
+            await delegated(g,p,subject_sub)
+        else:
+            if subject_sub is not None: raise Forbidden('Delegation requires the table identity')
+            await require_member(p, g.campaign_ref, svc.membership, live=False)
         with Session(svc.engine) as s:
             total = s.exec(select(func.count()).select_from(Turn).where(Turn.session_id == session_id)).one()
             rows = s.exec(select(Turn).where(Turn.session_id == session_id).order_by(Turn.seq, Turn.id)
@@ -315,23 +478,56 @@ def build_router(svc: Services) -> APIRouter:
     async def gm_session(body: ConsultBase, p: Principal) -> GameSession:
         p.require_scope("gm-agents:run" if svc.table.linked(body.session_id) else "gm-agents:consult")
         g = load(body.session_id)
-        await require_member(p, g.campaign_ref, svc.membership, need_gm=True)  # MJ de la campagne, appartenance courante
+        if not p.is_user:
+            await delegated(g,p,body.subject_sub,need_gm=True)
+        else:
+            if body.subject_sub is not None:
+                raise Forbidden('Delegation requires the table identity')
+            await require_member(p, g.campaign_ref, svc.membership, need_gm=True)
         return g
+
+    async def delegated_consult(kind,g,body,p,operation):
+        if not svc.table.linked(g.id):
+            return await operation(None)
+        authority=await delegated(g,p,body.subject_sub,need_gm=True,
+            actor_ref=body.actor_ref if kind=='arbiter' else None)
+        values={'kind':kind,'body':body.model_dump(mode='json'),'authority':authority.stamp}
+        prior=bridge.begin_consult(g.id,body.operation_id,values)
+        if prior is not None:
+            return prior
+        async def guard():
+            return await delegated(g,p,body.subject_sub,need_gm=True,
+                actor_ref=body.actor_ref if kind=='arbiter' else None,expected=authority.stamp)
+        try:
+            result=await operation(guard)
+            await guard()
+        except BaseException:
+            bridge.finish_consult(g.id,body.operation_id)
+            raise
+        bridge.finish_consult(g.id,body.operation_id,result)
+        return result
 
     @r.post("/consult/arbiter")
     async def consult_arbiter(body: ConsultArbiter, p: P):
         g = await gm_session(body, p)
-        return await consult.arbiter(g.id, p.sub, body.actor_ref, body.text, body.lang, operation_id=body.operation_id)
+        async def operation(guard):
+            return await consult.arbiter(g.id, body.subject_sub if not p.is_user else p.sub,
+                body.actor_ref, body.text, body.lang, operation_id=body.operation_id,authorize=guard)
+        return await delegated_consult('arbiter',g,body,p,operation)
 
     @r.post("/consult/narrator")
     async def consult_narrator(body: ConsultNarrator, p: P):
         g = await gm_session(body, p)
-        return await consult.narrator(g.id, p.sub, body.text, body.lang, body.scene_context)
+        async def operation(guard):
+            return await consult.narrator(g.id,body.subject_sub if not p.is_user else p.sub,body.text,body.lang,body.scene_context)
+        return await delegated_consult('narrator',g,body,p,operation)
 
     @r.post("/consult/scene")
     async def consult_scene(body: ConsultBase, p: P):
         g = await gm_session(body, p)
-        return await consult.scene(g.id, p.sub, body.text, body.lang)
+        async def operation(guard):
+            return await consult.scene(g.id,body.subject_sub if not p.is_user else p.sub,body.text,body.lang)
+        return await delegated_consult('scene',g,body,p,operation)
 
     architect = ArchitectService(svc)
     svc.architect = architect

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+import asyncio
 from typing import Any
 
 from rpg_gm_agents.agents.models import Effect, Event
@@ -28,7 +29,7 @@ async def _version(registry: ToolRegistry, ctx: CallContext, ident: str) -> tupl
     return (version if isinstance(version, int) and not isinstance(version, bool) else None), bool(res.data.get("state"))
 
 
-async def apply_effects(effects: list[Effect], registry: ToolRegistry, ctx: CallContext, *, mode: str) -> list[Event]:
+async def apply_effects(effects: list[Effect], registry: ToolRegistry, ctx: CallContext, *, mode: str, authorize=None,on_event=None) -> list[Event]:
     """`ai_gm` : applique les effets PJ un par un (version relue avant chacun). Autres modes : rien (propositions).
 
     Les `spend_slot` passent en premier : si le coût d'un sort n'est pas payé, ses effets ne sont pas appliqués.
@@ -40,11 +41,23 @@ async def apply_effects(effects: list[Effect], registry: ToolRegistry, ctx: Call
     events: list[Event] = []
     slot_failed = False
     for e in todo:
+        if authorize:
+            await authorize()
         if slot_failed:
             events.append(_reject(e, "prerequisite_failed"))
+            if on_event: on_event(events[-1])
             continue
-        ev = await _apply_one(e, registry, ctx)
+        pending=asyncio.create_task(_apply_one(e, registry, ctx,authorize=authorize))
+        try:
+            ev=await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            # Resolve the one already-started RPC: its committed receipt must survive cancellation.
+            ev=await pending
+            events.append(ev)
+            if on_event: on_event(ev)
+            raise
         events.append(ev)
+        if on_event: on_event(ev)
         slot_failed = slot_failed or (e.kind == "spend_slot" and ev.event == "effect.rejected")
     return events
 
@@ -53,7 +66,7 @@ def _reject(e: Effect, code: str) -> Event:
     return Event("effect.rejected", {"effect_id": e.effect_id, "code": code})
 
 
-async def _apply_one(e: Effect, registry: ToolRegistry, ctx: CallContext) -> Event:
+async def _apply_one(e: Effect, registry: ToolRegistry, ctx: CallContext,authorize=None) -> Event:
     op = operation_id(ctx.turn_id, e.effect_id)
     for attempt in range(2):  # une seule relecture + un retry sur conflit de version
         try:
@@ -63,6 +76,8 @@ async def _apply_one(e: Effect, registry: ToolRegistry, ctx: CallContext) -> Eve
             if not initialized:
                 return _reject(e, "state_not_initialized")  # le service n'a pas characters:write
             args: dict[str, Any] = {"ident": e.target, "expected_version": version, "operation_id": op, **e.params}
+            if authorize:
+                await authorize()
             res = await registry.call(ENGINE, TOOL_FOR_KIND[e.kind], args, ctx)
         except GMError as exc:
             return _reject(e, exc.reason or exc.code)

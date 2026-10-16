@@ -27,6 +27,8 @@ def linked_stack(tmp_path_factory):
     stack = Stack(folder).start()
     try:
         setup = stack.hub_cmd(op='table_setup')
+        stack.hub_cmd(op='assign_character',session_id=setup['session_id'],
+            character_ref='characters:character/'+stack.seed['character_id'])
         secret = folder / 'table.secret'
         secret.write_text(setup['table_secret']); secret.chmod(0o600)
         port = free_port()
@@ -62,12 +64,15 @@ def resolve_with_remote_ids(request):
         'roll_ids': receipts, 'rule_refs':['rules:spell/burning-hands'], 'effects':[], 'refusal':None}
 
 
-def api_setup(stack, tmp_path, monkeypatch):
+def api_setup(stack, tmp_path, monkeypatch,*,token_dir=None):
     script = script_for(stack)
     # Original fixture's first turn reads actual SRD and requests actual saving throw + damage dice.
     env = real_env(stack, tmp_path / 'gm.sqlite')
     env['TABLE_MCP_URL'] = stack.urls['table'] + '/mcp'
     env['GM_AGENTS_MEDIA'] = 'off'
+    if token_dir:
+        env.pop('GM_AGENTS_HUB_SECRET',None)
+        env['GM_AGENTS_TOKEN_DIR']=str(token_dir)
     monkeypatch.setenv('GM_AGENTS_DATABASE_URL', 'sqlite:///' + str(tmp_path / 'gm.sqlite'))
     svc, ids, names = harness.real_services(script, env)
     provider = svc.llm.provider

@@ -116,7 +116,8 @@ def test_full_ai_gm_turn_streams_persists_applies_and_remembers(tmp_path):
     assert evs[1]["data"]["intent"] == "action"
     dmg = evs[3]["data"]["total"]
     assert evs[5]["data"]["params"] == {"amount": dmg} and evs[6]["data"]["receipt"]["hp_current"] == 20 - dmg
-    assert evs[7]["data"] == {"text": "Elarion encaisse le coup.", "lang": "fr", "visibility": "all"}
+    assert {key:evs[7]["data"][key] for key in ("text","lang","visibility")} == {"text": "Elarion encaisse le coup.", "lang": "fr", "visibility": "all"}
+    assert evs[7]["data"]["event_visibility"]=="all" and evs[7]["data"]["seq"]==8
     assert evs[8]["data"]["usage"]["tokens"] > 0
     assert e.world.characters.sheets[e.pc]["state"]["hp_current"] == 20 - dmg
     # mémoire : le prochain tour verra l'historique ; effets appliqués mémorisés

@@ -140,10 +140,12 @@ def create_mcp(app_getter: Callable[[], Any] | None = None, *, transport: str = 
         "ou action), lang. Résultat : jets de dés réels (journalisés), règles citées (avec licence et attribution), effets PROPOSÉS "
         "(damage/heal/spend_slot/add_condition) — jamais appliqués : aucune écriture sur la fiche. Réservé au MJ (gm-agents:consult)."))
     async def consult_arbiter(session_id: SessionId, actor_ref: Annotated[str, Field(max_length=100)], text: Text, ctx: Context,
-                              lang: Lang = "en", operation_id: Optional[uuid.UUID] = None) -> CallToolResult:
+                              lang: Lang = "en", operation_id: Optional[uuid.UUID] = None,
+                              subject_sub:Annotated[str|None,Field(max_length=100)]=None) -> CallToolResult:
         res = await bridge.call(ctx, "consult_arbiter", "POST", "/api/v1/consult/arbiter",
                                 body={"session_id": session_id, "actor_ref": actor_ref, "text": text, "lang": lang,
-                                      **({"operation_id": str(operation_id)} if operation_id else {})})
+                                      **({"operation_id": str(operation_id)} if operation_id else {}),
+                                      **({'subject_sub':subject_sub} if subject_sub else {})})
         if not res.is_error and res.structured_content:
             res.structured_content["sources"] = sources_of(res.structured_content.get("events", []))
             res.content = [TextContent(type="text", text=json.dumps(res.structured_content, ensure_ascii=False))]
@@ -155,18 +157,24 @@ def create_mcp(app_getter: Callable[[], Any] | None = None, *, transport: str = 
         "scene_context (facultatif), lang. Résultat : un texte réservé au MJ (visibility=gm), rien n'est mémorisé ni publié aux "
         "joueurs. Réservé au MJ (gm-agents:consult)."))
     async def consult_narrator(session_id: SessionId, text: Text, ctx: Context, lang: Lang = "en",
-                               scene_context: Annotated[str, Field(max_length=1500)] = "") -> CallToolResult:
+                               scene_context: Annotated[str, Field(max_length=1500)] = "",operation_id:Optional[uuid.UUID]=None,
+                               subject_sub:Annotated[str|None,Field(max_length=100)]=None) -> CallToolResult:
         return await bridge.call(ctx, "consult_narrator", "POST", "/api/v1/consult/narrator",
-                                 body={"session_id": session_id, "text": text, "lang": lang, "scene_context": scene_context})
+                                 body={"session_id": session_id, "text": text, "lang": lang, "scene_context": scene_context,
+                                       **({'operation_id':str(operation_id)} if operation_id else {}),
+                                       **({'subject_sub':subject_sub} if subject_sub else {})})
 
     @server.tool(description=(
         "Demander au DIRECTEUR DE SCÈNE des idées de mise en scène : ambiance (lumière, sons, odeurs, rythme), un conseil pour le MJ et, "
         "si la scène s'y prête, un prompt d'image en anglais. À appeler avant de décrire une scène importante. Arguments : session_id, "
         "text (situation), lang. Résultat : suggestion réservée au MJ ; AUCUNE image n'est générée et rien n'est facturé côté média. "
         "Réservé au MJ (gm-agents:consult)."))
-    async def suggest_scene(session_id: SessionId, text: Text, ctx: Context, lang: Lang = "en") -> CallToolResult:
+    async def suggest_scene(session_id: SessionId, text: Text, ctx: Context, lang: Lang = "en",operation_id:Optional[uuid.UUID]=None,
+                            subject_sub:Annotated[str|None,Field(max_length=100)]=None) -> CallToolResult:
         return await bridge.call(ctx, "suggest_scene", "POST", "/api/v1/consult/scene",
-                                 body={"session_id": session_id, "text": text, "lang": lang})
+                                 body={"session_id": session_id, "text": text, "lang": lang,
+                                       **({'operation_id':str(operation_id)} if operation_id else {}),
+                                       **({'subject_sub':subject_sub} if subject_sub else {})})
 
     @server.tool(description=(
         "Demander à l'ARCHITECTE D'UNIVERS de générer un BROUILLON de contenu (aperçu, lieux, factions, PNJ, scénario avec rencontres et "
