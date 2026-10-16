@@ -60,6 +60,24 @@ for line in sys.stdin:
     cmd = json.loads(line)
     if cmd["op"] == "user_token":
         out = {"token": issuer.user_token(cookies[cmd["user"]], cmd["aud"])["access_token"]}
+    elif cmd["op"] == "table_setup":
+        from rpg_hub.core.sessions import Sessions
+        from rpg_hub.core.accounts import now
+        store = Sessions(accounts, campaigns)
+        game = store.plan(gm, campaign.id, {'en':'Authoritative table'}, now())
+        game = store.update(gm, game.id, game.version, state='open')
+        game = store.update(gm, game.id, game.version, state='running')
+        table_secret = issuer.register_service(admin.id, cookies['admin'], 'table',
+            {'rpg-hub':['hub:read','hub:membership','hub:append']}, {campaign.id:'gm'})
+        linked_grants = grants | {'rpg-table':['table:read','table:state','table:write'], 'rpg-hub':['hub:membership']}
+        linked_secret = issuer.register_service(admin.id, cookies['admin'], 'gm-agents', linked_grants, {campaign.id:'gm'})
+        out = {'session_id':game.id.removeprefix('session/'), 'table_secret':table_secret, 'gm_secret':linked_secret}
+    elif cmd["op"] == "exclude_alice":
+        campaigns.remove(gm, campaign.id, alice.id)
+        out = {"ok":True}
+    elif cmd["op"] == "revoke_gm_client":
+        issuer.revoke_service(admin.id, cookies['admin'], 'gm-agents')
+        out = {'ok':True}
     elif cmd["op"] == "membership_files":
         membership_files()
         out = {"ok": True}

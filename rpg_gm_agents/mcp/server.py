@@ -139,9 +139,10 @@ def create_mcp(app_getter: Callable[[], Any] | None = None, *, transport: str = 
         "ou action), lang. Résultat : jets de dés réels (journalisés), règles citées (avec licence et attribution), effets PROPOSÉS "
         "(damage/heal/spend_slot/add_condition) — jamais appliqués : aucune écriture sur la fiche. Réservé au MJ (gm-agents:consult)."))
     async def consult_arbiter(session_id: SessionId, actor_ref: Annotated[str, Field(max_length=100)], text: Text, ctx: Context,
-                              lang: Lang = "en") -> CallToolResult:
+                              lang: Lang = "en", operation_id: Optional[uuid.UUID] = None) -> CallToolResult:
         res = await bridge.call(ctx, "consult_arbiter", "POST", "/api/v1/consult/arbiter",
-                                body={"session_id": session_id, "actor_ref": actor_ref, "text": text, "lang": lang})
+                                body={"session_id": session_id, "actor_ref": actor_ref, "text": text, "lang": lang,
+                                      **({"operation_id": str(operation_id)} if operation_id else {})})
         if not res.is_error and res.structured_content:
             res.structured_content["sources"] = sources_of(res.structured_content.get("events", []))
             res.content = [TextContent(type="text", text=json.dumps(res.structured_content, ensure_ascii=False))]

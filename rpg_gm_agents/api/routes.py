@@ -22,6 +22,8 @@ from rpg_gm_agents.mcp_clients.tokens import unverified_claims
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.services import Services
+from rpg_gm_agents.table_dice import TableLink
+from sqlalchemy.exc import IntegrityError
 from rpg_gm_agents.turns import TurnRequest, character_id
 
 MAX_OPEN_SESSIONS = 5
@@ -36,6 +38,7 @@ class Strict(BaseModel):
 
 
 class SessionCreate(Strict):
+    table_session_id: Optional[uuid.UUID] = None
     campaign_ref: str = Field(pattern=CAMPAIGN)
     universe_ref: str = Field(pattern=UNIVERSE)
     edition_id: str = Field(pattern=EDITION)
@@ -47,6 +50,7 @@ class SessionCreate(Strict):
 
 
 class SessionOut(Strict):
+    table_session_id: Optional[str] = None
     id: str
     campaign_ref: str
     universe_ref: str
@@ -93,6 +97,7 @@ class MediaPage(Strict):
 
 
 class ConsultBase(Strict):
+    operation_id: Optional[uuid.UUID] = None
     session_id: str = Field(min_length=1, max_length=64)
     text: str = Field(min_length=1, max_length=2000)
     lang: Optional[Literal["en", "fr"]] = None
@@ -163,10 +168,20 @@ def build_router(svc: Services) -> APIRouter:
             s.expunge(g)
             return g
 
+    def output(g, role='gm'):
+        link = svc.table.linked(g.id)
+        return session_out(g, role).model_copy(update={'table_session_id': link.table_session_id if link else None})
+
     @r.post("/sessions", response_model=SessionOut, status_code=201)
     async def create_session(body: SessionCreate, p: P):
-        p.require_scope("gm-agents:turn")
+        p.require_scope("gm-agents:run" if body.table_session_id else "gm-agents:turn")
+        if body.seed is not None and svc.settings.env != "dev":
+            raise Forbidden("A fixed seed is only allowed in development")
+        if body.table_session_id is None and svc.settings.env == "production":
+            raise ValidationFailed("A table binding is required for play")
         await require_member(p, body.campaign_ref, svc.membership, need_gm=True)
+        if body.table_session_id:
+            await svc.table.verify_link(str(body.table_session_id), body.campaign_ref, body.universe_ref, body.edition_id)
         ids = []
         for ref in body.character_refs:
             cid = character_id(ref)
@@ -199,20 +214,27 @@ def build_router(svc: Services) -> APIRouter:
             g.seed = body.seed
         with Session(svc.engine) as s:
             s.add(g)
-            s.commit()
+            s.flush()
+            if body.table_session_id:
+                s.add(TableLink(session_id=g.id, table_session_id=str(body.table_session_id), campaign_ref=g.campaign_ref))
+            try:
+                s.commit()
+            except IntegrityError:
+                s.rollback()
+                raise Conflict('Table is already bound') from None
             s.refresh(g)
-            return session_out(g)
+            return output(g)
 
     @r.get("/sessions/{session_id}", response_model=SessionOut)
     async def get_session(session_id: str, p: P):
-        p.require_scope("gm-agents:turn")
+        p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
         g = load(session_id)
         role = await require_member(p, g.campaign_ref, svc.membership, live=False)
-        return session_out(g, role)
+        return output(g, role)
 
     @r.post("/sessions/{session_id}/close", response_model=SessionOut)
     async def close_session(session_id: str, p: P):
-        p.require_scope("gm-agents:turn")
+        p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
         g = load(session_id)
         await require_member(p, g.campaign_ref, svc.membership, need_gm=True)
         with Session(svc.engine) as s:
@@ -239,7 +261,7 @@ def build_router(svc: Services) -> APIRouter:
     @r.post("/sessions/{session_id}/turns")
     async def post_turn(session_id: str, body: TurnBody, request: Request, p: P,
                         x_characters_token: Annotated[Optional[str], Header()] = None):
-        p.require_scope("gm-agents:turn")
+        p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
         g = load(session_id)
         role = await require_member(p, g.campaign_ref, svc.membership)  # écriture : appartenance courante
         if body.mode == "human_gm" and role != "gm":
@@ -264,7 +286,7 @@ def build_router(svc: Services) -> APIRouter:
 
     @r.get("/sessions/{session_id}/turns/{turn_id}")
     async def get_turn(session_id: str, turn_id: str, p: P):
-        p.require_scope("gm-agents:turn")
+        p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
         g = load(session_id)
         role = await require_member(p, g.campaign_ref, svc.membership, live=False)
         evs = svc.turns.events(session_id, turn_id, role)
@@ -273,7 +295,7 @@ def build_router(svc: Services) -> APIRouter:
     @r.get("/sessions/{session_id}/turns", response_model=TurnPage)
     async def list_turns(session_id: str, p: P, limit: Annotated[int, Query(ge=1, le=200)] = 50,
                          offset: Annotated[int, Query(ge=0)] = 0):
-        p.require_scope("gm-agents:turn")
+        p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
         g = load(session_id)
         await require_member(p, g.campaign_ref, svc.membership, live=False)
         with Session(svc.engine) as s:
@@ -287,7 +309,7 @@ def build_router(svc: Services) -> APIRouter:
     consult = ConsultService(svc)
 
     async def gm_session(body: ConsultBase, p: Principal) -> GameSession:
-        p.require_scope("gm-agents:consult")
+        p.require_scope("gm-agents:run" if svc.table.linked(body.session_id) else "gm-agents:consult")
         g = load(body.session_id)
         await require_member(p, g.campaign_ref, svc.membership, need_gm=True)  # MJ de la campagne, appartenance courante
         return g
@@ -295,7 +317,7 @@ def build_router(svc: Services) -> APIRouter:
     @r.post("/consult/arbiter")
     async def consult_arbiter(body: ConsultArbiter, p: P):
         g = await gm_session(body, p)
-        return await consult.arbiter(g.id, p.sub, body.actor_ref, body.text, body.lang)
+        return await consult.arbiter(g.id, p.sub, body.actor_ref, body.text, body.lang, operation_id=body.operation_id)
 
     @r.post("/consult/narrator")
     async def consult_narrator(body: ConsultNarrator, p: P):
@@ -357,7 +379,7 @@ def build_router(svc: Services) -> APIRouter:
     @r.get("/sessions/{session_id}/media", response_model=MediaPage)
     async def list_media(session_id: str, p: P, limit: Annotated[int, Query(ge=1, le=200)] = 50,
                          offset: Annotated[int, Query(ge=0)] = 0):
-        p.require_scope("gm-agents:turn")
+        p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
         g = load(session_id)
         await require_member(p, g.campaign_ref, svc.membership, live=False)
         with Session(svc.engine) as s:
@@ -371,7 +393,7 @@ def build_router(svc: Services) -> APIRouter:
     @r.get("/sessions/{session_id}/media/{job_id:path}", response_model=MediaOut)
     async def get_media(session_id: str, job_id: str, p: P):
         """Statut d'un média demandé pour la session (relai de `get_job`). Le fichier se récupère chez rpg-media."""
-        p.require_scope("gm-agents:turn")
+        p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
         g = load(session_id)
         await require_member(p, g.campaign_ref, svc.membership, live=False)
         with Session(svc.engine) as s:

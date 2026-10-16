@@ -71,9 +71,10 @@ def visible_to(ev: StoredEvent, viewer_role: str) -> bool:
 
 class TurnService:
     def __init__(self, *, engine, settings: Settings, llm: LLMClient, registry: ToolRegistry, memory: SessionMemory,
-                 arbiter: Arbiter, narrator: Narrator, media=None, budgets: SessionBudgets | None = None):
+                 arbiter: Arbiter, narrator: Narrator, media=None, budgets: SessionBudgets | None = None, dice_factory=None):
         self.engine, self.settings, self.llm, self.registry = engine, settings, llm, registry
         self.memory, self.arbiter, self.narrator = memory, arbiter, narrator
+        self.dice_factory = dice_factory
         self.media = media  # MediaDirector | None : jamais attendu par le tour
         self.budgets = budgets or SessionBudgets()
         self._locks: dict[str, asyncio.Lock] = {}
@@ -192,7 +193,7 @@ class TurnService:
                               campaign_ref=data["campaign"], universe_ref=data["universe"], edition_id=data["edition"],
                               lang=req.lang, character_ids=frozenset(data["pcs"]), request_id=req.request_id)
             ctx_holder["ctx"] = ctx
-            roller = DiceRoller(data["seed"], seq)
+            roller = self.dice_factory(req.session_id, data["seed"], seq, turn_id, "gm" if human else "public", req.lang) if self.dice_factory else DiceRoller(data["seed"], seq)
             emit(Event("turn.started", {"turn_id": turn_id, "session_id": req.session_id, "mode": req.mode}))
             actor = character_id(req.actor_ref)
             hist = self.memory.context(req.session_id, ctx.view).lines

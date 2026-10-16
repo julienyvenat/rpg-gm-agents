@@ -134,7 +134,7 @@ async def _play(sc: Scenario, variant: Variant) -> RunResult:
     inner = FakeProvider([_resolve(x, ids) for x in _script(sc, variant)]) if variant.mode == "fake" else make_provider(settings)
     rec = RecordingProvider(inner)
     llm = LLMClient(rec, settings)
-    svc = build_services(settings=settings, llm=llm, engine=make_engine("sqlite://"), enable_planned=sc.codex,
+    svc = build_services(settings=settings, llm=llm, offline_dice=True, engine=make_engine("sqlite://"), enable_planned=sc.codex,
                          backends={"rules": world.rules, "characters": world.chars, "codex": world.codex, "media": world.media},
                          tokens=StaticTokenProvider({a: "T" for a in ("rpg-rules", "rpg-characters", "rpg-media")} |
                                                     {"rpg-codex": "T", "rpg-codex:player": "TP"}))
@@ -179,7 +179,7 @@ async def _architect(sc: Scenario, variant: Variant) -> RunResult:
     inner = FakeProvider([gold]) if variant.mode == "fake" else make_provider(settings)
     rec = RecordingProvider(inner)
     llm = LLMClient(rec, settings)
-    svc = build_services(settings=settings, llm=llm, engine=make_engine("sqlite://"),
+    svc = build_services(settings=settings, llm=llm, offline_dice=True, engine=make_engine("sqlite://"),
                          backends={"rules": world.rules, "characters": world.chars, "codex": world.codex, "media": world.media},
                          tokens=StaticTokenProvider({a: "T" for a in ("rpg-rules", "rpg-characters", "rpg-codex", "rpg-media")}))
     res = RunResult(sc.id, variant.name, 0, world=world)

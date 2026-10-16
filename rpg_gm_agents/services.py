@@ -22,6 +22,7 @@ from rpg_gm_agents.mcp_clients.registry import ToolRegistry, ToolTrace
 from rpg_gm_agents.mcp_clients.tokens import FileTokenProvider, HubTokenProvider, StaticTokenProvider, TokenProvider
 from rpg_gm_agents.memory import SessionMemory
 from rpg_gm_agents.turns import TurnService
+from rpg_gm_agents.table_dice import TableDice
 
 SERVICES = ("rules", "characters", "codex", "media")
 
@@ -40,6 +41,7 @@ class Services:
     membership: Any
     tokens: TokenProvider
     budgets: SessionBudgets
+    table: Any = None
     architect: Any = None  # ArchitectService (posé par build_router)
 
 
@@ -54,7 +56,7 @@ def _token_provider(env: Mapping[str, str], settings: Settings) -> TokenProvider
 def build_services(*, env: Mapping[str, str] | None = None, settings: Settings | None = None,
                    llm: LLMClient | None = None, backends: Mapping[str, ToolBackend] | None = None,
                    tokens: TokenProvider | None = None, membership: Any = None, auth: Authenticator | None = None,
-                   engine: Any = None, enable_planned: bool | None = None) -> Services:
+                   engine: Any = None, enable_planned: bool | None = None, offline_dice: bool = False) -> Services:
     e = os.environ if env is None else env
     settings = settings or Settings.from_env(e)
     production = settings.env == "production"
@@ -96,11 +98,12 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     arbiter, narrator = Arbiter(llm, registry), Narrator(llm, registry, memory)
     budgets = SessionBudgets()  # un SessionBudget partagé par session : plafonds garantis en concurrence
     media = MediaDirector(llm, registry, engine, settings, budgets)
+    table = TableDice(engine, settings, tokens, e.get('TABLE_MCP_URL'), backends.get('table'), offline=offline_dice)
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
-                        arbiter=arbiter, narrator=narrator, media=media, budgets=budgets)
+                        arbiter=arbiter, narrator=narrator, media=media, budgets=budgets, dice_factory=table.roller)
     turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
     _recover_jobs(engine)
-    return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets)
+    return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets, table)
 
 
 def _recover_jobs(engine) -> None:

@@ -75,25 +75,41 @@ class ConsultService:
                               input_hash=hashlib.sha256(text.encode()).hexdigest(), tokens=tb.tokens, eur=tb.eur))
             db.commit()
 
-    async def arbiter(self, session_id: str, sub: str, actor_ref: str, text: str, lang: str | None = None) -> dict[str, Any]:
+    async def arbiter(self, session_id: str, sub: str, actor_ref: str, text: str, lang: str | None = None, *, operation_id=None) -> dict[str, Any]:
         g = self._session(session_id)
         actor = character_id(actor_ref)
         if actor is None or actor not in g.character_ids:
             raise NotFound("Not found")
+        linked = bool(self.s.table.linked(g.id))
+        if linked:
+            cached = self.s.table.begin_consult(g.id, operation_id, [actor_ref, text, lang or g.lang])
+            if cached is not None:
+                return cached
         sb, ctx, n = self._begin(g)
+        if linked:
+            ctx.turn_id = 'consult-' + str(operation_id)
         tb = sb.open_turn()
         try:
-            roller = DiceRoller(g.seed, -(n + 1))  # espace de jets distinct de celui des tours : reproductible, séparé
+            roller = self.s.table.roller(g.id, g.seed, -(n + 1), ctx.turn_id, 'gm', lang or g.lang)  # identité de consultation distincte des tours
             res, events = await self.s.arbiter.resolve(
                 ArbiterRequest(actor, clean(text, 1500), "", None, lang or g.lang), ctx, tb, roller)
+        except BaseException:
+            if linked:
+                self.s.table.finish_consult(g.id, operation_id)
+            raise
         finally:
             self._end(g, "arbiter", sub, text, sb, tb)
         if res.refused == "rule_citation_missing":  # spec §6 : en consultation, 422 et non un refus « propre »
+            if linked:
+                self.s.table.finish_consult(g.id, operation_id)
             raise ValidationFailed("The proposal cites no rule that was actually read", reason="rule_citation_missing")
-        return {"kind": "arbiter", "applied": False, "visibility": "gm",
+        result = {"kind": "arbiter", "applied": False, "visibility": "gm",
                 "refused": res.refused, "success": res.success, "summary": res.summary,
                 "events": [{"event": e.event, "data": e.data} for e in events],
                 "dropped": res.dropped, "usage": {"tokens": tb.tokens, "eur": round(tb.eur, 6)}}
+        if linked:
+            self.s.table.finish_consult(g.id, operation_id, result)
+        return result
 
     async def narrator(self, session_id: str, sub: str, text: str, lang: str | None = None,
                        scene_context: str = "") -> dict[str, Any]:

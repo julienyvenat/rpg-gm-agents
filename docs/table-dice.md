@@ -1,0 +1,63 @@
+# Dés de table — intégration 15
+
+Une session de jeu se crée avec `POST /api/v1/sessions`, `table_session_id`
+UUID hub/table, campagne, univers, édition et références PJ. Le MJ humain doit
+avoir `gm-agents:run` (scope réellement émis par le hub) et son appartenance
+courante. La création lit `get_table_state` par le vrai MCP, avec jeton machine
+`rpg-table`/`table:read` ; session running, campagne/univers/édition doivent
+correspondre exactement. Les PJ restent validés par characters. Le lien
+TableLink est écrit avec GameSession dans la même transaction, unique par
+table, et ressort dans les réponses de création/lecture. Aucun UUID ne vient
+du LLM. Les modèles de liaison/consultation sont des ajouts sans modification
+des colonnes des tables existantes.
+
+Configurer `TABLE_MCP_URL` fixe HTTPS (`http` loopback uniquement en dev) et
+allouer le client gm-agents dans le hub à sa campagne avec `table:read/state`
+et `table:write` pour les secrets. Les jetons sortants ont audience rpg-table.
+L'API conserve les scopes historiques turn/consult uniquement pour les anciens
+bancs non liés ; une partie liée utilise run. La production refuse une création
+sans table et les sessions anciennes sans liaison échouent avant tirage.
+Le roller déterministe ne subsiste que dans l'évaluation dev factice ou les
+bancs explicitement `offline_dice=True`, jamais en repli d'une table liée.
+
+Le handler `roll_dice` de l'arbitre attend désormais le roller asynchrone.
+Chaque tour lié et consultation liée appelle exclusivement MCP roll. Une
+raison reste unique et au plus10 jets sont autorisés par tour. operation_id
+UUIDv5 dépend de la session gm, du tour/consultation et de l'index : le modèle
+ne peut changer destination, visibilité ni idempotence. Une panne de transport
+fait au plus un retry avec exactement la même commande/opération ; reçu refusé,
+incertain, incohérent ou annulation marque le roller en échec. Le pipeline
+refuse de produire une résolution mécanique à partir de ce roller ; aucun
+fallback local ni nouveau tirage pour masquer une erreur.
+
+Les reçus sont vérifiés : identité distante roll/<UUID>, événement, opération,
+expression, bornes des dés, valeurs gardées, total/modificateur, mode, natural
+et crit. L'arbitrage et les effets se réfèrent aux vrais roll_id, pas aux anciens
+r0/r1. SSE et historique portent `event_id`, `operation_id`, table_session_id et
+`journal_owner=table`. Table possède déjà l'entrée du journal hub : les ponts
+ne doivent pas en créer une seconde pour ce même jet ni diffuser un deuxième
+résultat logique (dédupliquer par event_id).
+
+Un tour IA produit des jets publics, un tour MJ humain et une consultation
+MJ produisent des jets gm. L'argument du modèle ne choisit pas cette visibilité.
+Une consultation d'arbitrage liée requiert operation_id UUID en REST/MCP ;
+le reçu complet est conservé en TableConsult. Le retry de même corps renvoie
+la réponse mémorisée ; changement de corps, opération pending/failed =>409 et
+réconciliation, sans nouvel appel modèle ni dé. Aucune proposition n'est
+appliquée automatiquement. Les secrets restent filtrés par table et par les
+vues MJ de gm-agents.
+
+Preuves : `tests/test_table_dice.py` lance les vrais hub, table, rules,
+characters, codex et media sur ports loopback et bases temporaires. Le LLM seul
+est scripté ; le transport MCP, le roller, le contexte, issuer/JWKS,
+appartenance et journal sont réels. Création liée par API, tour et replay,
+consultation secrète idempotente, avantage/désavantage, révocation d'allocation
+et panne sans repli sont vérifiés. Le seed des services frères conserve les
+contournements historiques documentés dans integration.md ; ils ne constituent
+pas une preuve des parcours UI ni de création inter-services finale.
+
+Lancer `.venv/bin/pytest -q tests/test_table_dice.py` avec les dépôts frères
+et leurs environnements disponibles. La suite historique hors vrais services
+se lance avec `GM_AGENTS_SKIP_REAL_SERVICES=1 .venv/bin/pytest -q` ; ses skips
+sont explicites et ne remplacent pas le test réel ci-dessus. TLS/proxy et LLM
+réel restent dans les validations de production distinctes.

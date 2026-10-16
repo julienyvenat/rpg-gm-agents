@@ -6,6 +6,8 @@ le code valide puis applique (effects.py).
 """
 from __future__ import annotations
 
+import inspect
+
 import json
 import re
 from dataclasses import dataclass
@@ -58,7 +60,9 @@ def register_dice_tool(registry: ToolRegistry) -> None:
     async def handler(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
         if ctx.roller is None:
             raise GMError("No dice roller in this context")
-        return ctx.roller.roll(args["expression"], args.get("reason", "")).event_data()
+        value = ctx.roller.roll(args["expression"], args.get("reason", ""))
+        value = await value if inspect.isawaitable(value) else value
+        return value.event_data()
 
     registry.register_local(ToolDef(
         "roll_dice", "local", "local:roll",
@@ -155,6 +159,9 @@ class Arbiter:
         msgs = [Message("system", SYSTEM.format(edition=ctx.edition_id, lang=req.lang)), Message("user", prompt)]
         _, msgs = await self.llm.run_tools("arbiter", msgs, self.registry.specs_for("arbiter"), execute, budget,
                                            max_rounds=self.max_rounds, max_tokens=1500)
+        if getattr(roller, "failed", False):
+            from rpg_gm_agents.errors import UpstreamUnavailable
+            raise UpstreamUnavailable("Authoritative dice unavailable", reason="table_roll_uncertain")
         out = await self.llm.structured(
             "arbiter", msgs + [Message("user", "Now output your final resolution as JSON.")], ArbiterOutput, budget,
             max_tokens=1500)
