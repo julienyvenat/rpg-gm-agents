@@ -55,6 +55,8 @@ class LLMClient:
     async def complete(self, role: str, messages: list[Message], budget: TurnBudget, *,
                        tools: list[ToolSpec] | None = None, response_model: Type[BaseModel] | None = None,
                        max_tokens: int = 1024, temperature: float = 0.2) -> LLMResponse:
+        if budget.authorize:
+            await budget.authorize()
         model = self.settings.model_for(role)
         price = self._price(model)
         schema = response_model.model_json_schema() if response_model else None
@@ -80,6 +82,8 @@ class LLMClient:
         cost = budget.record(res, usage)
         resp.usage = usage
         self.calls.append(CallRecord(role, model, resp.usage, cost, int((time.monotonic() - t0) * 1000)))
+        if budget.authorize:
+            await budget.authorize()
         return resp
 
     async def structured(self, role: str, messages: list[Message], model_cls: Type[T], budget: TurnBudget, *,

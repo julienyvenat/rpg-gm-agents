@@ -75,6 +75,32 @@ class TableBridge:
             principal.require_scope('gm-agents:run')
         return not principal.is_user
 
+    def credentials(self,principal):
+        machine=self.machine(principal)
+        principal.require_scope('gm-agents:run')
+        if type(principal.claims.get('exp')) is not int or principal.claims['exp']<=time.time():
+            raise Unauthorized('Authentication expired')
+        return machine
+
+    def projection(self,data,subject,role,table_id,need_gm):
+        if role not in ('gm','player'): raise NotFound('Not found')
+        if need_gm and role!='gm': raise Forbidden('GM role required')
+        if data['session'].get('state')!='running': raise Conflict('Table session is not running',reason='session_closed')
+        if data.get('gm_type') not in ('ai','human'): raise UpstreamUnavailable(reason='invalid_hub_context')
+        owners={}
+        for row in data['participants']:
+            ref=row.get('character_ref')
+            if row.get('role') in ('player','gm') and ref:
+                if (not isinstance(ref,str) or not re.fullmatch(r'characters:character/[0-9a-f-]{36}',ref)
+                        or not isinstance(row.get('user_id'),str) or ref in owners):
+                    raise UpstreamUnavailable(reason='invalid_hub_context')
+                owners[ref]=row['user_id']
+        if role=='player' and subject not in owners.values(): raise NotFound('Not found')
+        stamp=fingerprint({'table_session_id':table_id,'campaign_ref':data['campaign_ref'],
+            'universe_ref':normalize_universe_ref(data['universe_ref']),'edition_id':data['edition_id'],
+            'gm_type':data['gm_type'],'owners':owners,'subject_sub':subject,'role':role})
+        return owners,stamp
+
     async def context(self, table_id):
         try:
             if str(UUID(table_id)) != table_id:
@@ -125,9 +151,7 @@ class TableBridge:
 
     async def authorize(self, principal, table_id, subject_sub=None, *, need_gm=False,
                         actor_ref=None, mode=None, expected=None):
-        machine=self.machine(principal)
-        if type(principal.claims.get('exp')) is int and principal.claims['exp']<=time.time():
-            raise Unauthorized('Authentication expired')
+        machine=self.credentials(principal)
         subject=subject_sub if machine else principal.sub
         if not machine and subject_sub is not None:
             raise Forbidden('Delegation requires the table identity')
@@ -138,31 +162,17 @@ class TableBridge:
         except ValueError:
             raise ValidationFailed('A canonical human subject_sub is required') from None
         data=await self.context(table_id)
+        self.credentials(principal)
         campaign=data['campaign_ref']
         if machine:
             await require_member(principal,campaign,self.s.membership,need_gm=True)
         else:
             principal.require_scope('gm-agents:run')
             await require_member(principal,campaign,self.s.membership)
+        self.credentials(principal)
         role=await self.s.membership.role(subject,campaign)
-        if role not in ('gm','player'):
-            raise NotFound('Not found')
-        if need_gm and role!='gm':
-            raise Forbidden('GM role required')
-        if data['session'].get('state')!='running':
-            raise Conflict('Table session is not running',reason='session_closed')
-        if data.get('gm_type') not in ('ai','human'):
-            raise UpstreamUnavailable(reason='invalid_hub_context')
-        owners={}
-        for row in data['participants']:
-            ref=row.get('character_ref')
-            if row.get('role') in ('player','gm') and ref:
-                if (not isinstance(ref,str) or not re.fullmatch(r'characters:character/[0-9a-f-]{36}',ref)
-                        or not isinstance(row.get('user_id'),str) or ref in owners):
-                    raise UpstreamUnavailable(reason='invalid_hub_context')
-                owners[ref]=row['user_id']
-        if role=='player' and subject not in owners.values():
-            raise NotFound('Not found')
+        self.credentials(principal)
+        owners,stamp=self.projection(data,subject,role,table_id,need_gm)
         name=''
         if actor_ref:
             if actor_ref not in owners or role=='player' and owners[actor_ref]!=subject:
@@ -170,6 +180,7 @@ class TableBridge:
             ctx=CallContext(view='gm',campaign_ref=campaign,universe_ref=data['universe_ref'],
                 edition_id=data['edition_id'],character_ids=frozenset([actor_ref.split('/')[-1]]))
             result=await self.s.registry.call(ENGINE,'get_character',{'ident':actor_ref.split('/')[-1]},ctx)
+            self.credentials(principal)
             sheet=result.data if result.ok else {}
             if (sheet.get('id')!=actor_ref.removeprefix('characters:') or sheet.get('owner_sub')!=owners[actor_ref]
                     or sheet.get('campaign_ref')!=campaign or sheet.get('edition_id')!=data['edition_id']
@@ -181,12 +192,22 @@ class TableBridge:
                 raise Forbidden('Human GM mode requires a GM consultation')
             if data['gm_type']=='ai' and mode!='ai_gm':
                 raise Conflict('The requested mode differs from the hub mode')
-        stamp=fingerprint({'table_session_id':table_id,'campaign_ref':campaign,
-            'universe_ref':normalize_universe_ref(data['universe_ref']),'edition_id':data['edition_id'],
-            'gm_type':data['gm_type'],'owners':owners,'subject_sub':subject,'role':role})
         if expected is not None and expected!=stamp:
             raise Conflict('Authoritative context changed',reason='context_changed')
-        return Authority(subject,role,data,owners,stamp,name)
+        # MCP lookups may outlive a roster assignment or the JWT. Refresh the actual
+        # hub context, then both identities, before granting any authority.
+        fresh=await self.context(table_id)
+        self.credentials(principal)
+        if fresh.get('campaign_ref')!=campaign: raise Conflict('Table binding changed')
+        await require_member(principal,campaign,self.s.membership,need_gm=machine)
+        self.credentials(principal)
+        fresh_role=await self.s.membership.role(subject,campaign)
+        self.credentials(principal)
+        fresh_owners,fresh_stamp=self.projection(fresh,subject,fresh_role,table_id,need_gm)
+        if fresh_stamp!=stamp:
+            raise Conflict('Authoritative context changed',reason='context_changed')
+        self.credentials(principal)
+        return Authority(subject,fresh_role,fresh,fresh_owners,fresh_stamp,name)
 
     def link(self, session_id):
         link=self.s.table.linked(session_id)

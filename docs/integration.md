@@ -76,15 +76,12 @@ Test 2 : les 3 serveurs à jetons refusent (sans jeton, mauvaise audience, jeton
    fait sans lore ; la lecture du codex n'est prouvée qu'en vue MJ (tour 4). Filtrer côté gm-agents à partir de la vue complète serait
    faux (les « révélations » par campagne ne sont pas visibles du client). À trancher : jeton service « joueur » côté hub + codex, ou
    outil MCP de projection joueur.
-2. **characters : aucun chemin d'API ne rattache un PJ à une campagne** (`campaign_ref` n'est posé que par les tests, directement en base ;
-   `PUT /campaigns/{id}/character` du hub exige déjà `campaign_ref` renseigné). Sans lui, characters répond 404 à tout service. Le seed pose
-   donc la colonne en SQL, comme les tests de characters.
-3. **characters → codex** : la création de PJ vérifie l'univers par `GET /api/v1/universes/<id>` **sans campagne** avec le jeton de service
-   de characters ; le codex ne répond qu'au propriétaire (404 pour un service) → création impossible (503). Contournement du seed :
-   `CHARACTERS_CODEX_TOKEN_FILE` pointe sur le jeton utilisateur du propriétaire de l'univers.
-4. **media** exige du HTTPS pour l'appartenance hub (`HubMembership`) et pour l'URL JWKS même en développement (characters, codex et hub
-   acceptent `http` loopback) : `media_launcher.py` contourne la première (le contrôle reste un vrai appel au hub), le JWKS passe par
-   `MEDIA_JWKS_FILE`.
+2. **Rattachement characters (résolu, characters14)** : le seed fournit `campaign_ref` à POST /characters,
+   puis affecte le vrai PJ au roster par l'API du hub. Aucun rattachement SQL.
+3. **characters → codex (résolu, characters14)** : le client characters dispose de son propre JWT `codex:read`
+   et d'un grant d'univers/campagne ; les lectures portent `campaign_ref`. Aucun jeton propriétaire injecté.
+4. **media** : le JWKS local passe par `MEDIA_JWKS_FILE`. L'appartenance reste un vrai appel HTTP loopback
+   au hub ; le service permet ce transport uniquement en développement explicite.
 5. **Format des références** (résolu, tâche 16) : gm-agents accepte, stocke et renvoie `codex:universe/aria` comme le hub,
    characters et table ; la forme courte `universe/aria` reste acceptée temporairement et est normalisée. Seul l'appel au codex
    (MCP) utilise l'identifiant local `universe/aria`. Le scénario réel joue la partie avec la référence au format du hub.

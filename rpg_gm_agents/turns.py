@@ -297,11 +297,14 @@ class TurnService:
                             seed=sess.seed, pcs=list(sess.character_ids), names=dict(sess.character_names))
             limits_holder["limits"] = limits
             budget = sb.open_turn()
+            if req.authorize:
+                budget.authorize=lambda:self._authority(req,turn_id)
             state["sb"], state["budget"] = sb, budget
             ctx = CallContext(view="gm" if human else "player", session_id=req.session_id, turn_id=turn_id,
                               campaign_ref=data["campaign"], universe_ref=data["universe"], edition_id=data["edition"],
                               lang=req.lang, character_ids=frozenset(data["pcs"]), request_id=req.request_id)
             ctx_holder["ctx"] = ctx
+            ctx.authorize=budget.authorize
             roller = self.dice_factory(req.session_id, data["seed"], seq, turn_id, "gm" if human else "public", req.lang) if self.dice_factory else DiceRoller(data["seed"], seq)
             if req.authorize:
                 roller.authorize=lambda:self._authority(req,turn_id)

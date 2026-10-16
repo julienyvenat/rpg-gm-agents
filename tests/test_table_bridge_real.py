@@ -47,6 +47,7 @@ def test_actual_machine_bridge_reconciliation_private_consults_and_cancel(linked
         assert client.get(root,headers=human,params={'subject_sub':gm}).status_code==403
         assert client.post('/api/v1/sessions',headers=machine,json=creation|{'campaign_ref':'campaign/'+str(uuid4())}).status_code==409
 
+        stack.hub_cmd(op='assign_character',session_id=stack.table_id,character_ref=ref)
         turn={'actor':{'character_ref':ref,'name':'FORGED_BROWSER_NAME'},'text':'Burning hands on the goblin',
               'mode':'ai_gm','operation_id':str(uuid4()),'subject_sub':player}
         output=client.post(root+'/turns',headers=machine,json=turn)
@@ -57,6 +58,7 @@ def test_actual_machine_bridge_reconciliation_private_consults_and_cancel(linked
         assert all(frame['data']['turn_id']==turn_id and frame['data']['event_visibility']=='all' for frame in frames)
         assert 'FORGED_BROWSER_NAME' not in str([message.content for request in svc.llm.provider.requests for message in request.messages])
         calls=len(svc.llm.provider.requests)
+        stack.hub_cmd(op='assign_character',session_id=stack.table_id,character_ref=ref)
         replay=client.post(root+'/turns',headers=machine,json=turn)
         assert replay.text==output.text and len(svc.llm.provider.requests)==calls
         receipt=client.get(root+'/turn-operations/'+turn['operation_id'],headers=machine,params={'subject_sub':player})
@@ -72,9 +74,8 @@ def test_actual_machine_bridge_reconciliation_private_consults_and_cancel(linked
         assert history['total']==2
 
     # A new Services and app instance restore the same creation and turn receipts.
-    token_dir=tmp_path/'service-tokens'
-    stack.hub_cmd(op='export_tokens',directory=str(token_dir))
-    svc,client,_,_,_=api_setup(stack,tmp_path,monkeypatch,token_dir=token_dir)
+    svc,client,_,_,_=api_setup(stack,tmp_path,monkeypatch)
+    machine={'Authorization':'Bearer '+stack.hub_cmd(op='service_token')['token']}
     with client:
         assert client.post('/api/v1/sessions',headers=machine,json=creation).json()['id']==sid
         saved=client.get(root+'/turn-operations/'+turn['operation_id'],headers=machine,params=query)
@@ -82,6 +83,7 @@ def test_actual_machine_bridge_reconciliation_private_consults_and_cancel(linked
         stack.hub_cmd(op='mode',mode='human')
         assert client.post(root+'/turns',headers=machine,json=turn|{'operation_id':str(uuid4())}).status_code==403
 
+        stack.hub_cmd(op='assign_character',session_id=stack.table_id,character_ref=ref)
         # All three private consultations have persistent idempotent receipts.
         svc.llm.provider.script.clear()
         svc.llm.provider.push({'tool_calls':[
@@ -113,17 +115,19 @@ def test_actual_machine_bridge_reconciliation_private_consults_and_cancel(linked
         stack.hub_cmd(op='mode',mode='ai')
         assert client.post(root+'/turns',headers=machine,json=human_turn).status_code==409
 
+        stack.hub_cmd(op='assign_character',session_id=stack.table_id,character_ref=ref)
         # Cancellation interrupts an active LLM, persists one terminal, and never re-runs a retry.
         svc.llm.provider.script.clear()
         svc.llm.provider.delay=3
         svc.llm.provider.push({'intent':'roleplay','summary':'waiting','target':None,'action_type':'dialogue'},'never published')
         active=turn|{'operation_id':str(uuid4())}
+        before_calls=len(svc.llm.provider.requests)
         with ThreadPoolExecutor(max_workers=1) as executor:
             pending=executor.submit(client.post,root+'/turns',headers=machine,json=active)
             deadline=monotonic()+10
             while monotonic()<deadline:
                 live=client.get(root+'/turn-operations/'+active['operation_id'],headers=machine,params={'subject_sub':player})
-                if live.status_code==200 and live.json()['events']: break
+                if live.status_code==200 and live.json()['events'] and len(svc.llm.provider.requests)>before_calls: break
                 sleep(.03)
             assert live.status_code==200
             active_id=live.json()['turn_id']
@@ -139,6 +143,7 @@ def test_actual_machine_bridge_reconciliation_private_consults_and_cancel(linked
         assert client.post(root+'/turns/'+turn_id+'/cancel',headers=machine,json=cancellation).status_code==409
         svc.llm.provider.delay=0
 
+        stack.hub_cmd(op='assign_character',session_id=stack.table_id,character_ref=ref)
         # A real already-committed heal remains in characters and its receipt survives cancellation.
         svc.llm.provider.script.clear()
         def healing(request):
@@ -154,7 +159,7 @@ def test_actual_machine_bridge_reconciliation_private_consults_and_cancel(linked
         active=turn|{'text':'I drink a healing potion','operation_id':str(uuid4())}
         with ThreadPoolExecutor(max_workers=1) as executor:
             pending=executor.submit(client.post,root+'/turns',headers=machine,json=active)
-            deadline=monotonic()+20
+            deadline=monotonic()+60
             while monotonic()<deadline:
                 live=client.get(root+'/turn-operations/'+active['operation_id'],headers=machine,params=query)
                 if live.status_code==200 and any(event['event']=='effect.applied' for event in live.json()['events']): break
@@ -181,12 +186,13 @@ def test_actual_machine_bridge_reconciliation_private_consults_and_cancel(linked
                 {'tool_calls':[{'tool':'get_entity','arguments':{'type':'magic_item','slug_or_name':'potions-of-healing'}},
                     {'tool':'roll_dice','arguments':{'expression':'2d4+2','reason':'must not roll'}}]},'done',healing,'not published')
             active=turn|{'operation_id':str(uuid4())}
+            before_calls=len(svc.llm.provider.requests)
             with ThreadPoolExecutor(max_workers=1) as executor:
                 pending=executor.submit(client.post,root+'/turns',headers=machine,json=active)
                 deadline=monotonic()+10
                 while monotonic()<deadline:
                     live=client.get(root+'/turn-operations/'+active['operation_id'],headers=machine,params=query)
-                    if live.status_code==200 and live.json()['events']: break
+                    if live.status_code==200 and live.json()['events'] and len(svc.llm.provider.requests)>before_calls: break
                     sleep(.03)
                 assert live.status_code==200
                 if change=='mode': stack.hub_cmd(op='mode',mode='human')

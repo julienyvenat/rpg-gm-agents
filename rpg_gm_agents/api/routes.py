@@ -519,14 +519,14 @@ def build_router(svc: Services) -> APIRouter:
     async def consult_narrator(body: ConsultNarrator, p: P):
         g = await gm_session(body, p)
         async def operation(guard):
-            return await consult.narrator(g.id,body.subject_sub if not p.is_user else p.sub,body.text,body.lang,body.scene_context)
+            return await consult.narrator(g.id,body.subject_sub if not p.is_user else p.sub,body.text,body.lang,body.scene_context,authorize=guard)
         return await delegated_consult('narrator',g,body,p,operation)
 
     @r.post("/consult/scene")
     async def consult_scene(body: ConsultBase, p: P):
         g = await gm_session(body, p)
         async def operation(guard):
-            return await consult.scene(g.id,body.subject_sub if not p.is_user else p.sub,body.text,body.lang)
+            return await consult.scene(g.id,body.subject_sub if not p.is_user else p.sub,body.text,body.lang,authorize=guard)
         return await delegated_consult('scene',g,body,p,operation)
 
     architect = ArchitectService(svc)

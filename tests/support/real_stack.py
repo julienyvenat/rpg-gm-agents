@@ -185,11 +185,6 @@ class Stack:
         self._spawn("codex", ["serve", "--port", str(cp)], self._env("codex", cp))
         self._wait("rules")
         self._wait("codex")
-        # characters vérifie l'univers par GET /api/v1/universes/<id> SANS campagne : codex n'y répond qu'au propriétaire
-        # (404 pour tout service, y compris characters). On lui donne donc le jeton utilisateur du propriétaire.
-        owner = self.tmp / "codex-owner.token"
-        owner.touch(mode=0o600)
-        owner.write_text(self.user_token("admin", "codex"))
         hp = free_port()
         self._spawn("characters", ["serve", "--port", str(hp)], self._env("characters", hp))
         self._wait("characters")

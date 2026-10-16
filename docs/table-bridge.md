@@ -155,8 +155,14 @@ création/reprise après nouvelle instance, SSE/dés sans double tirage, trois
 consultations privées, annulation active et conservation d'un vrai soin déjà
 commité, mode/roster modifiés, deux campagnes, expiration, exclusions et panne.
 
-Le hub limite actuellement l'émission HTTP de jetons par service à 10 demandes
-sur 15 minutes. L'échec est fermé. La preuve utilise l'émetteur HTTP puis le
-mode `FileTokenProvider` existant à la reprise : fichiers privés de vrais JWT
-hub, par audience, renouvelés par le déploiement. Aucun cache de reçu ne dispense
-de contrôler l'appartenance actuelle au hub.
+La preuve de reprise utilise le fournisseur normal `HubTokenProvider` et le
+vrai endpoint HTTP d'émission pour toutes les audiences. Le hub distingue les
+émissions réussies des échecs de credentials (quota de réussite adapté aux
+consommateurs multiaudience, TTL et scopes inchangés).
+
+Après toute lecture distante d'autorité, le bridge recontrôle le JWT. Après
+lecture de fiche il recharge le contexte et le roster réels, puis l'allocation
+machine et le rôle humain, et compare leur empreinte avant de rendre Authority.
+Les appels LLM et les outils relisent cette autorité avant/après leurs awaits.
+Une mutation déjà commise conserve son reçu avant l'arrêt du tour : une
+expiration ou annulation ne transforme jamais un reçu connu en rollback.

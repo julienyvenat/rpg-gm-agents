@@ -116,14 +116,6 @@ for line in sys.stdin:
         other_game=store.update(gm,other_game.id,other_game.version,state='open')
         other_game=store.update(gm,other_game.id,other_game.version,state='running')
         out={'campaign_ref':other.id,'table_session_id':other_game.id.removeprefix('session/')}
-    elif cmd['op']=='export_tokens':
-        directory=Path(cmd['directory'])
-        directory.mkdir(mode=0o700,exist_ok=True)
-        for audience,scopes in linked_grants.items():
-            path=directory/(audience+'.token')
-            path.touch(mode=0o600)
-            path.write_text(issuer.service_token('gm-agents',linked_secret,audience,scopes)['access_token'])
-        out={'ok':True}
     elif cmd['op']=='service_token':
         service=cmd.get('service','table')
         sec=table_secret if service=='table' else linked_secret

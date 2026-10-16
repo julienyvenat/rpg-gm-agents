@@ -89,6 +89,8 @@ class ConsultService:
         if linked:
             ctx.turn_id = 'consult-' + str(operation_id)
         tb = sb.open_turn()
+        tb.authorize=authorize
+        ctx.authorize=authorize
         try:
             roller = self.s.table.roller(g.id, g.seed, -(n + 1), ctx.turn_id, 'gm', lang or g.lang)  # identité de consultation distincte des tours
             if authorize:
@@ -114,10 +116,12 @@ class ConsultService:
         return result
 
     async def narrator(self, session_id: str, sub: str, text: str, lang: str | None = None,
-                       scene_context: str = "") -> dict[str, Any]:
+                       scene_context: str = "",*,authorize=None) -> dict[str, Any]:
         g = self._session(session_id)
         sb, ctx, _ = self._begin(g)
         tb = sb.open_turn()
+        tb.authorize=authorize
+        ctx.authorize=authorize
         try:
             req = NarrationRequest("GM", text, intent="action", lang=lang or g.lang, view="gm",
                                    pc_names={cid: name for cid, name in g.character_names.items()},
@@ -128,10 +132,12 @@ class ConsultService:
         return {"kind": "narrator", "applied": False, "text": narration.text, "lang": narration.lang, "visibility": "gm",
                 "usage": {"tokens": tb.tokens, "eur": round(tb.eur, 6)}}
 
-    async def scene(self, session_id: str, sub: str, text: str, lang: str | None = None) -> dict[str, Any]:
+    async def scene(self, session_id: str, sub: str, text: str, lang: str | None = None,*,authorize=None) -> dict[str, Any]:
         g = self._session(session_id)
         sb, ctx, _ = self._begin(g)
         tb = sb.open_turn()
+        tb.authorize=authorize
+        ctx.authorize=authorize
         try:
             body = clean(text, 1500).replace("<", " ").replace(">", " ")
             out = await self.s.llm.structured("director", [

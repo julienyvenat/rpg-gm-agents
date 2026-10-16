@@ -125,6 +125,7 @@ class CallContext:
     character_ids: frozenset[str] | None = None  # PJ de la session ; None : aucun accès à une fiche
     user_tokens: dict[str, str] = field(default_factory=dict, repr=False)  # audience -> jeton de l'utilisateur
     request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    authorize: Any = field(default=None,repr=False)
 
     @property
     def codex_universe_id(self) -> str | None:
@@ -303,6 +304,8 @@ class ToolRegistry:
                 value = getattr(ctx, attr)
                 if value is not None:
                     args[arg] = value
+            if ctx.authorize:
+                await ctx.authorize()
             if d.name in self._local:
                 data = await self._local[d.name][1](args, ctx)
                 res = ToolResult(True, data)
@@ -317,7 +320,13 @@ class ToolRegistry:
                         raise Forbidden("A user token is required for this operation", reason="user_token_required")
                 else:
                     token = await self._tokens.token(d.audience, [d.scope], view=view)
+                if ctx.authorize:
+                    await ctx.authorize()
                 res = await backend.call(d.name, args, token=token, request_id=ctx.request_id)
+                # Mutations return their receipt before the caller rechecks authority:
+                # an already committed effect must survive expiry/cancellation.
+                if ctx.authorize and d.scope.endswith(':read'):
+                    await ctx.authorize()
                 if (d.service == "codex" and res.ok and args.get("universe_id")
                         and foreign_universe_ids(res.data, args["universe_id"])):
                     error_code = "codex_universe_mismatch"  # le codex doit répondre pour l'univers demandé

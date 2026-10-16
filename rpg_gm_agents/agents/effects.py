@@ -58,6 +58,8 @@ async def apply_effects(effects: list[Effect], registry: ToolRegistry, ctx: Call
             raise
         events.append(ev)
         if on_event: on_event(ev)
+        if authorize:
+            await authorize()
         slot_failed = slot_failed or (e.kind == "spend_slot" and ev.event == "effect.rejected")
     return events
 

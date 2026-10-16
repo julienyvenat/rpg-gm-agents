@@ -6,6 +6,7 @@ donc des appels concurrents ne peuvent pas dépasser collectivement les plafonds
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 from rpg_gm_agents.config import Limits, Price
 from rpg_gm_agents.errors import BudgetExceeded
@@ -62,6 +63,7 @@ class TurnBudget:
     eur: float = 0.0
     reserved_tokens: int = 0
     reserved_eur: float = 0.0
+    authorize: Any = field(default=None,repr=False)
 
     @property
     def limits(self) -> Limits:

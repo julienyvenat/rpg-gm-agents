@@ -86,6 +86,8 @@ class RemoteRoller:
             roll = RemoteRoll(data['roll_id'], data['expression'], dice, kept, modifier, data['total'], reason,
                 mode, data['natural'], data['crit'], self.table_id, data['event_id'], operation, self.visibility)
             self.rolls.append(roll)
+            if getattr(self,'authorize',None):
+                await self.authorize()
             return roll
         except asyncio.CancelledError:
             self.failed = True
