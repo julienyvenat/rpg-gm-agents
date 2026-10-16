@@ -189,7 +189,7 @@ async def _architect(sc: Scenario, variant: Variant) -> RunResult:
         raw: WorldDraft = await generate_draft(llm, sc.instruction, lang="fr", size="medium", edition="dnd5e-srd-5.2.1", budget=budget, max_tokens=8000)
         draft, warnings = await validate_draft(raw, lang="fr", size="medium", edition="dnd5e-srd-5.2.1", registry=svc.registry,
                                                ctx=CallContext(view="gm", edition_id="dnd5e-srd-5.2.1", lang="fr"))
-        entities, patches = to_entities(draft, "universe/bench", "dnd5e-srd-5.2.1", "bench1")
+        entities, patches = to_entities(draft, "codex:universe/bench", "dnd5e-srd-5.2.1", "bench1")
         res.extra.update(draft=draft, warnings=warnings, entities=entities, patches=patches)
     except Exception as exc:  # noqa: BLE001
         res.error = f"{type(exc).__name__}: {str(exc)[:200]}"

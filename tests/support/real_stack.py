@@ -229,7 +229,8 @@ class Stack:
                                text=True, cwd=str(self.tmp), env=os.environ | self._env("codex", 0))
         if index.returncode != 0:  # sans index, search_lore répond « index_pending »
             raise RuntimeError("codex index-worker: " + (index.stdout + index.stderr)[-500:])
-        self.seed |= {"universe": UNIVERSE, "location": "location/rusty-flagon", "secret_location": "location/hidden-vault"}
+        self.seed |= {"universe": "codex:" + UNIVERSE,  # format du hub (référence inter-services)
+                      "location": "location/rusty-flagon", "secret_location": "location/hidden-vault"}
 
     def _seed_characters(self) -> None:
         """Un PJ (magicien niv. 1, choix valides du catalogue réel) créé PAR son joueur, état initialisé, blessé."""

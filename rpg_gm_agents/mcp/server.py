@@ -22,6 +22,7 @@ from rpg_gm_agents.api.errors import request_id_var
 from rpg_gm_agents.errors import GMError
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.tokens import _read_private
+from rpg_gm_agents.refs import UNIVERSE_REF_MAX
 
 TOOLS = {"service_info", "consult_arbiter", "consult_narrator", "suggest_scene", "generate_content"}
 MAX_WAIT = 30
@@ -169,12 +170,12 @@ def create_mcp(app_getter: Callable[[], Any] | None = None, *, transport: str = 
 
     @server.tool(description=(
         "Demander à l'ARCHITECTE D'UNIVERS de générer un BROUILLON de contenu (aperçu, lieux, factions, PNJ, scénario avec rencontres et "
-        "indices) pour un univers existant du codex. À appeler pour préparer une partie. Arguments : campaign_ref, universe_ref, "
-        "edition_id, instruction, lang, size (small|medium), wait_seconds (0 à 30 : attendre le brouillon). Résultat : job_id et "
+        "indices) pour un univers existant du codex. À appeler pour préparer une partie. Arguments : campaign_ref, universe_ref "
+        "(codex:universe/<slug> ; universe/<slug> accepté), edition_id, instruction, lang, size (small|medium), wait_seconds (0 à 30 : attendre le brouillon). Résultat : job_id et "
         "statut ; si le brouillon est prêt (draft, warnings, draft_hash). Le brouillon reste PRIVÉ au MJ créateur : il n'est JAMAIS écrit "
         "dans le codex par cet outil — la publication est une action humaine distincte (API REST, relecture obligatoire). Coût plafonné. "
         "Réservé au MJ (gm-agents:generate)."))
-    async def generate_content(campaign_ref: Annotated[str, Field(max_length=200)], universe_ref: Annotated[str, Field(max_length=200)],
+    async def generate_content(campaign_ref: Annotated[str, Field(max_length=200)], universe_ref: Annotated[str, Field(max_length=UNIVERSE_REF_MAX)],
                                edition_id: Annotated[str, Field(max_length=64)], instruction: Annotated[str, Field(min_length=3, max_length=2000)],
                                ctx: Context, lang: Lang = "en", size: Literal["small", "medium"] = "small",
                                wait_seconds: Annotated[int, Field(ge=0, le=MAX_WAIT)] = 0) -> CallToolResult:

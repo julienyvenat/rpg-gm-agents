@@ -15,7 +15,7 @@ import pytest
 from sqlmodel import Session, select
 
 from rpg_gm_agents import harness
-from rpg_gm_agents.db import MediaRequest, TurnEvent
+from rpg_gm_agents.db import GameSession, MediaRequest, TurnEvent
 from rpg_gm_agents.errors import UpstreamUnavailable
 from rpg_gm_agents.mcp_clients.backend import HttpMcpBackend
 from tests.support.real_stack import EDITION, Stack, StackUnavailable, missing_reason
@@ -148,6 +148,10 @@ def test_full_ai_turn_against_real_mcp_servers(stack, tmp_path, monkeypatch):
         return before, transcript, after, media, job
 
     before, transcript, after, media, job = asyncio.run(scenario())
+    # référence univers au format du hub (`codex:universe/aria`) : stockée telle quelle, le codex réel l'a lue en forme locale
+    assert script["universe_ref"] == "codex:universe/aria"
+    with Session(svc.engine) as ses:
+        assert {g.universe_ref for g in ses.exec(select(GameSession))} == {"codex:universe/aria"}
     evs = [[(e["event"], e["data"]) for e in t["events"]] for t in transcript]
     kinds = [[k for k, _ in t] for t in evs]
 

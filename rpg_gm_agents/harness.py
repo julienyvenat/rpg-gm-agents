@@ -16,6 +16,7 @@ from sqlmodel import Session
 
 from rpg_gm_agents.db import GameSession, make_engine
 from rpg_gm_agents.errors import ValidationFailed
+from rpg_gm_agents.refs import normalize_universe_ref
 from rpg_gm_agents.turns import TurnRequest, character_id
 
 
@@ -23,9 +24,13 @@ async def play_script(script: dict[str, Any], services, character_ids: list[str]
     """Joue `script["turns"]` dans une nouvelle session ; retourne la transcription (événements vus par le MJ)."""
     if not script.get("turns"):
         raise ValidationFailed("The script has no turns")
+    try:  # même règle que l'API : forme inter-services stockée, forme courte acceptée et normalisée
+        universe_ref = normalize_universe_ref(script.get("universe_ref", "codex:universe/harness"))
+    except ValueError as exc:
+        raise ValidationFailed(str(exc)) from None
     with Session(services.engine) as s:
         g = GameSession(campaign_ref=script.get("campaign_ref", "campaign/harness"),
-                        universe_ref=script.get("universe_ref", "universe/harness"),
+                        universe_ref=universe_ref,
                         edition_id=script.get("edition_id", "dnd5e-srd-5.2.1"), owner_sub="user/harness",
                         lang=script.get("lang", "en"), character_ids=character_ids,
                         character_names=dict(zip(character_ids, names)))

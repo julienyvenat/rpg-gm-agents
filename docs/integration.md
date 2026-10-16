@@ -28,7 +28,8 @@ un dossier temporaire (rien n'est écrit dans les dépôts frères) :
 | characters | `rpg_characters.cli serve` | dev, JWKS du hub, appartenance via le hub |
 | media | `tests/support/media_launcher.py` | fournisseur `fake-image` (aucun appel payant) |
 
-Seed (par les API des services, avec des jetons utilisateur du hub) : univers `universe/aria` + campagne liée + lieux
+Seed (par les API des services, avec des jetons utilisateur du hub) : univers `universe/aria` (côté codex ; la partie et le hub
+le désignent `codex:universe/aria`) + campagne liée + lieux
 (`location/rusty-flagon` public, `location/hidden-vault` MJ avec `GM_SECRET`) + autorisation de service du codex pour
 `service/gm-agents`, un magicien de niveau 1 (« Elarion ») créé par son joueur avec des choix calculés depuis le catalogue réel
 (`tests/support/creation_choices.py`), état initialisé puis blessé (5 PV sur 8).
@@ -84,8 +85,9 @@ Test 2 : les 3 serveurs à jetons refusent (sans jeton, mauvaise audience, jeton
 4. **media** exige du HTTPS pour l'appartenance hub (`HubMembership`) et pour l'URL JWKS même en développement (characters, codex et hub
    acceptent `http` loopback) : `media_launcher.py` contourne la première (le contrôle reste un vrai appel au hub), le JWKS passe par
    `MEDIA_JWKS_FILE`.
-5. **Format des références** : le hub et characters portent `codex:universe/aria`, gm-agents et le MCP codex `universe/aria` ; l'appelant
-   (hub/table) doit convertir avant `POST /sessions`.
+5. **Format des références** (résolu, tâche 16) : gm-agents accepte, stocke et renvoie `codex:universe/aria` comme le hub,
+   characters et table ; la forme courte `universe/aria` reste acceptée temporairement et est normalisée. Seul l'appel au codex
+   (MCP) utilise l'identifiant local `universe/aria`. Le scénario réel joue la partie avec la référence au format du hub.
 
 ## Non couvert
 

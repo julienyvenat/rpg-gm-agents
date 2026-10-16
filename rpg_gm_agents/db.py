@@ -7,8 +7,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import JSON, Column, UniqueConstraint, event
+from sqlalchemy import JSON, Column, UniqueConstraint, event, update
 from sqlmodel import Field, SQLModel, create_engine
+
+from rpg_gm_agents.logging_utils import log_event
 
 
 def utcnow() -> datetime:
@@ -176,4 +178,18 @@ def make_engine(url: str | None = None):
         def _fk(dbapi, _):  # clés étrangères actives en SQLite
             dbapi.execute("PRAGMA foreign_keys=ON")
     SQLModel.metadata.create_all(engine)
+    migrate_universe_refs(engine)
     return engine
+
+
+def migrate_universe_refs(engine) -> int:
+    """Migration de données explicite et idempotente (aucun changement de schéma) : les `universe_ref` stockés sous la forme
+    locale du codex `universe/<slug>` passent à la forme inter-services `codex:universe/<slug>`. Retourne le nombre de lignes."""
+    total = 0
+    with engine.begin() as conn:
+        for table in (GameSession.__table__, GenerationJob.__table__):
+            col = table.c.universe_ref
+            total += conn.execute(update(table).where(col.like("universe/%")).values(universe_ref="codex:" + col)).rowcount or 0
+    if total:
+        log_event("db.migrate", message="universe_ref -> codex:universe/<slug>", rows=total)
+    return total

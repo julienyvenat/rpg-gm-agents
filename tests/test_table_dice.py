@@ -98,6 +98,8 @@ def test_actual_api_turn_retry_consult_and_no_fallback(linked_stack, tmp_path, m
         response = client.post('/api/v1/sessions', headers=headers, json=creation)
         assert response.status_code == 201, response.text
         assert response.json()['table_session_id'] == stack.table_id
+        # forme courte (compatibilité) comparée à la forme inter-services de la table, puis normalisée
+        assert response.json()['universe_ref'] == 'codex:universe/aria'
         linked = client.get('/api/v1/sessions/' + response.json()['id'], headers=headers)
         assert linked.status_code == 200 and linked.json()['table_session_id'] == stack.table_id
         session_id = response.json()['id']

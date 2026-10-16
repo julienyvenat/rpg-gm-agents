@@ -108,7 +108,7 @@ class Env:
         return {"Authorization": f"Bearer {self.token(who, **kw)}"}
 
     def create_session(self, who="mj", **over):
-        body = {"campaign_ref": CAMPAIGN, "universe_ref": "universe/aria", "edition_id": "dnd5e-srd-5.2.1", "lang": "fr",
+        body = {"campaign_ref": CAMPAIGN, "universe_ref": "codex:universe/aria", "edition_id": "dnd5e-srd-5.2.1", "lang": "fr",
                 "character_refs": [f"characters:character/{self.pc}", f"characters:character/{self.pc2}"]}
         body.update(over)
         return self.client.post("/api/v1/sessions", json=body, headers=self.h(who))

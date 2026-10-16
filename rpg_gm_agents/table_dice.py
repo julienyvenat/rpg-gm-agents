@@ -12,6 +12,7 @@ from sqlmodel import SQLModel, Field, Session, select
 from rpg_gm_agents.dice import DiceRoller, Roll, EXPR, MAX_ROLLS_PER_TURN
 from rpg_gm_agents.errors import Conflict, UpstreamUnavailable, ValidationFailed, ConfigError
 from rpg_gm_agents.mcp_clients.backend import HttpMcpBackend
+from rpg_gm_agents.refs import same_universe
 
 
 class TableLink(SQLModel, table=True):
@@ -127,7 +128,7 @@ class TableDice:
     async def verify_link(self, table_id, campaign, universe, edition):
         data = await self.call('get_table_state', {'session_id': table_id})
         if (data.get('session_id') != table_id or data.get('campaign_ref') != campaign
-                or data.get('universe_ref', '').removeprefix('codex:') != universe.removeprefix('codex:')
+                or not same_universe(data.get('universe_ref'), universe)
                 or data.get('edition_id') != edition or data.get('session_state') != 'running'):
             raise ValidationFailed('Table context mismatch')
 

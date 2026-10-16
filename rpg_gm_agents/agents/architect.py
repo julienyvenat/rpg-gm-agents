@@ -18,6 +18,7 @@ from rpg_gm_agents.llm.budget import TurnBudget
 from rpg_gm_agents.llm.client import LLMClient
 from rpg_gm_agents.llm.types import Message
 from rpg_gm_agents.mcp_clients.registry import CallContext, ToolRegistry
+from rpg_gm_agents.refs import codex_universe_id
 
 SIZES = {"small": dict(locations=4, npcs=5, factions=2, acts=2, scenes=3),
          "medium": dict(locations=8, npcs=10, factions=4, acts=3, scenes=4)}
@@ -379,7 +380,7 @@ def to_entities(draft: dict[str, Any], universe_ref: str, edition: str, suffix: 
     """
     sfx = f"-{suffix}" if suffix else ""
     pid = lambda kind, key: f"{kind}/{key}{sfx}"  # noqa: E731
-    base = {"universe_id": universe_ref, "visibility": "gm", "tags": [TAG], "sources": []}  # brouillon : MJ seulement
+    base = {"universe_id": codex_universe_id(universe_ref), "visibility": "gm", "tags": [TAG], "sources": []}  # brouillon : MJ seulement
     out: list[tuple[str, dict[str, Any]]] = []
     patches: list[tuple[str, dict[str, Any]]] = []
 

@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy import func
 from sqlmodel import Session, select
 
@@ -21,6 +21,7 @@ from rpg_gm_agents.errors import Conflict, Forbidden, GMError, NotFound, Upstrea
 from rpg_gm_agents.mcp_clients.tokens import unverified_claims
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
+from rpg_gm_agents.refs import UNIVERSE_REF_MAX, normalize_universe_ref
 from rpg_gm_agents.services import Services
 from rpg_gm_agents.table_dice import TableLink
 from sqlalchemy.exc import IntegrityError
@@ -28,9 +29,12 @@ from rpg_gm_agents.turns import TurnRequest, character_id
 
 MAX_OPEN_SESSIONS = 5
 CAMPAIGN = r"^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$"
-UNIVERSE = r"^universe/[a-z0-9]+(?:[_-][a-z0-9]+)*$"
 EDITION = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 CHAR_REF = r"^(?:characters:)?character/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+
+# `codex:universe/<slug>` (forme stockée et renvoyée) ; `universe/<slug>` accepté temporairement et normalisé.
+UniverseRef = Annotated[str, Field(max_length=UNIVERSE_REF_MAX), AfterValidator(normalize_universe_ref)]
 
 
 class Strict(BaseModel):
@@ -40,7 +44,7 @@ class Strict(BaseModel):
 class SessionCreate(Strict):
     table_session_id: Optional[uuid.UUID] = None
     campaign_ref: str = Field(pattern=CAMPAIGN)
-    universe_ref: str = Field(pattern=UNIVERSE)
+    universe_ref: UniverseRef
     edition_id: str = Field(pattern=EDITION)
     lang: Literal["en", "fr"] = "en"
     character_refs: list[str] = Field(min_length=1, max_length=12)
@@ -113,7 +117,7 @@ class ConsultNarrator(ConsultBase):
 
 class GenerateBody(Strict):
     campaign_ref: str = Field(pattern=CAMPAIGN)
-    universe_ref: str = Field(pattern=UNIVERSE)
+    universe_ref: UniverseRef
     edition_id: str = Field(pattern=EDITION)
     instruction: str = Field(min_length=3, max_length=2000)
     lang: Literal["en", "fr"] = "en"

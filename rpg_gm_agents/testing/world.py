@@ -145,7 +145,7 @@ class World:
 
     def ctx(self, *pcs: str, view="player", turn_id="turn-1", **kw) -> CallContext:
         return CallContext(view=view, session_id="sess-1", turn_id=turn_id, campaign_ref="campaign/demo",
-                           universe_ref="universe/aria", edition_id=EDITION, lang="en",
+                           universe_ref="codex:universe/aria", edition_id=EDITION, lang="en",
                            character_ids=frozenset(pcs), **kw)
 
 

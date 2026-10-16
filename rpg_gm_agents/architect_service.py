@@ -18,6 +18,7 @@ from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.backend import ToolResult
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
+from rpg_gm_agents.refs import normalize_universe_ref
 
 MAX_DRAFT_BYTES = 120_000
 ERROR_STATUS = {"forbidden": 403, "not_found": 404, "validation_error": 422, "conflict": 409}
@@ -50,6 +51,10 @@ class ArchitectService:
               instruction: str) -> GenerationJob:
         if size not in SIZES:
             raise ValidationFailed("Unknown size")
+        try:
+            universe_ref = normalize_universe_ref(universe_ref)
+        except ValueError as exc:
+            raise ValidationFailed(str(exc)) from None
         cfg = self.s.settings
         with Session(self.s.engine) as db:
             running = db.exec(select(func.count()).select_from(GenerationJob).where(

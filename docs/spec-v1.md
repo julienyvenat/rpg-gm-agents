@@ -70,6 +70,23 @@ renvoie les événements enregistrés sans relancer le LLM ni réappliquer
 d'effet. La session porte `campaign_ref`, `universe_ref`, `edition_id`,
 un état (`open`/`closed`) et son budget.
 
+**Référence univers** (convention inter-services, `<service>:<type>/<slug>`) :
+`universe_ref` est stocké et renvoyé partout (sessions, jobs d'architecte, vues,
+média) sous la forme `codex:universe/<slug>`, comme hub, characters et table.
+Toutes les entrées (REST `POST /sessions` et `POST /generate/universe`, MCP
+`generate_content`, harnais/banc) l'acceptent ; la forme locale du codex
+`universe/<slug>` reste acceptée **temporairement** et est normalisée à
+l'entrée. Refus explicites (422 / `validation_error`) : autre service
+(`rules:universe/x`), autre type (`codex:npc/x`), slug invalide, plus de
+128 caractères. L'identifiant local `universe/<slug>` n'est produit qu'au
+moment d'appeler le codex (argument `universe_id` des outils codex et
+`EntityCreate.universe_id` de la publication), en un point unique
+(`refs.codex_universe_id`) ; une réponse du codex portant un autre
+`universe_id` est refusée (`codex_universe_mismatch`). La liaison à une table
+compare les formes normalisées. Au démarrage, une migration de données
+idempotente réécrit les `universe_ref` courts déjà en base
+(`game_session`, `generation_job`).
+
 ### 3.2 Événements émis (SSE, `text/event-stream`)
 
 Chaque événement : `id` (séquence du tour), `event`, `data` JSON. Ordre

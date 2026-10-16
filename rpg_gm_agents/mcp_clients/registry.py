@@ -18,6 +18,7 @@ from rpg_gm_agents.llm.types import ToolSpec
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.backend import ToolBackend, ToolResult
 from rpg_gm_agents.mcp_clients.tokens import VIEWS, TokenProvider
+from rpg_gm_agents.refs import codex_universe_id, foreign_universe_ids
 
 ENGINE = "engine"  # le code du service (pas un LLM) : effets, médias, publication
 LLM_ROLES = ("router", "arbiter", "narrator", "director", "architect")
@@ -117,13 +118,18 @@ class CallContext:
     session_id: str = ""
     turn_id: str = ""
     campaign_ref: str | None = None
-    universe_ref: str | None = None
+    universe_ref: str | None = None  # forme inter-services `codex:universe/<slug>`
     edition_id: str | None = None
     lang: str = "en"
     roller: Any = field(default=None, repr=False)  # DiceRoller du tour (outil local roll_dice)
     character_ids: frozenset[str] | None = None  # PJ de la session ; None : aucun accès à une fiche
     user_tokens: dict[str, str] = field(default_factory=dict, repr=False)  # audience -> jeton de l'utilisateur
     request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+
+    @property
+    def codex_universe_id(self) -> str | None:
+        """Identifiant local du codex (`universe/<slug>`), seulement pour l'argument `universe_id` d'un outil codex."""
+        return codex_universe_id(self.universe_ref)
 
 
 @dataclass
@@ -147,8 +153,8 @@ def _obj(props: dict[str, Any], required: list[str] | None = None) -> dict[str, 
 _S, _I = {"type": "string", "maxLength": 500}, {"type": "integer"}
 _PAGE = {"limit": {"type": "integer", "minimum": 1, "maximum": 50}, "offset": {"type": "integer", "minimum": 0}}
 _RULES_INJECT = {"edition": "edition_id", "lang": "lang"}
-_CODEX_INJECT = {"universe_id": "universe_ref", "campaign_ref": "campaign_ref", "lang": "lang"}
-_CODEX_WRITE_INJECT = {"universe_id": "universe_ref", "campaign_ref": "campaign_ref"}
+_CODEX_INJECT = {"universe_id": "codex_universe_id", "campaign_ref": "campaign_ref", "lang": "lang"}
+_CODEX_WRITE_INJECT = {"universe_id": "codex_universe_id", "campaign_ref": "campaign_ref"}
 _ARB = ("arbiter",)
 
 CATALOG: tuple[ToolDef, ...] = (
@@ -312,6 +318,10 @@ class ToolRegistry:
                 else:
                     token = await self._tokens.token(d.audience, [d.scope], view=view)
                 res = await backend.call(d.name, args, token=token, request_id=ctx.request_id)
+                if (d.service == "codex" and res.ok and args.get("universe_id")
+                        and foreign_universe_ids(res.data, args["universe_id"])):
+                    error_code = "codex_universe_mismatch"  # le codex doit répondre pour l'univers demandé
+                    return ToolResult(False, {"error": {"code": error_code}}, error_code)
                 if d.audience_view and view == "player" and res.ok:
                     res = ToolResult(True, scrub_for_players(res.data) or {})
             ok, error_code = res.ok, res.error_code
