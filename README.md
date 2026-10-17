@@ -44,6 +44,12 @@ Comportements depuis la migration (tâche rpg-kit 05) :
   `token_unavailable` (absent), `token_file_insecure`, `token_file_too_large` (avant : tronqué à 20 000 caractères),
   `token_file_invalid` (vide ou non ASCII ; avant : vide = `token_unavailable`).
 
+## Journaux
+JSON sur stderr, un événement par ligne (`timestamp` UTC en `Z`, `level`, `service`, `event`, `message`) : le message est
+fixe par événement (`logging_utils.MESSAGES`), jamais le texte libre d'un enregistrement ; champs en liste blanche.
+Tout autre enregistrement (bibliothèques, uvicorn via `LOG_CONFIG`) devient `library_event` / « Library event », comme
+dans codex et media.
+
 ## Harnais de partie scriptée
 
 ```sh

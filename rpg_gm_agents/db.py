@@ -191,5 +191,5 @@ def migrate_universe_refs(engine) -> int:
             col = table.c.universe_ref
             total += conn.execute(update(table).where(col.like("universe/%")).values(universe_ref="codex:" + col)).rowcount or 0
     if total:
-        log_event("db.migrate", message="universe_ref -> codex:universe/<slug>", rows=total)
+        log_event("db.migrate", rows=total)  # universe_ref -> codex:universe/<slug>
     return total

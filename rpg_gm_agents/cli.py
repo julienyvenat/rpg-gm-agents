@@ -32,7 +32,9 @@ def main(argv: list[str] | None = None) -> int:
         except GMError as exc:  # configuration invalide : message net, code de sortie 2, pas de traceback
             print(f"rpg-gm-agents: {exc.message} ({exc.reason})", file=sys.stderr)
             return 2
-        uvicorn.run(app, host=args.host, port=args.port, access_log=False)  # journal applicatif JSON : pas de log d'accès brut
+        from rpg_gm_agents.logging_utils import LOG_CONFIG
+        # journal applicatif JSON : pas de log d'accès brut, journaux uvicorn au même format (messages fixes)
+        uvicorn.run(app, host=args.host, port=args.port, log_config=LOG_CONFIG, access_log=False)
     elif args.cmd == "mcp":
         from rpg_gm_agents.mcp.server import create_mcp
         create_mcp(transport="stdio").run("stdio")
