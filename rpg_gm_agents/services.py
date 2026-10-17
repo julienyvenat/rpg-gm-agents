@@ -10,7 +10,7 @@ from sqlmodel import Session
 from rpg_gm_agents.agents.arbiter import Arbiter, register_dice_tool
 from rpg_gm_agents.agents.director import MediaDirector
 from rpg_gm_agents.agents.narrator import Narrator
-from rpg_gm_agents.auth import Authenticator, HubMembership, JwksProvider, StaticMembership
+from rpg_gm_agents.auth import Authenticator, HubMembership, StaticMembership, make_jwks_cache
 from rpg_gm_agents.config import Settings
 from rpg_gm_agents.db import ToolTraceRow, make_engine
 from rpg_gm_agents.errors import ConfigError
@@ -60,27 +60,26 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     e = os.environ if env is None else env
     settings = settings or Settings.from_env(e)
     production = settings.env == "production"
+    development = settings.env == "dev"
     tokens = tokens or _token_provider(e, settings)
     if backends is None:
         backends = {s: HttpMcpBackend(e[f"{s.upper()}_MCP_URL"]) for s in SERVICES if e.get(f"{s.upper()}_MCP_URL")}
     if membership is None:
         if e.get("GM_AGENTS_HUB_URL"):
-            membership = HubMembership(e["GM_AGENTS_HUB_URL"], tokens)
+            membership = HubMembership(e["GM_AGENTS_HUB_URL"], tokens, development=development)
         elif production:
             raise ConfigError("GM_AGENTS_HUB_URL is required in production", reason="hub_required")
         else:
             membership = StaticMembership()  # dev : aucune appartenance → les actions d'écriture sont refusées
     if auth is None:
         issuer = e.get("GM_AGENTS_ISSUER") or e.get("GM_AGENTS_HUB_URL")
-        jwks = None
-        if e.get("GM_AGENTS_JWKS_FILE") or e.get("GM_AGENTS_JWKS_URL"):
-            jwks = JwksProvider(url=e.get("GM_AGENTS_JWKS_URL"), file=e.get("GM_AGENTS_JWKS_FILE"),
-                                allow_loopback_http=settings.env == "dev")
-        elif e.get("GM_AGENTS_HUB_URL"):
-            jwks = JwksProvider(url=e["GM_AGENTS_HUB_URL"].rstrip("/") + "/.well-known/jwks.json",
-                                allow_loopback_http=settings.env == "dev")
-        dev = settings.env == "dev" and bool(issuer) and issuer.startswith("urn:rpg:dev:")
-        auth = Authenticator(jwks, issuer=issuer, development=dev)
+        url, file = e.get("GM_AGENTS_JWKS_URL"), e.get("GM_AGENTS_JWKS_FILE")
+        if not url and not file and e.get("GM_AGENTS_HUB_URL"):
+            url = e["GM_AGENTS_HUB_URL"].rstrip("/") + "/.well-known/jwks.json"
+        # rpg-kit : fichier JWKS et HTTP loopback refusés hors dev (ConfigError au démarrage) ; l'issuer de dev
+        # `urn:rpg:dev:` n'est accepté qu'en dev, et toujours comparé à l'identique à l'issuer configuré.
+        jwks = make_jwks_cache(url=url, file=file, development=development) if url or file else None
+        auth = Authenticator(jwks, issuer=issuer)
     engine = engine or make_engine()
     llm = llm or make_client(settings)
 

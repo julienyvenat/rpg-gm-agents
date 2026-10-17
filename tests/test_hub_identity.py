@@ -11,7 +11,7 @@ import pytest
 
 from rpg_gm_agents.errors import UpstreamUnavailable
 from rpg_gm_agents.mcp_clients.tokens import HubTokenProvider
-from rpg_gm_agents.security import InvalidIdentity, verify_token
+from rpg_kit.identity import InvalidIdentity, verify_token
 
 HUB_SRC = Path(__file__).resolve().parents[2] / "rpg-hub"
 pytestmark = pytest.mark.skipif(not (HUB_SRC / "rpg_hub").exists(), reason="sources de rpg-hub introuvables")

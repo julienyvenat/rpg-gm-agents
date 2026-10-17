@@ -1,21 +1,35 @@
 """Jetons de service sortants : un jeton dédié par audience (contrat d'identité), jamais en log."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
-import os
-import stat
 import time
+import uuid
 from pathlib import Path
-from typing import Mapping, Protocol, Sequence
+from typing import Any, Mapping, Protocol, Sequence
 
 from urllib.parse import urlsplit
 
 import httpx
+from rpg_kit.secrets import PrivateFileError, read_token_file
 
-from rpg_gm_agents.errors import ConfigError, UpstreamUnavailable
+from rpg_gm_agents.api.errors import request_id_var
+from rpg_gm_agents.errors import ConfigError, GMError, UpstreamUnavailable
 
 VIEWS = ("gm", "player")
+MAX_HUB_RESPONSE_BYTES = 16384  # même borne que rpg_kit.hub
+
+
+def outgoing_request_id() -> str:
+    """X-Request-ID d'un appel sortant : celui de la requête en cours s'il est un UUID valide, sinon un UUID neuf."""
+    rid = request_id_var.get()
+    try:
+        if rid and str(uuid.UUID(rid)) == rid.lower():
+            return rid
+    except ValueError:
+        pass
+    return str(uuid.uuid4())
 
 
 class TokenProvider(Protocol):
@@ -53,33 +67,30 @@ class StaticTokenProvider:
         return t
 
 
-def _read_private(path: Path) -> str:
-    """Ouvre sans suivre de lien, vérifie sur le descripteur (pas de TOCTOU) : fichier régulier, à nous, 600."""
+def read_service_token(path: str | Path) -> str:
+    """Jeton depuis un fichier privé via `rpg_kit.secrets.read_token_file` (dossier parent sûr, fichier régulier 600/400
+    à nous, sans lien, ≤ 16 Kio, ASCII sans espace interne). La raison rpg-kit est conservée dans l'erreur du service."""
     try:
-        dir_st = os.stat(path.parent)
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except FileNotFoundError:
-        raise UpstreamUnavailable("No service token for this audience", reason="token_unavailable") from None
-    except OSError:  # lien symbolique (ELOOP), droits, etc.
-        raise ConfigError("Service token file must be a private regular file", reason="token_file_insecure") from None
-    try:
-        st = os.fstat(fd)
-        if (not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077 or st.st_uid != os.geteuid()
-                or dir_st.st_mode & 0o002):
-            raise ConfigError("Service token file must be a private regular file", reason="token_file_insecure")
-        with os.fdopen(fd, "r", closefd=False) as f:
-            token = f.read(20_000).strip()
-    finally:
-        os.close(fd)
-    if not token:
-        raise UpstreamUnavailable("No service token for this audience", reason="token_unavailable")
-    return token
+        return read_token_file(path)
+    except PrivateFileError as exc:
+        raise _token_file_error(exc.reason) from None
+
+
+def _token_file_error(reason: str) -> GMError:
+    if reason == "missing":
+        return UpstreamUnavailable("No service token for this audience", reason="token_unavailable")
+    if reason == "too_large":
+        return ConfigError("Service token file is too large", reason="token_file_too_large")
+    if reason == "invalid":  # vide (rotation en cours) ou contenu non ASCII / espace interne
+        return UpstreamUnavailable("Service token file is empty or invalid", reason="token_file_invalid")
+    return ConfigError("Service token file must be a private regular file", reason="token_file_insecure")
 
 
 class FileTokenProvider:
     """Dossier privé : `<audience>.token` (vue MJ) et `<audience>.player.token` (vue joueur, sans délégation MJ).
 
-    Rechargé à chaque appel (jetons de 5 min renouvelés par un script). Mode 600 exigé, liens refusés.
+    Rechargé à chaque appel (jetons de 5 min renouvelés par un script). Lecture stricte par rpg_kit.secrets : mode 600/400,
+    propriétaire = processus, liens refusés, dossier non modifiable par le groupe ou les autres.
     """
 
     def __init__(self, directory: str | Path, *, env: str = "dev"):
@@ -89,7 +100,7 @@ class FileTokenProvider:
         if view not in VIEWS or "/" in audience or ".." in audience:
             raise ConfigError("Invalid token request", reason="bad_token_request")
         path = self._dir / (f"{audience}.token" if view == "gm" else f"{audience}.player.token")
-        token = _read_private(path)
+        token = read_service_token(path)
         _refuse_dev_in_production(token, self._env)
         return token
 
@@ -113,7 +124,8 @@ class HubTokenProvider:
             raise ConfigError("The hub URL must be https", reason="hub_url_insecure")  # le secret part dans la requête
         self._url = hub_url.rstrip("/")
         self._service, self._secret, self._env = service, secret, env
-        self._http = client or httpx.AsyncClient(timeout=timeout, trust_env=False)
+        self._timeout = timeout
+        self._http = client or httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False)
         self._cache: dict[tuple[str, tuple[str, ...]], tuple[str, float]] = {}
 
     def __repr__(self) -> str:
@@ -127,15 +139,35 @@ class HubTokenProvider:
         cached = self._cache.get(key)
         if cached and cached[1] - 30 > time.monotonic():
             return cached[0]
+        payload = {"service": self._service, "secret": self._secret, "audience": audience, "scopes": sorted(scopes)}
         try:
-            r = await self._http.post(f"{self._url}/api/v1/auth/service-token", json={
-                "service": self._service, "secret": self._secret, "audience": audience, "scopes": sorted(scopes)})
-            data = r.json() if r.status_code == 200 else {}
-        except (httpx.HTTPError, ValueError):
+            data = await asyncio.wait_for(self._post(payload), self._timeout)  # délai total, pas seulement par lecture
+        except (httpx.HTTPError, ValueError, asyncio.TimeoutError):
             raise UpstreamUnavailable(reason="hub_unavailable") from None
+        if not isinstance(data, dict):
+            data = {}
         token, ttl = data.get("access_token"), data.get("expires_in")
         if not isinstance(token, str) or not isinstance(ttl, int):
             raise UpstreamUnavailable("The hub refused to issue a service token", reason="token_unavailable")
         _refuse_dev_in_production(token, self._env)
         self._cache[key] = (token, time.monotonic() + max(0, min(ttl, 300)))
         return token
+
+    async def _post(self, payload: dict[str, Any]) -> Any:
+        """POST borné : 200 seul (sinon None), réponse non compressée de MAX_HUB_RESPONSE_BYTES au plus, X-Request-ID."""
+        headers = {"Accept": "application/json", "Accept-Encoding": "identity", "X-Request-ID": outgoing_request_id()}
+        async with self._http.stream("POST", f"{self._url}/api/v1/auth/service-token", json=payload,
+                                     headers=headers) as r:
+            if r.status_code != 200:
+                return None
+            if r.headers.get("content-encoding", "identity").strip().lower() != "identity":
+                raise ValueError("encoded response")
+            length = r.headers.get("content-length")
+            if length is not None and (not length.strip().isdigit() or int(length) > MAX_HUB_RESPONSE_BYTES):
+                raise ValueError("response too large")
+            body = bytearray()
+            async for chunk in r.aiter_bytes():
+                body.extend(chunk)
+                if len(body) > MAX_HUB_RESPONSE_BYTES:  # plafonné pendant la lecture, pas après
+                    raise ValueError("response too large")
+        return json.loads(bytes(body))

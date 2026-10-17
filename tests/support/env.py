@@ -5,7 +5,7 @@ import uuid
 from fastapi.testclient import TestClient
 
 from rpg_gm_agents.api.app import create_app
-from rpg_gm_agents.auth import Authenticator, JwksProvider, StaticMembership
+from rpg_gm_agents.auth import Authenticator, StaticMembership, make_jwks_cache
 from rpg_gm_agents.config import Limits, Settings
 from rpg_gm_agents.db import make_engine
 from rpg_gm_agents.llm.client import LLMClient
@@ -82,7 +82,7 @@ class Env:
         self.services = build_services(
             settings=self.settings, llm=LLMClient(self.provider, self.settings), backends=backends, tokens=tokens,
             membership=self.membership, engine=make_engine("sqlite://"), enable_planned=planned,
-            auth=Authenticator(JwksProvider(file=self.jwks_file), issuer=ISSUER, development=True), **svc_kw)
+            auth=Authenticator(make_jwks_cache(file=self.jwks_file, development=True), issuer=ISSUER), **svc_kw)
         self.app = create_app(self.services)
         self.client = TestClient(self.app)
         self.client.__enter__()  # boucle persistante : les tâches de fond (médias) survivent entre les requêtes

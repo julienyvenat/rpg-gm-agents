@@ -10,7 +10,7 @@ import pytest
 
 from rpg_gm_agents import harness
 from rpg_gm_agents.agents.router import SYSTEM, PlayerIntent, classify
-from rpg_gm_agents.auth import (Authenticator, HubMembership, JwksProvider, Principal, StaticMembership,
+from rpg_gm_agents.auth import (Authenticator, HubMembership, Principal, StaticMembership, make_jwks_cache,
                                 require_member)
 from rpg_gm_agents.config import Limits, Settings
 from rpg_gm_agents.errors import (ConfigError, Forbidden, InvalidModelOutput, NotFound, Unauthorized,
@@ -107,33 +107,40 @@ def test_cli_play_fake_runs_end_to_end():
 
 
 # ---------- JWKS ----------
-def test_jwks_provider_cache_refresh_limit_and_https():
+def test_jwks_cache_refresh_limit_and_https():
+    from starlette.requests import Request
+    from tests.support.identity import TestIssuer
+    issuer, stranger = TestIssuer(), TestIssuer()
     n = []
 
     def handler(request):
         n.append(1)
-        return httpx.Response(200, json={"keys": [{"kid": "a"}]})
+        return httpx.Response(200, json=issuer.jwks)
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    def req(token):
+        return Request({"type": "http", "headers": [(b"authorization", f"Bearer {token}".encode())]})
 
     async def go():
-        j = JwksProvider(url="https://hub.test/.well-known/jwks.json", client=client)
-        await j.get()
-        await j.get()
-        await j.get(force=True)  # trop tôt pour un rafraîchissement : le cache sert (limite 1 / 30 s)
+        a = Authenticator(make_jwks_cache(url="https://hub.test/.well-known/jwks.json",
+                                          transport=httpx.MockTransport(handler)), issuer="https://hub.test")
+        await a.principal(req(issuer.mint(iss="https://hub.test")))
+        await a.principal(req(issuer.mint(iss="https://hub.test")))
+        with pytest.raises(Unauthorized):  # kid inconnu trop tôt : pas de rafraîchissement (limite 1 / 30 s)
+            await a.principal(req(stranger.mint(iss="https://hub.test")))
         return len(n)
 
     assert run(go()) == 1
-    with pytest.raises(ValueError):
-        JwksProvider(url="http://evil.example/jwks")
-    big = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b"x" * 70_000)))
-    with pytest.raises(UpstreamUnavailable):
-        run(JwksProvider(url="https://hub.test/j", client=big).get())
-    many = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"keys": [{}] * 9})))
-    with pytest.raises(UpstreamUnavailable):
-        run(JwksProvider(url="https://hub.test/j", client=many).get())
-    with pytest.raises(UpstreamUnavailable):
-        run(JwksProvider().get())
+    with pytest.raises(ConfigError):
+        make_jwks_cache(url="http://evil.example/jwks")
+    token = issuer.mint(iss="https://hub.test")
+    for body in (b"x" * 70_000, json.dumps({"keys": [issuer.jwks["keys"][0]] * 9}).encode()):
+        a = Authenticator(make_jwks_cache(url="https://hub.test/j",
+                                          transport=httpx.MockTransport(lambda r, body=body: httpx.Response(200, content=body))),
+                          issuer="https://hub.test")
+        with pytest.raises(Unauthorized):  # trop grand / plus de 8 clés : aucune clé utilisable
+            run(a.principal(req(token)))
+    with pytest.raises(ConfigError):
+        make_jwks_cache()
 
 
 # ---------- appartenance au hub ----------

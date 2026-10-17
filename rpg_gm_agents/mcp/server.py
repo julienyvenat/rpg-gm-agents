@@ -21,7 +21,7 @@ from pydantic import Field
 from rpg_gm_agents.api.errors import request_id_var
 from rpg_gm_agents.errors import GMError
 from rpg_gm_agents.logging_utils import log_event
-from rpg_gm_agents.mcp_clients.tokens import _read_private
+from rpg_gm_agents.mcp_clients.tokens import read_service_token
 from rpg_gm_agents.refs import UNIVERSE_REF_MAX
 
 TOOLS = {"service_info", "consult_arbiter", "consult_narrator", "suggest_scene", "generate_content"}
@@ -78,7 +78,7 @@ class RestBridge:
     def _token(self, ctx: Context) -> str | None:
         if self.transport == "stdio":
             try:
-                return _read_private(__import__("pathlib").Path(os.environ["RPG_TOKEN_FILE"]))
+                return read_service_token(os.environ["RPG_TOKEN_FILE"])  # rpg_kit.secrets : lecture stricte
             except (KeyError, GMError):
                 return None
         req = self._request(ctx)

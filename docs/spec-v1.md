@@ -243,9 +243,11 @@ sur REST et MCP (logique partagée).
 ## 8. Identité et autorisation
 
 Tous les contrôles ci-dessous sont implémentés dans `rpg_gm_agents/auth.py` et `api/routes.py` : JWT RS256 d'audience
-`rpg-gm-agents` (module de référence copié), JWKS HTTPS ou fichier (cache 5 min, 1 rafraîchissement / 30 s), jeton **utilisateur**
+`rpg-gm-agents` vérifié par la bibliothèque partagée rpg-kit (`rpg_kit.jwks.AsyncJwksCache` : JWKS HTTPS, fichier en dev seulement,
+TTL strict de 5 min même pendant une panne, rafraîchissement seulement sur `kid` inconnu, 1 / 30 s ; aucune clé utilisable =
+401), jeton **utilisateur**
 exigé sur les tours (un jeton machine reçoit 403), scope exact `gm-agents:turn`, rôle de campagne tiré des claims puis
-**appartenance courante vérifiée au hub** (`GET /api/v1/identity/check`, jeton `hub:membership`) pour toute écriture ; hub
+**appartenance courante vérifiée au hub** (`GET /api/v1/identity/check` via `rpg_kit.hub`, jeton `hub:membership`) pour toute écriture ; hub
 indisponible = 503, jamais d'autorisation par défaut ; une lecture se contente des claims. Un joueur prouve la propriété de son PJ
 avec l'en-tête `X-Characters-Token` (son JWT d'audience `rpg-characters`, transmis tel quel à characters qui renvoie la vue
 complète au seul propriétaire) ; sans cet en-tête ou pour un PJ qui n'est pas le sien : 404.

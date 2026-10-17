@@ -1,25 +1,24 @@
-"""Authentification JWT (RS256, audience rpg-gm-agents) et vérifications d'appartenance courante au hub."""
+"""Authentification JWT (RS256, audience rpg-gm-agents) et vérifications d'appartenance courante au hub.
+
+La vérification des jetons, le cache JWKS et l'appel identity-check au hub viennent de rpg-kit (`rpg_kit.jwks`,
+`rpg_kit.hub`) ; restent ici les dépendances du service : Principal, scopes, erreurs et règles d'appartenance.
+"""
 from __future__ import annotations
 
-import json
-import os
 import time
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
-from urllib.parse import urlsplit
+from typing import Any, Callable
 
-import httpx
 from fastapi import Request
+from rpg_kit.hub import AsyncHubClient, HubUnavailable
+from rpg_kit.identity import InvalidIdentity
+from rpg_kit.jwks import AsyncJwksCache
 
-from rpg_gm_agents.errors import Forbidden, NotFound, Unauthorized, UpstreamUnavailable
+from rpg_gm_agents.api.errors import request_id_var
+from rpg_gm_agents.errors import ConfigError, Forbidden, NotFound, Unauthorized, UpstreamUnavailable
 from rpg_gm_agents.mcp_clients.tokens import TokenProvider
-from rpg_gm_agents.security import InvalidIdentity, verify_token
 
 AUDIENCE = "rpg-gm-agents"
-JWKS_TTL = 300.0
-JWKS_MIN_REFRESH = 30.0
-MAX_JWKS_BYTES = 64 * 1024
 
 
 @dataclass
@@ -42,119 +41,68 @@ class Principal:
             raise Forbidden("Missing scope")
 
 
-class JwksProvider:
-    """JWKS : fichier local (dev) ou URL HTTPS (cache 5 min, 1 rafraîchissement forcé / 30 s, échec mis en pause 10 s).
-
-    `allow_loopback_http` (dev seulement) autorise http://localhost, http://127.0.0.1 et http://[::1] : le nom d'hôte est
-    comparé exactement (jamais par préfixe).
-    """
-
-    def __init__(self, *, url: str | None = None, file: str | None = None, client: httpx.AsyncClient | None = None,
-                 allow_loopback_http: bool = False):
-        self._url, self._file, self._client = url, file, client
-        self._cache: dict[str, Any] | None = None
-        self._at = 0.0
-        self._last_refresh = 0.0
-        self._down_until = 0.0
-        if url:
-            parts = urlsplit(url)
-            loopback = parts.hostname in ("localhost", "127.0.0.1", "::1")
-            if (parts.scheme not in ("https", "http") or not parts.hostname or parts.username or parts.password
-                    or (parts.scheme == "http" and not (loopback and allow_loopback_http))):
-                raise ValueError("JWKS URL must be https")
-
-    def _http(self) -> httpx.AsyncClient:
-        if self._client is None:
-            self._client = httpx.AsyncClient(timeout=5, follow_redirects=False, trust_env=False)  # réutilisé, jamais recréé
-        return self._client
-
-    async def aclose(self) -> None:
-        if self._client is not None:
-            await self._client.aclose()
-
-    async def get(self, *, force: bool = False) -> dict[str, Any]:
-        now = time.monotonic()
-        if self._cache is not None and not force and now - self._at < JWKS_TTL:
-            return self._cache
-        if force and self._cache is not None and now - self._last_refresh < JWKS_MIN_REFRESH:
-            return self._cache
-        if now < self._down_until:  # source en panne : pas de nouvelle tentative à chaque requête
-            if self._cache is not None:
-                return self._cache
-            raise UpstreamUnavailable("Identity keys unavailable", reason="jwks_unavailable")
-        self._last_refresh = now
-        try:
-            if self._file:
-                data = json.loads(Path(self._file).read_text())
-            elif self._url:
-                body = bytearray()
-                async with self._http().stream("GET", self._url) as r:
-                    if r.status_code != 200:
-                        raise ValueError("bad jwks response")
-                    async for chunk in r.aiter_bytes():
-                        body.extend(chunk)
-                        if len(body) > MAX_JWKS_BYTES:  # plafonné pendant la lecture, pas après
-                            raise ValueError("jwks too large")
-                data = json.loads(bytes(body))
-            else:
-                raise ValueError("no jwks configured")
-            if not isinstance(data, dict) or not isinstance(data.get("keys"), list) or len(data["keys"]) > 8:
-                raise ValueError("bad jwks")
-        except Exception:  # noqa: BLE001
-            self._down_until = now + 10.0
-            if self._cache is not None and now - self._at < JWKS_TTL:
-                return self._cache
-            raise UpstreamUnavailable("Identity keys unavailable", reason="jwks_unavailable") from None
-        self._cache, self._at = data, now
-        return data
+def make_jwks_cache(*, url: str | None = None, file: str | None = None, development: bool = False,
+                    transport: Any = None, clock: Callable[[], float] | None = None) -> AsyncJwksCache:
+    """Cache JWKS rpg-kit (contrat identity-v1 : HTTPS, 5 s, 64 Kio, 1 à 8 clés, TTL strict de 300 s, rafraîchissement
+    seulement sur `kid` inconnu, 1 / 30 s). Fichier JWKS et HTTP loopback seulement en développement.
+    Une configuration invalide est une ConfigError (refus de démarrer), jamais un ValueError brut."""
+    if bool(url) == bool(file):
+        raise ConfigError("Configure either GM_AGENTS_JWKS_URL or GM_AGENTS_JWKS_FILE", reason="jwks_misconfigured")
+    if file and not development:
+        raise ConfigError("GM_AGENTS_JWKS_FILE is only allowed in development", reason="jwks_file_forbidden")
+    try:
+        return AsyncJwksCache(url or None, file=file or None, development=development, transport=transport,
+                              clock=clock or time.monotonic)
+    except ValueError:
+        raise ConfigError("The JWKS URL must be https", reason="jwks_url_invalid") from None
 
 
 class Authenticator:
-    def __init__(self, jwks: JwksProvider | None, *, issuer: str | None, development: bool = False):
-        self.jwks, self.issuer, self.development = jwks, issuer, development
+    """Jeton Bearer -> Principal. Toute anomalie, y compris l'absence de clé utilisable (source JWKS en panne,
+    cache expiré) est un refus d'authentification (401), conformément au contrat identity-v1."""
+
+    def __init__(self, jwks: AsyncJwksCache | None, *, issuer: str | None):
+        self.jwks, self.issuer = jwks, issuer
 
     async def principal(self, request: Request) -> Principal:
         auth = request.headers.get("authorization", "")
         scheme, _, token = auth.partition(" ")
         if scheme.lower() != "bearer" or not token or self.jwks is None or not self.issuer:
             raise Unauthorized("Authentication required")
-        keys = await self.jwks.get()
         try:
-            try:
-                claims = verify_token(token, keys, issuer=self.issuer, audience=AUDIENCE, development=self.development)
-            except InvalidIdentity:
-                # kid inconnu après rotation : un seul rafraîchissement limité
-                keys = await self.jwks.get(force=True)
-                claims = verify_token(token, keys, issuer=self.issuer, audience=AUDIENCE, development=self.development)
+            claims = await self.jwks.verify(token, issuer=self.issuer, audience=AUDIENCE)
         except InvalidIdentity:
             raise Unauthorized("Authentication required") from None
         return Principal(claims)
 
 
 class HubMembership:
-    """Appartenance COURANTE à une campagne (hub : GET /api/v1/identity/check, jeton machine hub:membership).
+    """Appartenance COURANTE à une campagne (hub : GET /api/v1/identity/check, jeton machine hub:membership), via
+    `rpg_kit.hub.AsyncHubClient` : réponse bornée (16 Kio, 5 s, 200 seul) et validée, X-Request-ID transmis.
 
-    Les claims de campagne peuvent être périmés : toute écriture ou action MJ re-vérifie ici ; hub indisponible = refus.
+    Les claims de campagne peuvent être périmés : toute écriture ou action MJ re-vérifie ici ; hub indisponible = refus
+    (UpstreamUnavailable, raison rpg-kit : hub_unavailable, hub_unauthorized, hub_forbidden, invalid_response…).
+    Une erreur du fournisseur de jeton (ConfigError token_file_insecure…) remonte telle quelle.
     """
 
-    def __init__(self, hub_url: str, tokens: TokenProvider, *, transport: Any = None, timeout: float = 5.0):
-        self._url = hub_url.rstrip("/")
-        self._tokens, self._transport, self._timeout = tokens, transport, timeout
+    def __init__(self, hub_url: str, tokens: TokenProvider, *, transport: Any = None, development: bool = False):
+        try:
+            client = AsyncHubClient(hub_url, lambda: "", development=development, transport=transport)
+        except ValueError:
+            raise ConfigError("The hub URL must be https", reason="hub_url_insecure") from None
+        self._url = client.origin  # origine seule (utilisée aussi par le pont de table)
+        self._tokens, self._transport, self._development = tokens, transport, development
 
     async def role(self, sub: str, campaign_ref: str) -> str | None:
         token = await self._tokens.token("rpg-hub", ["hub:membership"])
+        client = AsyncHubClient(self._url, lambda: token, development=self._development, transport=self._transport)
         try:
-            async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False, trust_env=False,
-                                         transport=self._transport) as c:
-                r = await c.get(f"{self._url}/api/v1/identity/check", params={"subject": sub, "campaign_ref": campaign_ref},
-                                headers={"Authorization": f"Bearer {token}"})
-            body = r.json() if r.status_code == 200 else None
-        except (httpx.HTTPError, ValueError):
+            membership = await client.check(sub, campaign_ref, request_id=request_id_var.get() or None)
+        except HubUnavailable as exc:
+            raise UpstreamUnavailable(reason=exc.reason) from None
+        except ValueError:  # sujet ou campagne hors format : jamais envoyé au hub
             raise UpstreamUnavailable(reason="hub_unavailable") from None
-        if (not isinstance(body, dict) or body.get("subject") != sub or body.get("campaign_ref") != campaign_ref
-                or type(body.get("active")) is not bool or body.get("role") not in (None, "gm", "player")):
-            raise UpstreamUnavailable(reason="hub_unavailable")
-        return body["role"] if body["active"] else None
+        return membership.role if membership.active else None
 
 
 class StaticMembership:

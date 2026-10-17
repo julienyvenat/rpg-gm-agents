@@ -404,35 +404,39 @@ def test_interrupted_turns_are_recovered_at_startup_and_spend_is_checkpointed(tm
 
 
 def test_jwks_url_host_is_compared_exactly_not_by_prefix():
-    from rpg_gm_agents.auth import JwksProvider
+    from rpg_gm_agents.auth import make_jwks_cache
+    from rpg_gm_agents.errors import ConfigError
     for bad in ("http://localhost.evil.example/jwks", "http://127.0.0.1.evil.example/jwks", "http://user:pw@127.0.0.1/j",
                 "ftp://hub/j", "https:///nohost", "http://127.0.0.1/j"):
-        with pytest.raises(ValueError):
-            JwksProvider(url=bad)  # http même en loopback : refusé hors développement
-    JwksProvider(url="http://127.0.0.1:9/j", allow_loopback_http=True)
-    JwksProvider(url="http://localhost:9/j", allow_loopback_http=True)
-    with pytest.raises(ValueError):
-        JwksProvider(url="http://localhost.evil.example/j", allow_loopback_http=True)
-    JwksProvider(url="https://hub.jdr.yvenat.eu/.well-known/jwks.json")
+        with pytest.raises(ConfigError):
+            make_jwks_cache(url=bad)  # http même en loopback : refusé hors développement
+    make_jwks_cache(url="http://127.0.0.1:9/j", development=True)
+    make_jwks_cache(url="http://localhost:9/j", development=True)
+    with pytest.raises(ConfigError):
+        make_jwks_cache(url="http://localhost.evil.example/j", development=True)
+    make_jwks_cache(url="https://hub.jdr.yvenat.eu/.well-known/jwks.json")
 
 
 def test_jwks_failure_pauses_refetch_and_oversize_is_bounded_while_streaming():
     import httpx
-    import time as _t
-    from rpg_gm_agents.errors import UpstreamUnavailable
+    from starlette.requests import Request
+    from rpg_gm_agents.auth import Authenticator, make_jwks_cache
+    from rpg_gm_agents.errors import Unauthorized
+    from tests.support.identity import TestIssuer
     hits = []
 
     def down(request):
         hits.append(1)
         return httpx.Response(500)
 
-    j = __import__("rpg_gm_agents.auth", fromlist=["JwksProvider"]).JwksProvider(
-        url="https://hub.test/j", client=httpx.AsyncClient(transport=httpx.MockTransport(down)))
+    a = Authenticator(make_jwks_cache(url="https://hub.test/j", transport=httpx.MockTransport(down)),
+                      issuer="https://hub.test")
+    token = TestIssuer().mint(iss="https://hub.test")
 
     async def go():
         for _ in range(5):
-            with pytest.raises(UpstreamUnavailable):
-                await j.get()
+            with pytest.raises(Unauthorized):  # source JWKS en panne : refus d'authentification (contrat identity-v1)
+                await a.principal(Request({"type": "http", "headers": [(b"authorization", f"Bearer {token}".encode())]}))
 
     asyncio.run(go())
     assert len(hits) == 1  # pas de tentative de 5 s à chaque requête authentifiée

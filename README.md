@@ -19,6 +19,31 @@ sha256 et installée par son chemin exact : il n'est déclaré dans aucune dépe
 sur PyPI). Mise à jour : `../rpg-kit/scripts/vendor.sh .` puis reporter le nouveau sha256 ici, dans le `Dockerfile` et dans
 `tests/test_rpg_kit_origin.py`.
 
+## Identité et hub
+Vérification des JWT, cache JWKS, appel identity-check au hub et lecture des fichiers de jeton viennent de rpg-kit
+(`rpg_kit.jwks`, `rpg_kit.hub`, `rpg_kit.secrets`) ; dépendances FastAPI, scopes, erreurs et logs restent dans le service.
+Comportements depuis la migration (tâche rpg-kit 05) :
+
+- JWKS : TTL strict de 300 s, **même pendant une panne de la source** (l'ancienne copie servait des clés périmées pendant
+  sa pause de 10 s) ; rafraîchissement seulement pour un `kid` inconnu, au plus 1 / 30 s ; 64 Kio, 1 à 8 clés (JWKS vide
+  refusé), statut 200 seul ; tout le document est contrôlé (aucune partie privée, `kid` distincts).
+- **Aucune clé utilisable (source JWKS en panne, cache expiré) : 401 `unauthorized`** au lieu de 503
+  `service_unavailable` (`jwks_unavailable`) : le contrat identity-v1 dit « si aucune clé connue n'est disponible, refus de
+  l'authentification », et rpg-kit ne distingue pas cette cause d'un jeton invalide.
+- Démarrage refusé (`ConfigError`, code 2) : `GM_AGENTS_JWKS_FILE` hors `GM_AGENTS_ENV=dev` (`jwks_file_forbidden`),
+  URL et fichier ensemble (`jwks_misconfigured`), URL JWKS non HTTPS (`jwks_url_invalid`), URL du hub non HTTPS hors dev
+  (`hub_url_insecure` ; l'ancienne copie acceptait `http://` pour l'appartenance).
+- Appartenance au hub : réponse ≤ 16 Kio, 5 s, 200 seul, `role` exigé exactement pour une appartenance active,
+  `X-Request-ID` de la requête transmis. Échec : 503 `service_unavailable` avec la raison rpg-kit (`hub_unavailable`,
+  `hub_unauthorized`, `hub_forbidden`, `invalid_response`) ; une erreur du fournisseur de jeton garde sa propre raison.
+- Émission de jetons de service (`HubTokenProvider`, sans équivalent rpg-kit, reste ici) : réponse ≤ 16 Kio non compressée,
+  délai total borné, `X-Request-ID` transmis.
+- Fichiers de jeton (`GM_AGENTS_TOKEN_DIR`, `RPG_TOKEN_FILE`) : `rpg_kit.secrets` — fichier régulier 600/400 du compte du
+  service, sans lien, ≤ 16 Kio, ASCII sans espace interne ; **dossier parent** au compte du service (ou root) et non
+  modifiable par le groupe ni les autres (créer les dossiers de jetons en 0700) ; chemins avec `.`/`..` refusés. Raisons :
+  `token_unavailable` (absent), `token_file_insecure`, `token_file_too_large` (avant : tronqué à 20 000 caractères),
+  `token_file_invalid` (vide ou non ASCII ; avant : vide = `token_unavailable`).
+
 ## Harnais de partie scriptée
 
 ```sh
