@@ -7,10 +7,17 @@ Service de la plateforme JDR (dossier racine `/home/julieny/rpg-platform`). Spec
 ```sh
 python3.10 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
+echo "f61960b7f0393721087d67074f41002c3f7770ec6dee3490384002ec7b16dfc9  vendor/rpg_kit-0.1.0-py3-none-any.whl" | sha256sum -c -
+.venv/bin/pip install --no-index --no-deps --force-reinstall vendor/rpg_kit-0.1.0-py3-none-any.whl
 .venv/bin/pytest
 .venv/bin/rpg-gm-agents serve      # http://127.0.0.1:8000 : /healthz, /api/docs, /mcp
 .venv/bin/rpg-gm-agents mcp        # MCP en stdio
 ```
+
+rpg-kit (vérification d'identité partagée, `../rpg-kit`) vient **uniquement** de la roue vendue `vendor/`, épinglée par
+sha256 et installée par son chemin exact : il n'est déclaré dans aucune dépendance résolvable (le nom `rpg-kit` est libre
+sur PyPI). Mise à jour : `../rpg-kit/scripts/vendor.sh .` puis reporter le nouveau sha256 ici, dans le `Dockerfile` et dans
+`tests/test_rpg_kit_origin.py`.
 
 ## Harnais de partie scriptée
 

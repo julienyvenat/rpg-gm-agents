@@ -11,6 +11,9 @@ docker compose up -d            # 127.0.0.1:${GM_AGENTS_PORT:-8002} + routeur Tr
 ## Construction
 - Dockerfile **multi-étapes** : une roue est construite dans `builder`, l'image finale n'a ni outil de build ni sources ;
 - utilisateur **non root** (`rpg`, uid/gid 10001, paramétrables), `/healthz` en HEALTHCHECK (sonde de vie, sans appel fournisseur) ;
+- rpg-kit : `vendor/rpg_kit-0.1.0-py3-none-any.whl` est contrôlée par `sha256sum -c` puis installée par son chemin exact
+  (`pip install --no-index --no-deps --force-reinstall`), sans index ni résolution par nom ; `/wheels` et `/vendor` sont
+  supprimés de l'image finale ;
 - `.dockerignore` : pas de `.git`, `.ai`, tests, bases locales, `.env`.
 
 ## Exécution (compose.yaml)
