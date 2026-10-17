@@ -129,8 +129,13 @@ class CallContext:
 
     @property
     def codex_universe_id(self) -> str | None:
-        """Identifiant local du codex (`universe/<slug>`), seulement pour l'argument `universe_id` d'un outil codex."""
-        return codex_universe_id(self.universe_ref)
+        """Identifiant local du codex (`universe/<slug>`), seulement pour l'argument `universe_id` d'un outil codex.
+
+        Une valeur historique invalide lève une GMError sûre (jamais un ValueError brut)."""
+        try:
+            return codex_universe_id(self.universe_ref)
+        except ValueError:
+            raise GMError("Invalid stored universe reference", reason="invalid_universe_ref") from None
 
 
 @dataclass

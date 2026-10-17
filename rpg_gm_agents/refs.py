@@ -49,11 +49,13 @@ def same_universe(a: Any, b: Any) -> bool:
 
 
 def foreign_universe_ids(data: Any, expected_local: str, *, _depth: int = 0) -> bool:
-    """Vrai si une réponse du codex porte un `universe_id` différent de l'identifiant local demandé."""
+    """Vrai si une réponse du codex porte un `universe_id` différent de l'identifiant local demandé.
+
+    `universe_id: null` (contenu rattaché à aucun univers) n'est pas un univers étranger."""
     if _depth > 12:
         return False
     if isinstance(data, dict):
-        if "universe_id" in data and data["universe_id"] != expected_local:
+        if data.get("universe_id") is not None and data["universe_id"] != expected_local:
             return True
         return any(foreign_universe_ids(v, expected_local, _depth=_depth + 1) for v in data.values())
     if isinstance(data, list):

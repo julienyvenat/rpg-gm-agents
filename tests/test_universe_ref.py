@@ -233,3 +233,33 @@ def test_migration_rewrites_short_references_once(tmp_path):
         assert {g.id: g.universe_ref for g in s.exec(select(GameSession))} == {"s-old": INTER, "s-new": INTER}
         assert s.get(GenerationJob, "j-old").universe_ref == "codex:universe/grey-coast"
     assert migrate_universe_refs(engine) == 0  # idempotente
+
+
+# ---------- reliquats de la tâche 16 (rpg-kit 05) ----------
+def test_null_universe_id_in_a_codex_answer_is_not_a_foreign_universe():
+    from rpg_gm_agents.refs import foreign_universe_ids
+    assert not foreign_universe_ids({"items": [{"id": "rule/x", "universe_id": None}]}, SHORT)  # contenu hors univers
+    assert foreign_universe_ids({"items": [{"universe_id": None}, {"universe_id": "universe/other"}]}, SHORT)
+    reg, _ = make_registry({"codex": lambda t, a, k: {"location": {"id": "location/x", "universe_id": None}}})
+    res = asyncio.run(reg.call("narrator", "get_location", {"location_id": "location/x"},
+                               CallContext(view="gm", campaign_ref=CAMPAIGN, universe_ref=INTER)))
+    assert res.ok, res.error_code
+
+
+def test_invalid_historical_universe_ref_raises_a_gm_error_not_a_raw_value_error():
+    from rpg_gm_agents.errors import GMError
+    ctx = CallContext(view="gm", campaign_ref=CAMPAIGN, universe_ref="rules:universe/aria")  # valeur héritée invalide
+    with pytest.raises(GMError) as exc:
+        ctx.codex_universe_id
+    assert not isinstance(exc.value, ValueError) and exc.value.reason == "invalid_universe_ref"
+    reg, b = make_registry()
+    with pytest.raises(GMError):
+        asyncio.run(reg.call("narrator", "search_lore", {"q": "x"}, ctx))
+    assert reg.traces[-1].error_code == "invalid_universe_ref" and b["codex"].calls == []
+
+
+def test_demo_scenario_uses_the_inter_service_form():
+    import json
+    from pathlib import Path
+    script = json.loads((Path(__file__).resolve().parents[1] / "docs/scenarios/demo-fake.json").read_text(encoding="utf-8"))
+    assert script["universe_ref"] == INTER
