@@ -8,6 +8,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from fastapi import Request
 from rpg_kit.hub import AsyncHubClient, HubUnavailable
@@ -89,7 +90,15 @@ class HubMembership:
         try:
             client = AsyncHubClient(hub_url, lambda: "", development=development, transport=transport)
         except ValueError:
-            raise ConfigError("The hub URL must be https", reason="hub_url_insecure") from None
+            # Règle : HTTPS ; en dev seulement, HTTP vers loopback (localhost, 127.0.0.1, ::1) ; toujours une origine
+            # sans chemin, requête, fragment ni identifiants. Une URL mal formée n'est pas « non sécurisée ».
+            parsed = urlsplit(hub_url) if isinstance(hub_url, str) else None
+            if parsed is not None and (parsed.path not in ("", "/") or parsed.query or parsed.fragment
+                                       or parsed.username or parsed.password):
+                raise ConfigError("The hub URL must be an origin without path, query or credentials",
+                                  reason="hub_url_invalid") from None
+            raise ConfigError("The hub URL must be https (http only to loopback in dev)",
+                              reason="hub_url_insecure") from None
         self._url = client.origin  # origine seule (utilisée aussi par le pont de table)
         self._tokens, self._transport, self._development = tokens, transport, development
 

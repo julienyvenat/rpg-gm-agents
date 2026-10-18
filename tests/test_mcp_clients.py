@@ -509,3 +509,40 @@ def test_wire_status_classifies_errors_the_mcp_client_flattens():
     assert classify_transport_error(RuntimeError("x"), 403) == "upstream_forbidden"
     assert classify_transport_error(RuntimeError("x"), 500) == "upstream_unavailable"
     assert classify_transport_error(RuntimeError("x")) == "upstream_unavailable"
+
+
+# ---------- annulation pendant un appel d'outil (gm-agents 19) ----------
+def test_cancel_during_call_stays_cancelled_even_if_sdk_swallows_it(monkeypatch):
+    """Course reproduite de façon déterministe : l'annulation tombe pendant que le SDK livre la réponse ; sa portée
+    anyio l'avale et lève un groupe d'erreurs (BrokenResourceError). Avant correction : UpstreamUnavailable."""
+    import anyio
+    from rpg_gm_agents.mcp_clients import backend as backend_module
+
+    entered = asyncio.Event()
+
+    class SwallowingClient:
+        def __init__(self, *a, **k): pass
+
+        async def __aenter__(self): return self
+
+        async def __aexit__(self, *exc): return False
+
+        async def call_tool(self, *a, **k):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                raise ExceptionGroup("unhandled errors in a TaskGroup", [anyio.BrokenResourceError()]) from None
+
+    monkeypatch.setattr(backend_module, "Client", SwallowingClient)
+    monkeypatch.setattr(backend_module, "streamable_http_client", lambda *a, **k: None)
+    b = HttpMcpBackend("http://svc.test/mcp")
+
+    async def go():
+        task = asyncio.ensure_future(b.call("get_character", {}, token="T", request_id=str(uuid.uuid4())))
+        await asyncio.wait_for(entered.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    run(go())

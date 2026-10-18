@@ -15,6 +15,7 @@ from sqlmodel import Field, Session, SQLModel, select
 from rpg_gm_agents.auth import require_member
 from rpg_gm_agents.errors import Conflict, Forbidden, NotFound, Unauthorized, UpstreamUnavailable, ValidationFailed
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
+from rpg_gm_agents.mcp_clients.tokens import outgoing_request_id
 from rpg_gm_agents.refs import normalize_universe_ref
 from rpg_gm_agents.table_dice import TableLink
 
@@ -138,7 +139,7 @@ class TableBridge:
                     transport=getattr(membership, '_transport', None)) as client:
                 while True:
                     async with client.stream('GET', origin + '/api/v1/sessions/' + table_id + '/context',
-                            headers={'Authorization':'Bearer '+token}, params={'limit':200,'offset':offset}) as response:
+                            headers={'Authorization':'Bearer '+token,'X-Request-ID':outgoing_request_id()}, params={'limit':200,'offset':offset}) as response:
                         if response.status_code == 404:
                             raise NotFound('Not found')
                         if response.status_code != 200:

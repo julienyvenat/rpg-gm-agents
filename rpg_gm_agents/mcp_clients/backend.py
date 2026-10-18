@@ -1,6 +1,7 @@
 """Transport MCP sortant : un appel d'outil = une session MCP HTTP courte (serveurs stateless)."""
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Protocol
@@ -88,6 +89,21 @@ class HttpMcpBackend:
         self._transport = transport  # ASGITransport en test
 
     async def call(self, tool: str, arguments: dict[str, Any], *, token: str | None, request_id: str) -> ToolResult:
+        """Une annulation de l'appelant reste une annulation (CancelledError), jamais `upstream_unavailable`.
+
+        Le SDK MCP exécute un groupe de tâches anyio : si l'annulation tombe pendant la livraison de la réponse, la
+        portée d'annulation l'avale et ressort une ExceptionGroup(BrokenResourceError), que `except Exception` ci-dessous
+        convertirait en UpstreamUnavailable alors que le service a répondu 200. L'appel tourne donc dans sa propre tâche,
+        et l'annulation de l'appelant est relevée ici, hors de portée du SDK."""
+        inner = asyncio.ensure_future(self._call(tool, arguments, token=token, request_id=request_id))
+        try:
+            return await asyncio.shield(inner)
+        except asyncio.CancelledError:
+            inner.cancel()
+            await asyncio.gather(inner, return_exceptions=True)
+            raise
+
+    async def _call(self, tool: str, arguments: dict[str, Any], *, token: str | None, request_id: str) -> ToolResult:
         headers = {"X-Request-ID": request_id}
         if token:
             headers["Authorization"] = f"Bearer {token}"

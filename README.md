@@ -33,6 +33,12 @@ Comportements depuis la migration (tâche rpg-kit 05) :
 - Démarrage refusé (`ConfigError`, code 2) : `GM_AGENTS_JWKS_FILE` hors `GM_AGENTS_ENV=dev` (`jwks_file_forbidden`),
   URL et fichier ensemble (`jwks_misconfigured`), URL JWKS non HTTPS (`jwks_url_invalid`), URL du hub non HTTPS hors dev
   (`hub_url_insecure` ; l'ancienne copie acceptait `http://` pour l'appartenance).
+- **URL du hub** (`GM_AGENTS_HUB_URL`) : une origine seule, sans chemin, requête, fragment ni identifiants ; HTTPS, sauf en
+  `GM_AGENTS_ENV=dev` où HTTP n'est accepté que vers loopback (`localhost`, `127.0.0.1`, `::1`) — un nom de service Docker
+  en `http://` est refusé même en dev (utiliser HTTPS, ou un port publié sur loopback). Raisons exactes au démarrage :
+  `hub_url_insecure` (schéma/hôte non autorisé) et `hub_url_invalid` (chemin, requête, fragment ou identifiants).
+- Annulation d'un tour pendant un appel d'outil : toujours `turn.cancelled`. Le SDK MCP pouvait avaler l'annulation et la
+  convertir en `upstream_unavailable` (service ayant pourtant répondu 200) ; `HttpMcpBackend.call` la relève désormais.
 - Appartenance au hub : réponse ≤ 16 Kio, 5 s, 200 seul, `role` exigé exactement pour une appartenance active,
   `X-Request-ID` de la requête transmis. Échec : 503 `service_unavailable` avec la raison rpg-kit (`hub_unavailable`,
   `hub_unauthorized`, `hub_forbidden`, `invalid_response`) ; une erreur du fournisseur de jeton garde sa propre raison.
