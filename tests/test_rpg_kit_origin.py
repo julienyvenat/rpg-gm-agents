@@ -7,22 +7,22 @@ import zipfile
 
 import rpg_kit
 
-WHEEL = pathlib.Path(__file__).resolve().parents[1] / "vendor" / "rpg_kit-0.1.0-py3-none-any.whl"
-SHA256 = "f61960b7f0393721087d67074f41002c3f7770ec6dee3490384002ec7b16dfc9"
+WHEEL = pathlib.Path(__file__).resolve().parents[1] / "vendor" / "rpg_kit-0.1.1-py3-none-any.whl"
+SHA256 = "1cba45d139ae7a4abb571dd66b20755260de1303f5260f0f0e3c799684e835b1"
 
 
 def test_rpg_kit_is_the_vendored_wheel():
     assert sorted(WHEEL.parent.glob("rpg_kit-*.whl")) == [WHEEL]
     assert hashlib.sha256(WHEEL.read_bytes()).hexdigest() == SHA256
-    assert rpg_kit.__version__ == "0.1.0"
+    assert rpg_kit.__version__ == "0.1.1"
     dist = importlib.metadata.distribution("rpg-kit")
-    assert dist.version == "0.1.0"
+    assert dist.version == "0.1.1"
     with zipfile.ZipFile(WHEEL) as wheel:
-        expected = {n for n in wheel.namelist() if not n.startswith("rpg_kit-0.1.0.dist-info/")}
+        expected = {n for n in wheel.namelist() if not n.startswith("rpg_kit-0.1.1.dist-info/")}
         installed = {}
         for entry in dist.files:
             name = entry.as_posix()
-            if name.startswith(("rpg_kit-0.1.0.dist-info/", "../../bin/")) or name.endswith(".pyc"):
+            if name.startswith(("rpg_kit-0.1.1.dist-info/", "../../bin/")) or name.endswith(".pyc"):
                 assert not name.endswith(".pth"), name
                 continue
             installed[name] = entry
