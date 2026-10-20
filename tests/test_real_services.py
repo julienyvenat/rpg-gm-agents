@@ -300,3 +300,55 @@ def test_player_turn_reads_lore_through_codex_player_projection(stack, tmp_path,
     everything = json.dumps([[m.content for m in r.messages] for r in provider.requests])
     assert SECRET not in everything and "stolen crown" not in everything and "field_visibility" not in everything
     assert not [t for t in svc.registry.traces if t.tool in ("get_location", "search_lore") and t.error_code == "player_view_unavailable"]
+
+
+def test_architect_publishes_draft_into_real_codex_with_user_token(stack, tmp_path, monkeypatch):
+    """Architecte (fournisseur factice, brouillon de référence) -> brouillon relu -> publication dans le VRAI codex avec le jeton
+    UTILISATEUR (create_entity puis update_entity des liens de scènes) ; tout est `gm` (brouillon), invisible des joueurs."""
+    from rpg_gm_agents.architect_service import ArchitectService
+    from rpg_gm_agents.bench.architect_gold import gold
+
+    s = stack
+    monkeypatch.setenv("GM_AGENTS_DATABASE_URL", "sqlite:///" + str(tmp_path / "gm.sqlite"))
+    env = real_env(s, tmp_path / "gm.sqlite") | {"GM_AGENTS_MEDIA": "off"}
+    script = script_for(s)
+    script["llm"] = [gold()]
+    svc, _, _ = harness.real_services(script, env)
+    architect = ArchitectService(svc)
+    admin, cid = s.hub["admin"], s.hub["campaign_id"]
+
+    async def go():
+        job = architect.start(sub=admin, campaign_ref=cid, universe_ref=s.seed["universe"], edition_id=EDITION, lang="en",
+                              size="medium", instruction="Une côte brumeuse")
+        await architect.drain()
+        ready = architect.load(job.id, admin)
+        assert ready.status == "ready", (ready.status, ready.error_code)
+        service_token = await svc.tokens.token("rpg-codex", ["codex:read"])
+        refused = await HttpMcpBackend(s.urls["codex"] + "/mcp").call(  # le jeton de SERVICE n'a pas codex:write
+            "create_entity", {"universe_id": "universe/aria", "campaign_ref": cid, "entity": {}}, token=service_token,
+            request_id=str(uuid.uuid4()))
+        out = await architect.publish(job.id, admin, s.user_token("admin", "codex"), architect.draft_hash(ready.draft))
+        return job.id, out, refused
+
+    jid, out, refused = asyncio.run(go())
+    assert not refused.ok
+    assert out["status"] == "published" and len(out["created"]) >= 12
+    tok = s.user_token("admin", "codex")
+    page = s.api("codex", "GET", "/api/v1/universes/aria/entities", tok, params={"campaign_ref": cid, "limit": 200, "tags": "ai-draft"}).json()
+    items = page["items"]
+    assert page["total"] == len(out["created"]) and {i["id"] for i in items} == set(out["created"])
+    assert all(i["visibility"] == "gm" and "ai-draft" in i["tags"] for i in items)
+    types = {i["type"] for i in items}
+    assert {"lore", "location", "faction", "npc", "scenario", "act", "scene", "encounter", "clue"} <= types
+    scenes = [i for i in items if i["type"] == "scene"]
+    assert any(issue.get("next_scene_id") for sc in scenes for issue in sc["data"].get("issues", []))  # liens posés par update_entity
+    npc = next(i for i in items if i["type"] == "npc" and i["data"].get("stat_block"))
+    assert npc["data"]["stat_block"]["base"]["ref"].startswith("rules:monster/")  # base_monster validé chez le vrai rules
+    secrets = [i for i in items if "gm-secret" in i["tags"]]
+    assert secrets and all(i["type"] == "lore" for i in secrets)
+    # aucune entité de brouillon n'est visible d'un joueur de la campagne
+    preview = s.api("codex", "GET", "/api/v1/universes/aria/preview-player", tok, params={"campaign_ref": cid}).json()
+    assert not {e["id"] for e in preview["entities"]} & set(out["created"])
+    with Session(svc.engine) as ses:
+        from rpg_gm_agents.db import GenerationJob
+        assert ses.get(GenerationJob, jid).status == "published"
