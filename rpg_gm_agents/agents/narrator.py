@@ -142,8 +142,8 @@ class Narrator:
             except BudgetExceeded:
                 raise
             except GMError as e:
-                return json.dumps({"error": {"code": e.code, "reason": e.reason}})
-            return compact_result(out)
+                return self.registry.error_for_llm(e)
+            return self.registry.render_for_llm("narrator", name, out)
 
         system = (SYSTEM_QA.format(lang=req.lang) if req.intent == "system" else
                   SYSTEM.format(lang=req.lang, audience=req.view, audience_rule=AUDIENCE_RULE[req.view]))

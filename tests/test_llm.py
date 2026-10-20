@@ -117,7 +117,8 @@ def test_tool_error_is_sanitized_and_loop_bounded():
         raise RuntimeError(f"secret {SECRET}")
 
     with pytest.raises(InvalidModelOutput):
-        run(c.run_tools("arbiter", [Message("user", "go")], [], boom, sb.new_turn(), max_rounds=3))
+        run(c.run_tools("arbiter", [Message("user", "go")], [ToolSpec("t", "d", {"type": "object"})], boom, sb.new_turn(),
+                        max_rounds=3))
     tool_msgs = [m for r in c.provider.requests for m in r.messages if m.role == "tool"]
     assert tool_msgs and all(SECRET not in (m.content or "") for m in tool_msgs)
 
@@ -418,3 +419,18 @@ def test_run_tools_does_not_re_execute_an_identical_call_and_says_so():
                                               execute, budget))
     assert ran == ["lookup"] and resp.content == "done"
     assert any(m.role == "tool" and "repeated_call" in (m.content or "") for m in msgs)
+
+
+def test_run_tools_never_executes_a_tool_that_is_not_offered_and_the_loop_continues():
+    c, sb = fake_client([{"tool": "invented", "arguments": {"x": 1}}, {"tool": "lookup", "arguments": {}}, "fin"])
+    ran = []
+
+    async def execute(name, args):
+        ran.append(name)
+        return '{"ok": true}'
+
+    resp, msgs = run(c.run_tools("arbiter", [Message("user", "go")], [ToolSpec("lookup", "d", {"type": "object"})],
+                                 execute, sb.new_turn()))
+    assert ran == ["lookup"] and resp.content == "fin"
+    err = json.loads(next(m for m in msgs if m.role == "tool").content)["error"]
+    assert err["code"] == "tool_not_allowed" and "lookup" in err["message"]

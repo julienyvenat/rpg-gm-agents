@@ -176,9 +176,9 @@ class Arbiter:
             except BudgetExceeded:
                 raise
             except GMError as e:
-                return json.dumps({"error": {"code": e.code, "reason": e.reason}})
+                return self.registry.error_for_llm(e)
             collect_refs(name, args, out, consulted, ctx.lang)
-            return compact_result(out)
+            return self.registry.render_for_llm("arbiter", name, out)
 
         msgs = [Message("system", SYSTEM.format(edition=ctx.edition_id, lang=req.lang)), Message("user", prompt)]
         _, msgs = await self.llm.run_tools("arbiter", msgs, self.registry.specs_for("arbiter"), execute, budget,

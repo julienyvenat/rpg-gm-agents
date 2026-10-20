@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional, Type, TypeVar
@@ -108,12 +109,21 @@ class LLMClient:
         d'outil est renvoyée au modèle sous forme de message générique, sans trace."""
         msgs = list(messages)
         seen: set[str] = set()
+        allowed = {t.name for t in tools}
         for _ in range(max_rounds):
             resp = await self.complete(role, msgs, budget, tools=tools, max_tokens=max_tokens)
             if not resp.tool_calls:
                 return resp, msgs
             msgs.append(Message("assistant", resp.content, tool_calls=resp.tool_calls))
             for call in resp.tool_calls:
+                if call.name not in allowed:
+                    # Outil inventé ou d'un autre rôle : jamais exécuté ; le modèle est renseigné et le tour continue
+                    # (la boucle reste bornée par max_rounds). Le nom fourni n'est répété qu'assaini et tronqué.
+                    safe = re.sub(r"[^A-Za-z0-9_.-]", "", str(call.name))[:48]
+                    msgs.append(Message("tool", json.dumps({"error": {"code": "tool_not_allowed", "message":
+                                        f"Unknown or forbidden tool '{safe}'. You may only call: {', '.join(sorted(allowed)) or 'none'}."}}),
+                                        tool_call_id=call.id, name=safe or "unknown"))
+                    continue
                 key = call.name + json.dumps(call.arguments, sort_keys=True, default=str)
                 if key in seen:  # un modèle faible rejoue le même appel jusqu'au plafond de tours : on le lui dit, sans exécuter
                     msgs.append(Message("tool", '{"error": "repeated_call", "message": "Identical call already made this turn: '

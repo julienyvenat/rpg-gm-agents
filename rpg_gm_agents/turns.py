@@ -399,7 +399,8 @@ class TurnService:
 
     def _fail(self, emit, code, message, details, req, error_type: str = "") -> None:
         emit(Event("error", {"error": {"code": code, "message": message, "details": details}, "request_id": req.request_id}))
-        log_event("turn.failed", code=code, request_id=req.request_id, session_id=req.session_id, error_type=error_type)
+        log_event("turn.failed", code=code, reason=(details[0].get("code") if details else None), request_id=req.request_id,
+                  session_id=req.session_id, error_type=error_type)
 
     def _finish(self, session_id, turn_id, status, intent, sb, budget) -> None:
         with Session(self.engine) as s:

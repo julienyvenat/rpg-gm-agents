@@ -281,9 +281,38 @@ class ToolRegistry:
         try:
             res = await self.call(role, name, arguments, ctx)
         except GMError as e:
-            return json.dumps({"error": {"code": e.code, "reason": e.reason}})
+            return self.error_for_llm(e)
         except Exception:  # noqa: BLE001 - un handler local ne doit jamais faire fuiter son message
             return json.dumps({"error": {"code": "internal_error", "reason": None}})
+        return self.render_for_llm(role, name, res)
+
+    def error_for_llm(self, e: GMError) -> str:
+        """Erreur sûre rendue au modèle. Seul le message d'une erreur de validation (jamais secret : GMError) est joint,
+        pour que le modèle corrige son appel ; les erreurs amont restent réduites à code/raison."""
+        out: dict[str, Any] = {"code": e.code, "reason": e.reason}
+        if e.code == "validation_error":
+            out["message"] = e.message[:200]
+            out["hint"] = "Fix the arguments and call again, or continue without this call."
+        return json.dumps({"error": out})
+
+    def render_for_llm(self, role: str, name: str, res: ToolResult) -> str:
+        """Résultat d'un outil pour le modèle. Une erreur d'outil inconnu/interdit ou d'arguments invalides est guidée
+        (outils permis, forme attendue) : le modèle se corrige dans la boucle au lieu de faire échouer le tour."""
+        if res.ok:
+            return compact_result(res)
+        if res.error_code == "tool_not_allowed":
+            safe = re.sub(r"[^A-Za-z0-9_.-]", "", str(name))[:48]
+            allowed = sorted(d.name for d in self.tools_for(role))
+            return json.dumps({"error": {"code": "tool_not_allowed",
+                                         "message": f"Unknown or forbidden tool '{safe}'. You may only call: {', '.join(allowed)}."}})
+        d = self._def(name)
+        if res.error_code == "validation_error" and d is not None and role in d.roles:
+            props = {k: v.get("type", "any") if isinstance(v, dict) else "any"
+                     for k, v in (d.parameters.get("properties") or {}).items() if k not in d.inject}
+            return json.dumps({"error": {"code": "validation_error",
+                                         "message": "Invalid arguments. " + json.dumps(
+                                             {"arguments": props, "required": d.parameters.get("required", [])}),
+                                         "hint": "Fix the arguments and call again, or continue without this call."}})
         return compact_result(res)
 
     async def call(self, role: str, name: str, arguments: dict[str, Any], ctx: CallContext) -> ToolResult:
