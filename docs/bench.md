@@ -41,3 +41,6 @@ PV/emplacements/états après application, refus propre sans issue inventée, mo
 (narration **et** prompts), aucun code interne cité, intentions du routeur, rappel d'un PNJ après résumé glissant, mêmes jets à graine
 égale, brouillon d'architecte (ids uniques, schéma EntityCreate du codex, contenu actif, indices pour chaque secret, issues reliées).
 Situations suggérées par les revues game-design (concentration, mort à 0 PV, résistances, multi-cibles…) : notes de la tâche 10.
+
+## Validation live
+Première campagne réelle (OpenRouter) : voir [bench-live-validation.md](bench-live-validation.md) (variants : `bench-variants.live.json`).
