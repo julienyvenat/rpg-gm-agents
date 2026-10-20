@@ -1,9 +1,46 @@
 [
-  {"name": "mistral-small-2603", "mode": "live",
-   "env": {"LLM_PROVIDER": "openrouter",
-           "MODEL_ROUTER": "mistralai/mistral-small-2603", "MODEL_ARBITER": "mistralai/mistral-small-2603",
-           "MODEL_NARRATOR": "mistralai/mistral-small-2603", "MODEL_DIRECTOR": "mistralai/mistral-small-2603",
-           "MODEL_ARCHITECT": "mistralai/mistral-small-2603",
-           "LLM_PRICES": "{\"mistralai/mistral-small-2603\": {\"input\": 0.15, \"output\": 0.6}}"},
-   "limits": {"max_tokens": 40000, "max_eur": 0.05, "max_latency_ms": 90000, "max_calls": 15}}
+ {
+  "name": "mistral-small-2603",
+  "mode": "live",
+  "env": {
+   "LLM_PROVIDER": "openrouter",
+   "MODEL_ROUTER": "mistralai/mistral-small-2603",
+   "MODEL_ARBITER": "mistralai/mistral-small-2603",
+   "MODEL_NARRATOR": "mistralai/mistral-small-2603",
+   "MODEL_DIRECTOR": "mistralai/mistral-small-2603",
+   "MODEL_ARCHITECT": "mistralai/mistral-small-2603",
+   "MAX_TOKENS_PER_TURN": "40000",
+   "MAX_COST_EUR_PER_TURN": "0.10",
+   "MAX_COST_EUR_PER_SESSION": "1.00",
+   "LLM_PRICES": "{\"mistralai/mistral-small-2603\": {\"input\": 0.15, \"output\": 0.6}}"
+  },
+  "limits": {
+   "max_tokens": 150000,
+   "max_eur": 0.08,
+   "max_latency_ms": 180000,
+   "max_calls": 40
+  }
+ },
+ {
+  "name": "mistral-small-3.2",
+  "mode": "live",
+  "env": {
+   "LLM_PROVIDER": "openrouter",
+   "MODEL_ROUTER": "mistralai/mistral-small-3.2-24b-instruct",
+   "MODEL_ARBITER": "mistralai/mistral-small-3.2-24b-instruct",
+   "MODEL_NARRATOR": "mistralai/mistral-small-3.2-24b-instruct",
+   "MODEL_DIRECTOR": "mistralai/mistral-small-3.2-24b-instruct",
+   "MODEL_ARCHITECT": "mistralai/mistral-small-3.2-24b-instruct",
+   "MAX_TOKENS_PER_TURN": "40000",
+   "MAX_COST_EUR_PER_TURN": "0.10",
+   "MAX_COST_EUR_PER_SESSION": "1.00",
+   "LLM_PRICES": "{\"mistralai/mistral-small-3.2-24b-instruct\": {\"input\": 0.15, \"output\": 0.6}}"
+  },
+  "limits": {
+   "max_tokens": 150000,
+   "max_eur": 0.08,
+   "max_latency_ms": 180000,
+   "max_calls": 40
+  }
+ }
 ]

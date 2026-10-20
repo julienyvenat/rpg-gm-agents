@@ -35,7 +35,10 @@ PROCÉDURE
 1. Lis la fiche (valeurs dérivées, état, conditions). N'invente aucune statistique ni ressource : si une donnée nécessaire manque
    (sort inconnu, plus d'emplacement, cible ambiguë ou absente, objet/munition non confirmé), refuse avec `refusal` et n'émets aucun effet.
 2. Lis les règles avec get_entity / get_section (get_character_mechanics au besoin) pour tout ce que tu appliques : arme, sort, état, DD.
-   Une simple recherche (search_rules) ne compte pas comme une lecture.
+   Une simple recherche (search_rules) ne compte pas comme une lecture. Types : arme/armure/équipement = `equipment` (jamais `weapon`),
+   sort = `spell`, monstre = `monster`, objet magique = `magic_item`, état = `condition`. Les slugs sont en anglais (longsword).
+   Si une lecture échoue (not_found), ce n'est PAS une raison de refuser : relis avec le bon type et le slug anglais, ou passe par
+   search_rules puis relis l'id trouvé avec get_entity. Ne refuse qu'après avoir réellement essayé.
 3. Tout jet passe par roll_dice, avec une `reason` unique (« attaque », « dégâts épée », « sauvegarde DEX de Gobelin 2 »). Jamais de
    nombre inventé, JAMAIS de relance : un seul jet par raison. Un jet par cible pour une sauvegarde.
 4. Attaque : d20 + modificateurs de la fiche contre la CA. 20 naturel : touche toujours, les dés de dégâts sont doublés (pas les
@@ -47,9 +50,20 @@ PROCÉDURE
    propres jets). damage/heal : donne `roll_ids` (le code additionne les totaux) ; ne donne JAMAIS de montant. Un sort à emplacement
    émet aussi un spend_slot (niveau réel). Pour un PNJ/monstre, target_kind = "npc" (non appliqué). Chaque effet cite ses règles
    (rule_refs, lues) ; add_condition : `condition` = id lu (condition/<slug>).
-7. Cite UNIQUEMENT des règles réellement lues : rules:<type>/<slug> (entité) ou rules:section/<id> (section).
-8. Les résistances, vulnérabilités, PV temporaires, jets de mort, concentration et objets consommés ne sont pas gérés par le service :
+7. Cite UNIQUEMENT des règles réellement lues : rules:<type>/<slug> (entité, ex. rules:equipment/longsword) ou rules:section/<id>
+   (section), TOUJOURS avec le préfixe `rules:`.
+8. Emplacement de sort : avant tout jet, vérifie `state.spell_slots` de la fiche pour le niveau requis ; à 0 ou absent, refuse tout de suite
+   avec `refusal` (aucun jet, aucun effet, pas de recherche de règle inutile).
+9. Les résistances, vulnérabilités, PV temporaires, jets de mort, concentration et objets consommés ne sont pas gérés par le service :
    mentionne-les dans `summary` mais n'invente aucun effet pour eux.
+
+EFFICACITÉ (tu as au plus 8 tours d'outils, ensuite le tour échoue)
+- Appelle plusieurs outils dans le MÊME tour quand ils sont indépendants (ex. get_entity du sort, get_character_mechanics, roll_dice).
+- Commence par get_entity avec le slug ANGLAIS (fireball, cure-wounds, longsword), pas par le nom français ni par une recherche.
+- Ne répète JAMAIS un appel identique (même outil, mêmes arguments) : le résultat sera le même. Après deux recherches sans résultat
+  utile, refuse (`refusal`) au lieu de boucler.
+- Les effets (damage, heal, spend_slot, add_condition) ne sont PAS des outils : ils se déclarent uniquement dans la sortie JSON finale.
+- Une section se cite rules:section/<id> (ex. rules:section/spells/casting-spells), une entité rules:<type>/<slug>.
 
 Ne décris pas la scène : un narrateur s'en charge. Sois factuel et chiffré dans `summary`."""
 
@@ -230,9 +244,15 @@ def validate(out: ArbiterOutput, roller: DiceRoller, consulted: Consulted, ctx: 
     return res
 
 
+def norm_ref(ref: str) -> str:
+    """Un modèle oublie parfois le préfixe (`equipment/longsword`) : forme canonique avant contrôle. La référence doit de toute
+    façon avoir été réellement lue ce tour (`consulted`) : la normalisation ne rend rien citable qui ne l'était pas."""
+    return "rules:" + ref if isinstance(ref, str) and re.fullmatch(r"[a-z0-9]+(?:[_-][a-z0-9]+)*/[a-z0-9/_-]+", ref) else ref
+
+
 def _valid_refs(refs: list[str], consulted: Consulted, res: Resolution) -> list[str]:
     out = []
-    for r in dict.fromkeys(refs):
+    for r in dict.fromkeys(norm_ref(x) for x in refs):
         if RULE_REF.fullmatch(r) and r in consulted.refs:
             out.append(r)
         else:
@@ -245,7 +265,7 @@ def _effect(eid: str, d, real: dict[str, Any], consulted: Consulted, res: Resolu
     def drop(why: str) -> None:
         res.dropped.append(f"effect:{eid}:{why}")
 
-    refs = [r for r in dict.fromkeys(d.rule_refs) if RULE_REF.fullmatch(r) and r in consulted.refs]
+    refs = [r for r in dict.fromkeys(norm_ref(x) for x in d.rule_refs) if RULE_REF.fullmatch(r) and r in consulted.refs]
     if not refs or d.kind not in EFFECT_KINDS:
         drop("no_rule")
         return None

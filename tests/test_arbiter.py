@@ -383,3 +383,11 @@ def test_real_sized_sheet_keeps_abilities_and_drops_creation_noise():
     assert '"abilities": {"strength": 15, "intelligence": 13}' in prompt and "class/wizard" in prompt and "spell/alarm" in prompt
     assert "PPPP" not in prompt and "SSSS" not in prompt and len(prompt) < 2000
     assert Arbiter._user_prompt(ArbiterRequest("x", "y"), {**sheet, "derived": {"x": "D" * 7000}}) is None  # trop gros : refus
+
+
+def test_citation_without_rules_prefix_is_normalized_but_still_must_have_been_read():
+    s = Setup([read("equipment", "longsword"), roll("1d20", "a")],
+              out(roll_ids=["r0"], rule_refs=["equipment/longsword", "spell/wish"]))
+    res, _ = s.go()
+    assert [c["ref"] for c in res.citations] == ["rules:equipment/longsword"]  # `spell/wish` normalisé mais jamais lu : écarté
+    assert set(res.dropped) == {"ref:rules:spell/wish"}

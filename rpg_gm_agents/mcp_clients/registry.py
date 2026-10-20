@@ -180,7 +180,9 @@ CATALOG: tuple[ToolDef, ...] = (
             "Read a full rules section by id (e.g. spells/casting-spells). Cite it as rules:section/<id>.",
             _obj({"section_id": _S}, ["section_id"]), ("arbiter", "narrator", "architect"), _RULES_INJECT),
     ToolDef("get_entity", "rules", "rules:read",
-            "Read a spell, monster, item or other entity by slug or FR/EN name. Cite it as rules:<type>/<slug>.",
+            "Read a rules entity by slug or FR/EN name. `type` is one of: spell, monster, equipment (weapons, armor, gear), magic_item, "
+            "condition, class, subclass, species, background, feat, glossary_term. Slugs are English kebab-case (longsword, burning-hands). "
+            "Cite it as rules:<type>/<slug>.",
             _obj({"type": _S, "slug_or_name": _S}, ["type", "slug_or_name"]),
             ("arbiter", "narrator", "architect"), _RULES_INJECT),
     ToolDef("query_entities", "rules", "rules:read",
