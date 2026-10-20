@@ -137,16 +137,9 @@ class Stack:
                      "CHARACTERS_RULES_TRANSPORT": "rest", "CHARACTERS_UI_ORIGIN": f"http://127.0.0.1:{port}"}
         elif name == "media":
             base |= {"MEDIA_DATABASE_URL": "sqlite:///" + str(self.tmp / "media.sqlite"),
-                     "MEDIA_HUB_TOKEN_FILE": str(members / "media.token"), "MEDIA_JWKS_FILE": self._jwks_file()}
-            base["MEDIA_JWKS_URL"] = "https://hub.invalid/.well-known/jwks.json"  # validé https, non utilisé (fichier)
+                     "MEDIA_HUB_TOKEN_FILE": str(members / "media.token")}
+            base["MEDIA_JWKS_URL"] = hub + "/.well-known/jwks.json"  # HTTP loopback accepté par media en développement
         return base
-
-    def _jwks_file(self) -> str:
-        """Clés publiques du vrai hub, en fichier : IdentityVerifier de rpg-media exige un JWKS https même en dev."""
-        path = self.tmp / "hub-jwks.json"
-        if not path.exists():
-            path.write_text(httpx.get(self.urls["hub"] + "/.well-known/jwks.json", timeout=10, trust_env=False).text)
-        return str(path)
 
     def _spawn(self, name: str, argv: list[str], env: dict[str, str]) -> None:
         port = int(argv[argv.index("--port") + 1])
@@ -154,7 +147,7 @@ class Stack:
         self.logs[name] = self.tmp / f"{name}.log"
         (self.tmp / name).mkdir(exist_ok=True)
         full = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHONPATH", "VIRTUAL_ENV"))}
-        cmd = [str(SUPPORT / "media_launcher.py"), str(port)] if name == "media" else ["-m", f"rpg_{name}.cli", *argv]
+        cmd = ["-m", f"rpg_{name}.cli", *argv]
         proc = subprocess.Popen([str(sibling_python(name)), *cmd],
                                 stdout=open(self.logs[name], "w"), stderr=subprocess.STDOUT, cwd=str(self.tmp / name),
                                 env=full | env)
