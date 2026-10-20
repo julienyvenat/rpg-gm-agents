@@ -43,6 +43,7 @@ class Settings:
     media_mode: str = "off"  # off | images | images+speech : la génération de médias coûte, elle est désactivée par défaut
     media_min_turns: int = 3  # au plus une image tous les N tours
     media_max_per_session: int = 20
+    media_watch_delays: tuple[float, ...] = (2.0, 5.0, 10.0, 20.0, 30.0)  # suivi d'un job media (~67 s au total) ; () = désactivé
     media_image_provider: str = "openrouter-image"
     media_speech_provider: str = "openrouter-speech"
     media_voice_id: str = "alloy"
@@ -110,6 +111,13 @@ class Settings:
             raise ConfigError("Invalid media limit", reason="bad_limits") from None
         if media_min < 1 or media_max < 0:
             raise ConfigError("Invalid media limit", reason="bad_limits")
+        raw_delays = e.get("GM_AGENTS_MEDIA_WATCH_DELAYS", "2,5,10,20,30").strip()
+        try:
+            watch = tuple(float(x) for x in raw_delays.split(",") if x.strip()) if raw_delays.lower() != "off" else ()
+        except ValueError:
+            raise ConfigError("Invalid media watch delays", reason="bad_limits") from None
+        if len(watch) > 12 or any(not 0 <= d <= 300 for d in watch):
+            raise ConfigError("Invalid media watch delays", reason="bad_limits")
         try:
             arch = (int(e.get("GM_AGENTS_ARCHITECT_MAX_TOKENS", "14000")), float(e.get("GM_AGENTS_ARCHITECT_MAX_EUR", "0.60")))
         except ValueError:
@@ -124,6 +132,7 @@ class Settings:
             raise ConfigError("Invalid authority cache TTL", reason="bad_limits")
         return cls(
             auth_sheet_ttl_s=sheet_ttl, architect_max_tokens=arch[0], architect_max_eur=arch[1],
+            media_watch_delays=watch,
             media_mode=media, media_min_turns=media_min, media_max_per_session=media_max,
             media_image_provider=e.get("MEDIA_IMAGE_PROVIDER", "openrouter-image"),
             media_speech_provider=e.get("MEDIA_SPEECH_PROVIDER", "openrouter-speech"),

@@ -475,6 +475,8 @@ class TurnService:
         except asyncio.TimeoutError:
             for task in list(self._tasks):
                 task.cancel()
+        if self.media is not None:
+            self.media.cancel_watchers()  # suivi de jobs media : jamais attendu à l'arrêt
 
     async def drain(self) -> None:
         """Attend les tâches de fond (tests, arrêt propre)."""

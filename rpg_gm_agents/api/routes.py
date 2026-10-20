@@ -12,6 +12,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import func
 from sqlmodel import Session, select
 
+from rpg_gm_agents.agents.director import settle_job
 from rpg_gm_agents.auth import Principal, require_member
 from rpg_gm_agents.agents.architect import WorldDraft
 from rpg_gm_agents.architect_service import ArchitectService
@@ -642,16 +643,7 @@ def build_router(svc: Services) -> APIRouter:
             if not res.ok:
                 log_event("media.refresh_failed", code=res.error_code or "error", session_id=session_id)
             if res.ok and res.data.get("status") in ("queued", "running", "done", "failed"):
-                with Session(svc.engine) as s:
-                    row = s.get(MediaRequest, m.id)
-                    row.status = res.data["status"]
-                    row.asset_ids = [a for a in res.data.get("asset_ids", []) if isinstance(a, str)][:20]
-                    row.error_code = res.data.get("error_code") if isinstance(res.data.get("error_code"), str) else None
-                    s.add(row)
-                    s.commit()
-                    s.refresh(row)
-                    m = row
-                    s.expunge(m)
+                m = settle_job(svc.engine, m.id, res.data) or m  # un échec observé ici est aussi journalisé (une seule fois)
         return media_out(m)
 
     return r

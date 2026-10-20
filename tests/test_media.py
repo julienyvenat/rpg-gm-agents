@@ -317,3 +317,115 @@ def test_shutdown_waits_for_background_media_then_cancels(tmp_path):
     e.client.portal.call(e.services.turns.shutdown, 5.0)
     with Session(e.services.engine) as s:
         assert [m.status for m in s.exec(select(MediaRequest)).all()] == ["queued"]
+
+
+# ---------- 12 : l'échec ASYNCHRONE d'un job media est signalé à la table, sans bloquer le tour ----------
+def refusing_media(e, code="provider_not_free", kinds=("generate_image", "generate_speech")):
+    """rpg-media accepte le job puis le refuse en différé (politique gratuite) : le job passe `failed` juste après sa création."""
+    inner = e.world.media.handler
+
+    def handler(tool, args, token):
+        out = inner(tool, args, token)
+        if tool in kinds:
+            e.world.jobs[out["id"]].update(status="failed", error_code=code)
+        return out
+
+    e.world.media.handler = handler
+
+
+def watchers_done(e):
+    e.client.portal.call(e.services.turns.media.drain_watchers)
+
+
+def test_async_job_failure_is_reported_to_the_table_as_gm_event_and_state(tmp_path):
+    e = media_env(tmp_path, "images+speech", media_watch_delays=(0.01, 0.01, 0.01))
+    refusing_media(e)
+    r = rp_turn(e, GEN, PROMPT)
+    assert parse_sse(r.text)[-1]["event"] == "turn.completed"  # le tour n'a pas attendu et n'est pas en échec
+    e.drain()
+    watchers_done(e)
+    failed = [x for x in events_of(e) if x["event"] == "media.failed"]
+    assert sorted(x["data"]["kind"] for x in failed) == ["image", "speech"]
+    assert all(x["data"]["code"] == "provider_not_free" and x["data"]["job_id"].startswith("job/") for x in failed)
+    assert all(x["visibility"] == "gm" for x in failed)  # signal MJ/table, pas un message de jeu pour les joueurs
+    with Session(e.services.engine) as s:
+        rows = s.exec(select(MediaRequest)).all()
+        assert {m.status for m in rows} == {"failed"} and {m.error_code for m in rows} == {"provider_not_free"}
+    page = e.client.get(f"/api/v1/sessions/{e.sid}/media", headers=e.h("mj")).json()  # état explicite lisible sans appel amont
+    assert {i["status"] for i in page["items"]} == {"failed"} and {i["error_code"] for i in page["items"]} == {"provider_not_free"}
+    tid = e.client.get(f"/api/v1/sessions/{e.sid}/turns", headers=e.h("mj")).json()["items"][-1]["id"]
+    seen_by_player = e.client.get(f"/api/v1/sessions/{e.sid}/turns/{tid}", headers=e.h("ana")).json()["events"]
+    assert not [x for x in seen_by_player if x["event"] == "media.failed"]
+    assert rp_turn(e).status_code == 200  # la session continue
+
+
+def test_failure_is_reported_once_even_if_a_status_poll_sees_it_first(tmp_path):
+    e = media_env(tmp_path, media_watch_delays=(0.3, 0.3))
+    rp_turn(e, GEN, PROMPT)
+    e.drain()
+    job_id = e.client.get(f"/api/v1/sessions/{e.sid}/media", headers=e.h("mj")).json()["items"][0]["job_id"]
+    e.world.jobs[job_id].update(status="failed", error_code="quota_exceeded")
+    got = e.client.get(f"/api/v1/sessions/{e.sid}/media/{job_id}", headers=e.h("mj")).json()  # le GET observe l'échec le premier
+    assert got["status"] == "failed" and got["error_code"] == "quota_exceeded"
+    watchers_done(e)
+    failed = [x for x in events_of(e) if x["event"] == "media.failed"]
+    assert len(failed) == 1 and failed[0]["data"]["code"] == "quota_exceeded"
+
+
+def test_unsafe_job_error_code_is_not_forwarded(tmp_path):
+    e = media_env(tmp_path, media_watch_delays=(0.01,))
+    refusing_media(e, code="Bearer sk-SECRET provider says no <script>")
+    rp_turn(e, GEN, PROMPT)
+    e.drain()
+    watchers_done(e)
+    (failed,) = [x for x in events_of(e) if x["event"] == "media.failed"]
+    assert failed["data"]["code"] == "job_failed" and "SECRET" not in json.dumps(failed)
+
+
+def test_done_pending_or_unreachable_jobs_raise_no_failure_and_the_watch_is_bounded(tmp_path):
+    from rpg_gm_agents.errors import UpstreamUnavailable
+    e = media_env(tmp_path, media_watch_delays=(0.01, 0.01, 0.01))
+    inner = e.world.media.handler
+    state = {"n": 0}
+
+    def handler(tool, args, token):
+        if tool == "get_job":
+            state["n"] += 1
+            if state["n"] == 1:
+                raise UpstreamUnavailable(reason="media_down")  # panne transitoire : on réessaie, sans déclarer d'échec
+        return inner(tool, args, token)
+
+    e.world.media.handler = handler
+    rp_turn(e, GEN, PROMPT)
+    e.drain()
+    watchers_done(e)
+    assert state["n"] == 3  # borné par media_watch_delays (job resté en file : aucun faux échec)
+    assert not [x for x in events_of(e) if x["event"] == "media.failed"]
+    e2 = media_env(tmp_path / "b", media_watch_delays=(0.01, 0.01)) if (tmp_path / "b").mkdir() is None else None
+    inner2 = e2.world.media.handler
+
+    def done_handler(tool, args, token):
+        out = inner2(tool, args, token)
+        if tool == "generate_image":
+            e2.world.jobs[out["id"]].update(status="done", asset_ids=["a1"])
+        return out
+
+    e2.world.media.handler = done_handler
+    rp_turn(e2, GEN, PROMPT)
+    e2.drain()
+    watchers_done(e2)
+    assert len([c for c in e2.world.media.calls if c["tool"] == "get_job"]) == 1  # terminal : le suivi s'arrête
+    with Session(e2.services.engine) as s:
+        assert s.exec(select(MediaRequest)).one().status == "done"
+    assert not [x for x in events_of(e2) if x["event"] == "media.failed"]
+
+
+def test_watch_delays_setting_is_parsed_and_validated():
+    from rpg_gm_agents.config import Settings
+    from rpg_gm_agents.errors import ConfigError
+    assert Settings.from_env({}).media_watch_delays == (2.0, 5.0, 10.0, 20.0, 30.0)
+    assert Settings.from_env({"GM_AGENTS_MEDIA_WATCH_DELAYS": "off"}).media_watch_delays == ()
+    assert Settings.from_env({"GM_AGENTS_MEDIA_WATCH_DELAYS": "1, 4"}).media_watch_delays == (1.0, 4.0)
+    for bad in ("x", "-1", "999", ",".join(["1"] * 13)):
+        with pytest.raises(ConfigError):
+            Settings.from_env({"GM_AGENTS_MEDIA_WATCH_DELAYS": bad})
