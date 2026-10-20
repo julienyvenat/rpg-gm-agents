@@ -1,0 +1,125 @@
+"""Démarrage d'un combat sur la table par le MOTEUR, jamais par un joueur ni directement par un LLM.
+
+rpg-table expose le MCP `start_combat(session_id, operation_id, expected_version, token_ids)` (scope `table:write`, MJ courant :
+l'identité de service du MJ IA). Il tire lui-même les initiatives (dés autoritaires, reçus journalisés) depuis les fiches/stat
+blocks réels : gm-agents ne fournit que la liste de jetons déjà posés sur la carte. Le modèle (arbitre) ne fait que DÉCLARER
+`starts_combat` + des noms de PNJ ; le code relit l'état de la table, résout les noms vers de vrais jetons et appelle la table.
+Voir docs/table-combat.md pour le contrat, les garde-fous et ce qui manque côté table.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from uuid import NAMESPACE_URL, uuid5
+
+from rpg_gm_agents.errors import Conflict, GMError, UpstreamUnavailable, ValidationFailed
+from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.table_dice import TableDice
+
+MAX_COMBATANTS = 200  # borne de la table (token_ids max_length)
+MAX_NPC_NAMES = 12
+TOKEN_ID = re.compile(r"token/[0-9a-f-]{36}\Z")
+SAFE_CODE = re.compile(r"[a-z0-9_.:-]{1,64}\Z")
+
+
+def norm(name: str) -> str:
+    return " ".join(str(name).casefold().split())
+
+
+@dataclass
+class CombatPlan:
+    token_ids: list[str]
+    npc_names: list[str]  # noms résolus (jetons PNJ publics)
+    unresolved: list[str]
+    error: str | None = None  # code : pourquoi aucun combat ne peut démarrer
+
+
+def plan(snapshot: dict, actor_id: str, pc_ids: frozenset[str] | set[str], wanted: list[str]) -> CombatPlan:
+    """Choisit les jetons du combat à partir de l'état RÉEL de la table (jamais d'un identifiant donné par le modèle) :
+    les PJ de la session qui ont un jeton, plus les jetons PNJ/monstre PUBLICS dont le nom a été déclaré."""
+    if snapshot.get("combat"):
+        return CombatPlan([], [], [], "combat_in_progress")
+    tokens = [t for t in snapshot.get("tokens", []) if isinstance(t, dict) and TOKEN_ID.fullmatch(str(t.get("id", "")))]
+    pc_refs = {f"characters:character/{i}" for i in pc_ids}
+    pcs = [t for t in tokens if t.get("source_ref") in pc_refs]
+    if f"characters:character/{actor_id}" not in {t["source_ref"] for t in pcs}:
+        return CombatPlan([], [], [], "actor_token_missing")  # le PJ qui agit n'a pas de jeton : rien à engager
+    by_name: dict[str, list[dict]] = {}
+    for t in tokens:
+        if str(t.get("source_ref", "")).startswith("codex:") and t.get("visibility") == "public":
+            by_name.setdefault(norm(t.get("name", "")), []).append(t)
+    chosen, names, unresolved = [], [], []
+    for raw in dict.fromkeys(norm(w) for w in wanted[:MAX_NPC_NAMES] if isinstance(w, str) and w.strip()):
+        found = by_name.get(raw)
+        if not found:
+            unresolved.append(raw[:60])
+            continue
+        chosen.extend(found)  # plusieurs jetons de même nom (ex. « gobelin ») : tous engagés
+        names.append(found[0]["name"])
+    if not chosen:
+        return CombatPlan([], [], unresolved, "no_npc_token")  # aucun adversaire posé sur la carte (la table ne sait pas en créer ici)
+    order = {t["id"]: i for i, t in enumerate(tokens)}
+    ids = sorted({t["id"] for t in (*pcs, *chosen)}, key=order.__getitem__)[:MAX_COMBATANTS]
+    return CombatPlan(ids, names, unresolved)
+
+
+def scene_facts(snapshot: dict | None) -> str:
+    """Faits de scène donnés à l'arbitre (jetons PUBLICS seulement : une narration ne doit pas faire fuiter un jeton caché)."""
+    if not snapshot:
+        return ""
+    combat = snapshot.get("combat")
+    if combat:
+        return f"Table: a combat is IN PROGRESS (round {combat.get('round')}): never declare starts_combat."
+    npcs = sorted({str(t.get("name", ""))[:60] for t in snapshot.get("tokens", []) if isinstance(t, dict)
+                   and str(t.get("source_ref", "")).startswith("codex:") and t.get("visibility") == "public"})[:30]
+    if not npcs:
+        return "Table: no combat in progress and no NPC/monster token on the map: never declare starts_combat."
+    return "Table: no combat in progress. NPC/monster tokens on the map: " + "; ".join(npcs) + "."
+
+
+class TableCombat:
+    def __init__(self, table: TableDice):
+        self.table = table
+
+    def linked(self, session_id: str) -> bool:
+        return self.table.linked(session_id) is not None
+
+    async def snapshot(self, session_id: str) -> dict | None:
+        """État courant de la table (lecture seule, aucun LLM) ; None si la partie n'est pas liée ou la table indisponible."""
+        link = self.table.linked(session_id)
+        if link is None:
+            return None
+        try:
+            data = await self.table.call("get_table_state", {"session_id": link.table_session_id})
+        except GMError:
+            return None
+        return data if isinstance(data.get("tokens"), list) and type(data.get("version")) is int else None
+
+    async def start(self, *, session_id: str, turn_id: str, actor_id: str, pc_ids: frozenset[str], wanted: list[str],
+                    authorize=None) -> dict:
+        """Une tentative par tour, idempotente (operation_id déterministe : un rejeu rend le même reçu sans nouveau dé).
+        Retourne `{"started": True, ...}` ou `{"started": False, "reason": code, "unresolved": [...]}` ; ne lève pas pour un
+        refus de la table (non bloquant pour le tour). Une garde d'autorité qui échoue se propage (tour annulé)."""
+        link = self.table.linked(session_id)
+        if link is None:
+            return {"started": False, "reason": "table_not_linked", "unresolved": []}
+        if authorize:
+            await authorize()
+        snap = await self.snapshot(session_id)
+        if snap is None:
+            return {"started": False, "reason": "table_state_unavailable", "unresolved": []}
+        chosen = plan(snap, actor_id, pc_ids, wanted)
+        if chosen.error:
+            return {"started": False, "reason": chosen.error, "unresolved": chosen.unresolved}
+        op = str(uuid5(NAMESPACE_URL, f"rpg-table:combat.start:{session_id}:{turn_id}"))
+        args = {"session_id": link.table_session_id, "operation_id": op, "expected_version": snap["version"],
+                "token_ids": chosen.token_ids}
+        try:
+            data = await self.table.call("start_combat", args, write=True, retry=True)
+        except (UpstreamUnavailable, Conflict, ValidationFailed) as e:
+            code = e.reason if e.reason and SAFE_CODE.fullmatch(e.reason) else "table_refused"
+            log_event("combat.start", ok=False, error_code=code, session_id=session_id, turn_id=turn_id)
+            return {"started": False, "reason": code, "unresolved": chosen.unresolved}
+        log_event("combat.start", ok=True, session_id=session_id, turn_id=turn_id)
+        return {"started": True, "operation_id": op, "combatants": len(chosen.token_ids), "npcs": chosen.npc_names,
+                "table_version": data.get("version") if isinstance(data, dict) else None}

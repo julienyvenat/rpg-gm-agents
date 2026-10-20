@@ -9,6 +9,7 @@ from sqlmodel import Session
 
 from rpg_gm_agents.agents.arbiter import Arbiter, register_dice_tool
 from rpg_gm_agents.agents.director import MediaDirector
+from rpg_gm_agents.table_combat import TableCombat
 from rpg_gm_agents.agents.narrator import Narrator
 from rpg_gm_agents.auth import Authenticator, HubMembership, StaticMembership, make_jwks_cache
 from rpg_gm_agents.config import Settings
@@ -100,7 +101,8 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     media = MediaDirector(llm, registry, engine, settings, budgets)
     table = TableDice(engine, settings, tokens, e.get('TABLE_MCP_URL'), backends.get('table'), offline=offline_dice)
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
-                        arbiter=arbiter, narrator=narrator, media=media, budgets=budgets, dice_factory=table.roller)
+                        arbiter=arbiter, narrator=narrator, media=media, budgets=budgets, dice_factory=table.roller,
+                        combat=TableCombat(table))
     turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
     _recover_jobs(engine)
     return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets, table)

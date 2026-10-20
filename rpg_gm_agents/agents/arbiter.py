@@ -55,7 +55,10 @@ PROCÉDURE
    (section), TOUJOURS avec le préfixe `rules:`.
 8. Emplacement de sort : avant tout jet, vérifie `state.spell_slots` de la fiche pour le niveau requis ; à 0 ou absent, refuse tout de suite
    avec `refusal` (aucun jet, aucun effet, pas de recherche de règle inutile).
-9. Les résistances, vulnérabilités, PV temporaires, jets de mort, concentration et objets consommés ne sont pas gérés par le service :
+9. Combat : seulement si l'action ouvre un affrontement (le PJ attaque ou menace un adversaire hostile) ET que « Scene facts » indique
+   qu'aucun combat n'est en cours et liste des jetons PNJ/monstre, mets `starts_combat` à true et `combatants` aux noms EXACTS de ces
+   jetons qui participent. Sinon false et []. Tu ne tires JAMAIS l'initiative et ne démarres rien toi-même : le code s'en charge.
+10. Les résistances, vulnérabilités, PV temporaires, jets de mort, concentration et objets consommés ne sont pas gérés par le service :
    mentionne-les dans `summary` mais n'invente aucun effet pour eux.
 
 EFFICACITÉ (tu as au plus 8 tours d'outils, ensuite le tour échoue)
@@ -246,6 +249,9 @@ def validate(out: ArbiterOutput, roller: DiceRoller, consulted: Consulted, ctx: 
         res.refused, res.success = "rule_citation_missing", None
         return res
     res.citations = [{"ref": r, "edition_id": ctx.edition_id, **consulted.refs[r]} for r in cited]
+    if out.starts_combat:  # simple déclaration : bornée ici, résolue et validée par le moteur contre l'état réel de la table
+        res.starts_combat = True
+        res.combatants = [" ".join(c.split())[:60] for c in out.combatants[:12] if isinstance(c, str) and c.strip()]
     seen: dict[str, Any] = {"pairs": set(), "kinds": {}, "slots": set()}  # anti-réutilisation d'un même jet
     for i, d in enumerate(out.effects):
         e = _effect(f"a{action_index}.e{i}", d, real, consulted, res, ctx, seen)

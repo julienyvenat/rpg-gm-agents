@@ -78,10 +78,11 @@ def visible_to(ev: StoredEvent, viewer_role: str) -> bool:
 
 class TurnService:
     def __init__(self, *, engine, settings: Settings, llm: LLMClient, registry: ToolRegistry, memory: SessionMemory,
-                 arbiter: Arbiter, narrator: Narrator, media=None, budgets: SessionBudgets | None = None, dice_factory=None):
+                 arbiter: Arbiter, narrator: Narrator, media=None, budgets: SessionBudgets | None = None, dice_factory=None, combat=None):
         self.engine, self.settings, self.llm, self.registry = engine, settings, llm, registry
         self.memory, self.arbiter, self.narrator = memory, arbiter, narrator
         self.dice_factory = dice_factory
+        self.combat = combat  # TableCombat | None : démarrage de combat côté table, par le moteur seulement
         self.media = media  # MediaDirector | None : jamais attendu par le tour
         self.budgets = budgets or SessionBudgets()
         self._locks: dict[str, asyncio.Lock] = {}
@@ -432,8 +433,13 @@ class TurnService:
         nreq = NarrationRequest(actor_name=req.actor_name, player_text=req.text, intent=intent.intent, lang=req.lang,
                                 view=ctx.view, pc_names=names, scene_context=scene)
         if intent.intent == "action":
+            facts = ""  # faits de scène de la table (lecture seule, sans LLM) : combat en cours ? jetons PNJ publics ?
+            if self.combat is not None and req.mode == "ai_gm":
+                from rpg_gm_agents.table_combat import scene_facts
+                facts = scene_facts(await self.combat.snapshot(req.session_id))
             res, events = await self.arbiter.resolve(
-                ArbiterRequest(actor, req.text, intent.summary, intent.target, req.lang, scene_context=scene), ctx, budget, roller)
+                ArbiterRequest(actor, req.text, intent.summary, intent.target, req.lang, scene_context=facts or scene),
+                ctx, budget, roller)
             self._checkpoint(req.session_id, sb)
             for ev in events:
                 emit(ev)
@@ -441,6 +447,15 @@ class TurnService:
             applied = await apply_effects(res.effects, self.registry, ctx, mode="human_gm" if human else req.mode,
                 authorize=(lambda:self._authority(req,ctx.turn_id)) if req.authorize else None,on_event=emit)
             nreq.resolution, nreq.effect_events = res, applied
+            if self.combat is not None and req.mode == "ai_gm" and res.starts_combat and not res.refused:
+                # Seul le moteur démarre un combat, en mode MJ IA, sur la déclaration validée de l'arbitre (jamais sur un
+                # ordre de joueur ni en mode MJ humain) ; refus de la table = avertissement MJ, jamais un échec du tour.
+                res.combat = await self.combat.start(
+                    session_id=req.session_id, turn_id=ctx.turn_id, actor_id=actor, pc_ids=ctx.character_ids,
+                    wanted=res.combatants, authorize=(lambda: self._authority(req, ctx.turn_id)) if req.authorize else None)
+                if not res.combat["started"]:
+                    emit(Event("resolution.warning", {"code": "combat_not_started", "reason": res.combat["reason"],
+                                                      "unresolved": res.combat["unresolved"]}, "gm"))
         elif intent.intent == "system":
             sheet = await self.registry.call(ENGINE, "get_character", {"ident": actor}, ctx)
             if sheet.ok:

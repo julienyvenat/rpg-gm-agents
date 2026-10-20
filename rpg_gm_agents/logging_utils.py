@@ -23,6 +23,7 @@ MESSAGES = {
     "tool.call": "Tool call completed",
     "turn.failed": "Turn failed",
     "budget.exceeded": "Budget exceeded",
+    "combat.start": "Combat start requested",
     "turn.finalize_failed": "Turn finalization failed",
     "memory.compaction_failed": "Memory compaction failed",
     "media.failed": "Media generation failed",

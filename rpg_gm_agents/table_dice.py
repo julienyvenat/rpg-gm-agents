@@ -15,6 +15,10 @@ from rpg_gm_agents.mcp_clients.backend import HttpMcpBackend
 from rpg_gm_agents.refs import same_universe
 
 
+class _Refused(Exception):
+    """Refus métier explicite de la table pour une commande d'écriture (code conservé)."""
+
+
 class TableLink(SQLModel, table=True):
     __tablename__ = 'table_link'
     session_id: str = Field(primary_key=True, foreign_key='game_session.id')
@@ -111,19 +115,24 @@ class TableDice:
         TableLink.__table__.create(engine, checkfirst=True)
         TableConsult.__table__.create(engine, checkfirst=True)
 
-    async def call(self, tool, args, *, secret=False, retry=False):
+    async def call(self, tool, args, *, secret=False, retry=False, write=False):
+        """`write=True` : commande réservée au MJ (ex. start_combat) : scope table:write en plus de table:state."""
         if self.backend is None:
             raise UpstreamUnavailable(reason='table_not_configured')
-        scopes = ['table:read'] if tool == 'get_table_state' else ['table:state'] + (['table:write'] if secret else [])
+        scopes = ['table:read'] if tool == 'get_table_state' else ['table:state'] + (['table:write'] if secret or write else [])
         token = await self.tokens.token('rpg-table', scopes, view='gm')
         for attempt in range(2 if retry else 1):
             try:
                 result = await asyncio.wait_for(self.backend.call(tool, args, token=token, request_id=str(uuid5(NAMESPACE_URL, 'table:' + args.get('operation_id', args['session_id'])))), timeout=15)
                 if not result.ok:
+                    if write:  # commande MJ refusée par la table : on garde son code (insufficient_data, conflict…), sans relance
+                        raise _Refused(result.error_code or 'table_refused')
                     raise UpstreamUnavailable(reason=result.error_code or 'table_refused')
                 if len(json.dumps(result.data, ensure_ascii=False).encode()) > 131072:
                     raise UpstreamUnavailable(reason='table_receipt_too_large')
                 return result.data
+            except _Refused as refusal:
+                raise UpstreamUnavailable(reason=str(refusal)) from None
             except (UpstreamUnavailable, asyncio.TimeoutError):
                 if not retry or attempt:
                     raise UpstreamUnavailable(reason='table_unavailable') from None

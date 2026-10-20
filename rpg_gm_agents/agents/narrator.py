@@ -30,6 +30,8 @@ MÉCANIQUE (strict) — raconte uniquement ce que disent les FAITS DU TOUR
 - Un effet `untracked` (PNJ/monstre) : tu peux évoquer qu'il est touché, mais jamais sa mort, sa guérison ni un état durable.
 - À 0 PV (`at_zero_hp`) : le personnage est à terre, hors de combat, son sort incertain ; ne tranche pas la mort.
 - Une menace ou une contre-attaque ennemie peut être suggérée, jamais résolue : elle n'inflige aucun dégât.
+- Si les faits contiennent `combat_started` : le combat s'engage maintenant (tension, positions, adversaires nommés) ; ne donne ni ordre
+  d'initiative ni chiffre, la table les affiche.
 - Si les faits contiennent `refused` : ne raconte AUCUNE issue ; en une ou deux phrases en fiction, invite le joueur à préciser ou
   reformuler son action ; ne cite jamais de code ni de règle.
 AMBIANCE (libre, sans effet mécanique)
@@ -111,6 +113,8 @@ def facts_for(req: NarrationRequest) -> dict[str, Any]:
             r = ev.data.get("receipt", {})
             item.update(hp_current=r.get("hp_current"), at_zero_hp=r.get("at_zero_hp"))
         effects.append(item)
+    if res.combat and res.combat.get("started"):
+        facts["combat_started"] = {"opponents": res.combat.get("npcs", [])}
     facts.update(action=res.action_type, success=res.success, all_effects_applied=recorded,
                  arbiter_note_unverified=res.summary,
                  rolls=[{"reason": r.reason, "total": r.total, "natural": r.natural, "crit": r.crit} for r in res.rolls],
@@ -180,6 +184,9 @@ class Narrator:
                            turn_id=ctx.turn_id)
         self.memory.append(ctx.session_id, "gm", narration.text, visibility=expected, turn_id=ctx.turn_id)
         res = req.resolution
+        if res is not None and res.combat and res.combat.get("started"):
+            self.memory.append(ctx.session_id, "system", f"[combat started] against {', '.join(res.combat.get('npcs', [])) or 'opponents'}",
+                               visibility=expected, turn_id=ctx.turn_id)
         if res is not None and not res.refused:
             applied = {ev.data["effect_id"]: ev for ev in req.effect_events if ev.event == "effect.applied"}
             for e in res.effects:
