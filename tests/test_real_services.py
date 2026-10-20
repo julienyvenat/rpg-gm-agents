@@ -352,3 +352,55 @@ def test_architect_publishes_draft_into_real_codex_with_user_token(stack, tmp_pa
     with Session(svc.engine) as ses:
         from rpg_gm_agents.db import GenerationJob
         assert ses.get(GenerationJob, jid).status == "published"
+
+
+def _sse(text: str) -> list[dict]:
+    out = []
+    for block in text.strip().split("\n\n"):
+        if block.strip():
+            fields = dict(line.split(": ", 1) for line in block.split("\n"))
+            out.append({"event": fields["event"], "data": json.loads(fields["data"])})
+    return out
+
+
+def test_api_layer_with_real_hub_user_jwt_membership_and_characters(stack, tmp_path, monkeypatch):
+    """Couche API complète : JWT UTILISATEUR émis par le vrai hub (JWKS du hub), appartenance COURANTE via `identity/check` avec le
+    grant `rpg-hub:hub:membership` du client gm-agents, propriété du PJ vérifiée chez le vrai characters."""
+    from fastapi.testclient import TestClient
+
+    from rpg_gm_agents.api.app import create_app
+    from rpg_gm_agents.mcp_clients.tokens import unverified_claims
+
+    s = stack
+    monkeypatch.setenv("GM_AGENTS_DATABASE_URL", "sqlite:///" + str(tmp_path / "gm.sqlite"))
+    env = real_env(s, tmp_path / "gm.sqlite") | {"GM_AGENTS_MEDIA": "off"}
+    script = script_for(s)
+    script["llm"] = [{"intent": "roleplay", "summary": "greets", "target": None, "action_type": "dialogue"},
+                     "The innkeeper nods at Elarion."]
+    svc, ids, _ = harness.real_services(script, env)
+    cid, ref = s.hub["campaign_id"], "characters:character/" + s.seed["character_id"]
+    gm_jwt, alice_jwt = s.user_token("admin", "gm-agents"), s.user_token("alice", "gm-agents")
+    scopes = set(unverified_claims(gm_jwt)["scope"])
+    assert scopes and all(x.startswith("gm-agents:") for x in scopes), scopes  # vocabulaire réellement émis par le hub
+    H = lambda t: {"Authorization": "Bearer " + t}  # noqa: E731
+    with TestClient(create_app(svc)) as client:
+        body = {"campaign_ref": cid, "universe_ref": s.seed["universe"], "edition_id": EDITION, "character_refs": [ref], "lang": "en"}
+        assert client.post("/api/v1/sessions", json=body).status_code == 401  # sans jeton
+        assert client.post("/api/v1/sessions", json=body, headers=H(s.user_token("alice", "rules"))).status_code == 401  # mauvaise audience
+        assert client.post("/api/v1/sessions", json=body, headers=H(alice_jwt)).status_code == 403  # joueur : pas de session
+        created = client.post("/api/v1/sessions", json=body, headers=H(gm_jwt))
+        assert created.status_code == 201, created.text  # MJ : appartenance courante confirmée par le vrai hub
+        sid = created.json()["id"]
+        turn = {"actor": {"character_ref": ref, "name": "Elarion"}, "text": "I greet the innkeeper.", "operation_id": str(uuid.uuid4())}
+        no_tok = client.post(f"/api/v1/sessions/{sid}/turns", json=turn, headers=H(alice_jwt))
+        assert no_tok.status_code == 404  # le PJ n'est prouvé ni par le JWT ni par un jeton characters : on ne confirme rien
+        ok = client.post(f"/api/v1/sessions/{sid}/turns", json=turn,
+                         headers=H(alice_jwt) | {"X-Characters-Token": s.user_token("alice", "characters")})
+        assert ok.status_code == 200, ok.text
+        events = _sse(ok.text)
+        assert [e["event"] for e in events][-1] == "turn.completed" and any(e["event"] == "narration" for e in events)
+        # le joueur exclu de la campagne perd l'accès immédiatement (hub = source de vérité, pas les claims du jeton)
+        assert s.hub_cmd(op="exclude_alice") == {"ok": True}
+        again = client.post(f"/api/v1/sessions/{sid}/turns", json=turn | {"operation_id": str(uuid.uuid4())},
+                            headers=H(alice_jwt) | {"X-Characters-Token": s.user_token("alice", "characters")})
+        assert again.status_code in (403, 404), again.status_code

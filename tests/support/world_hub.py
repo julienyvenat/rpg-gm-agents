@@ -42,7 +42,7 @@ player = {**gm, "sub": alice.id}
 campaign = campaigns.create(gm, {"en": "Real services", "fr": "Services réels"}, "codex:universe/aria", "dnd5e-srd-5.2.1", "ai")
 campaigns.accept(player, campaigns.invite(gm, campaign.id))
 grants = {"rpg-rules": ["rules:read"], "rpg-codex": ["codex:read"], "rpg-characters": ["characters:read", "characters:state"],
-          "rpg-media": ["media:read", "media:generate"]}
+          "rpg-media": ["media:read", "media:generate"], "rpg-hub": ["hub:membership"]}
 secret = issuer.register_service(admin.id, cookies["admin"], "gm-agents", grants, {campaign.id: "gm"}, False)
 member_grants = {"characters": {"rpg-hub": ["hub:membership","hub:read"],"rpg-codex":["codex:read"]}, "codex": {"rpg-hub": ["hub:membership"]}, "media": {"rpg-hub": ["hub:membership"]}}
 member_secrets = {name: issuer.register_service(admin.id, cookies["admin"], name, grants, {campaign.id: "gm"}, True)
