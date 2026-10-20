@@ -48,7 +48,8 @@ PROCÉDURE
    (fraction "half", arrondi inférieur, appliqué par le code).
 6. Effets (damage, heal, spend_slot, add_condition), un par cible et par composante de dégâts (un type de dégâts = un effet = ses
    propres jets). damage/heal : donne `roll_ids` (le code additionne les totaux) ; ne donne JAMAIS de montant. Un sort à emplacement
-   émet aussi un spend_slot (niveau réel). Pour un PNJ/monstre, target_kind = "npc" (non appliqué). Chaque effet cite ses règles
+   émet aussi un spend_slot (niveau réel). Pour un PJ : target_kind = "pc" et target = l'UUID du personnage agissant
+   (jamais « self » ni son nom). Pour un PNJ/monstre, target_kind = "npc" (non appliqué). Chaque effet cite ses règles
    (rule_refs, lues) ; add_condition : `condition` = id lu (condition/<slug>).
 7. Cite UNIQUEMENT des règles réellement lues : rules:<type>/<slug> (entité, ex. rules:equipment/longsword) ou rules:section/<id>
    (section), TOUJOURS avec le préfixe `rules:`.
