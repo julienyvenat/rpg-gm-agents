@@ -134,7 +134,8 @@ def test_consult_budget_and_failures_are_clean_and_accounted(tmp_path):
     e = setup(tmp_path, limits=Limits(max_tokens_per_turn=60, max_tokens_per_session=1_000_000))
     e.provider.push(*arbiter_script(e.pc))
     r = post(e, "arbiter", arb_body(e))
-    assert r.status_code == 429 and r.json()["error"]["details"] == [{"code": "budget_exceeded"}]
+    assert r.status_code == 429 and r.json()["error"]["details"] == [
+        {"code": "budget_exceeded", "scope": "turn", "unit": "tokens"}]
     assert_no_side_effects(e)
     e2 = setup(tmp_path / "b" if (tmp_path / "b").mkdir() is None else tmp_path, [UpstreamUnavailable("LLM provider unavailable", reason="llm_unavailable")])
     r = post(e2, "scene", {"session_id": e2.sid, "text": "x"})

@@ -33,7 +33,7 @@ class GameSession(SQLModel, table=True):
     character_ids: list[str] = Field(default_factory=list, sa_column=Column(JSON))  # PJ de la session (UUID)
     character_names: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))
     lang: str = "en"
-    budget_tokens: int = 200_000
+    budget_tokens: int = 1_500_000  # = Limits.max_tokens_per_session (docs/budget.md) ; la session le fixe à la création
     budget_eur: float = 5.0
     spent_tokens: int = 0
     spent_eur: float = 0.0

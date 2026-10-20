@@ -297,7 +297,12 @@ def test_budget_exhaustion_ends_with_error_event_and_marks_turn_failed(tmp_path)
     evs = parse_sse(e.turn(sid).text)
     assert names(evs)[-1] == "error" and "turn.completed" not in names(evs)
     err = evs[-1]["data"]
-    assert err["error"]["code"] == "rate_limited" and err["error"]["details"] == [{"code": "budget_exceeded"}]
+    # 10b : l'erreur nomme le plafond (tour, jetons) ; les montants ne sont que dans l'événement réservé au MJ
+    assert err["error"]["code"] == "rate_limited"
+    assert err["error"]["details"] == [{"code": "budget_exceeded", "scope": "turn", "unit": "tokens"}]
+    assert err["error"]["message"] == "Turn token budget exhausted"
+    gm = next(x for x in evs if x["event"] == "resolution.warning" and x["data"]["code"] == "budget_exceeded")["data"]
+    assert (gm["scope"], gm["unit"], gm["limit"]) == ("turn", "tokens", 60) and "spent" in gm
     assert err["request_id"]
     with Session(e.services.engine) as s:
         assert s.exec(select(Turn)).one().status == "failed"
@@ -475,3 +480,15 @@ def test_lock_dictionary_does_not_grow_and_failures_log_only_the_exception_type(
     failed = [r for r in caplog.records if getattr(r, "event", "") == "turn.failed"]
     assert failed and failed[0].fields["error_type"] == "RuntimeError"
     assert "SECRET-DETAIL" not in " ".join(r.getMessage() + str(getattr(r, "fields", "")) for r in caplog.records)
+
+
+def test_budget_error_names_the_session_cap_and_hides_amounts_from_players(tmp_path):
+    e = action_env(tmp_path, limits=Limits(max_tokens_per_turn=1_000_000, max_tokens_per_session=1000))
+    sid = e.create_session().json()["id"]  # plafond de SESSION bas, plafond de tour large
+    text = e.turn(sid, who="ana", extra={"X-Characters-Token": e.ctoken("ana")}).text  # vue joueur
+    evs = parse_sse(text)
+    assert names(evs)[-1] == "error" and "resolution.warning" not in names(evs)
+    err = evs[-1]["data"]["error"]
+    assert err["details"] == [{"code": "budget_exceeded", "scope": "session", "unit": "tokens"}]
+    assert err["message"] == "Session token budget exhausted"
+    assert '"limit"' not in text and '"spent"' not in text and "1000" not in text

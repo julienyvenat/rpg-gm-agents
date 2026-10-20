@@ -162,6 +162,30 @@ def test_session_cap_persists_across_turns_and_cost_cap():
         run(c.complete("arbiter", [Message("user", "x" * 400)], sb.new_turn(), max_tokens=20))
 
 
+def test_budget_error_names_the_binding_cap_scope_and_unit():
+    """10b : l'erreur dit quel plafond a sauté (tour/session, jetons/euros) ; les montants sont des attributs, pas du message."""
+    def hit(**kw):
+        price = kw.pop("price", Price(0.0, 0.0))
+        c, sb = priced_client(["a"] * 8, price=price, **kw)
+        turn = sb.new_turn()
+        with pytest.raises(BudgetExceeded) as e:
+            for _ in range(8):
+                run(c.complete("arbiter", [Message("user", "x" * 40)], turn, max_tokens=20))
+        return e.value
+
+    e = hit(max_tokens_per_turn=60, max_tokens_per_session=10_000)
+    assert (e.scope, e.unit) == ("turn", "tokens") and e.message == "Turn token budget exhausted"
+    assert e.details == [{"code": "budget_exceeded", "scope": "turn", "unit": "tokens"}] and e.limit == 60
+    e = hit(max_tokens_per_turn=10_000, max_tokens_per_session=60)
+    assert (e.scope, e.unit) == ("session", "tokens") and "60" not in e.message
+    e = hit(price=Price(1000.0, 1000.0), max_tokens_per_turn=10_000, max_tokens_per_session=10_000,
+            max_eur_per_turn=0.03, max_eur_per_session=5.0)
+    assert (e.scope, e.unit) == ("turn", "eur") and e.message == "Turn cost budget exhausted"
+    e = hit(price=Price(1000.0, 1000.0), max_tokens_per_turn=10_000, max_tokens_per_session=10_000,
+            max_eur_per_turn=5.0, max_eur_per_session=0.03)
+    assert (e.scope, e.unit) == ("session", "eur") and e.message == "Session cost budget exhausted"
+
+
 # ---------- OpenAI / OpenRouter ----------
 def test_openai_request_and_parse():
     seen = {}

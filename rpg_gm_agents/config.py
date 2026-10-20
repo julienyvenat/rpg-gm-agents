@@ -22,8 +22,10 @@ class Price:
 
 @dataclass(frozen=True)
 class Limits:
-    max_tokens_per_turn: int = 40_000  # un tour d'action réel (routeur, arbitre en 6 à 10 appels, narrateur) pèse ~20 000 jetons ; le plafond en EUR garde la main
-    max_tokens_per_session: int = 200_000
+    # Voir docs/budget.md. Un tour d'action réel (routeur, arbitre en 6 à 10 appels, narrateur) pèse ~24 000 jetons
+    # (mesure e2e : 177 830 jetons sur 10 tours) ; le plafond en EUR est le garde-fou principal, les jetons un filet.
+    max_tokens_per_turn: int = 60_000  # ~2,5 x un tour d'action : borne une boucle d'outils qui s'emballe
+    max_tokens_per_session: int = 1_500_000  # ~60 tours d'action (une séance de plusieurs dizaines de tours)
     max_eur_per_turn: float = 0.10
     max_eur_per_session: float = 5.00
 

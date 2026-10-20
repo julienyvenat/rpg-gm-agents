@@ -19,10 +19,22 @@ class GMError(Exception):
 
 
 class BudgetExceeded(GMError):
+    """Plafond franchi. `scope` (turn|session) et `unit` (tokens|eur) nomment le plafond ; ils sont exposés au joueur
+    (message et details). `limit`/`spent` (montants) restent côté service : logs et événement réservé au MJ."""
+
     status, code = 429, "rate_limited"
 
-    def __init__(self, message: str = "Budget exceeded", *, reason: str = "budget_exceeded"):
+    def __init__(self, message: str = "Budget exceeded", *, reason: str = "budget_exceeded", scope: str | None = None,
+                 unit: str | None = None, limit: float | None = None, spent: float | None = None):
         super().__init__(message, reason=reason)
+        self.scope, self.unit, self.limit, self.spent = scope, unit, limit, spent
+
+    @property
+    def details(self) -> list[dict]:
+        d: dict = {"code": self.reason}
+        if self.scope and self.unit:
+            d.update(scope=self.scope, unit=self.unit)
+        return [d]
 
 
 class LLMUnavailable(GMError):

@@ -337,6 +337,8 @@ class TurnService:
             emit(Event("turn.completed", {"turn_id": turn_id, "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)},
                                           "duration_ms": int((time.monotonic() - t0) * 1000)}))
         except GMError as e:
+            if isinstance(e, BudgetExceeded) and e.scope:
+                self._safe(self._budget_detail, emit, e, req)
             self._safe(self._fail, emit, e.code, e.message, e.details, req, type(e).__name__)
         except asyncio.CancelledError:
             state['status']='cancelled'
@@ -396,6 +398,15 @@ class TurnService:
                 await self.memory.compact(req.session_id, self.llm, budget, lang=req.lang)
         except GMError as e:
             log_event("memory.compaction_failed", code=e.code, session_id=req.session_id, request_id=req.request_id)
+
+    @staticmethod
+    def _budget_detail(emit, e: BudgetExceeded, req) -> None:
+        """Montants du plafond franchi : jamais côté joueur (le message d'erreur ne nomme que le plafond) ; événement
+        réservé au MJ et ligne de log. Nom d'événement `resolution.warning` (liste blanche du client SSE de rpg-table :
+        un nom inconnu y ferait échouer la lecture du tour)."""
+        data = {"scope": e.scope, "unit": e.unit, "limit": e.limit, "spent": e.spent}
+        emit(Event("resolution.warning", {"code": "budget_exceeded", **data}, "gm"))
+        log_event("budget.exceeded", request_id=req.request_id, session_id=req.session_id, **data)
 
     def _fail(self, emit, code, message, details, req, error_type: str = "") -> None:
         emit(Event("error", {"error": {"code": code, "message": message, "details": details}, "request_id": req.request_id}))
