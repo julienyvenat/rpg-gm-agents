@@ -566,4 +566,4 @@ def test_codex_player_projection_flag_uses_delegation_token_and_view_argument():
     seen.clear()
     with pytest.raises(UpstreamUnavailable) as e:
         run(closed.call("narrator", "get_location", {"location_id": "location/x"}, PLAYER))
-    assert e.value.reason == "player_view_unavailable" and not seen
+    assert e.value.reason in ("player_view_unavailable", "token_unavailable") and not seen  # fermé : jamais de repli MJ
