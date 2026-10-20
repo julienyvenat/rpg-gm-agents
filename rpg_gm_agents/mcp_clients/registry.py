@@ -240,13 +240,17 @@ LocalHandler = Callable[[dict[str, Any], CallContext], Awaitable[dict[str, Any]]
 
 class ToolRegistry:
     def __init__(self, backends: Mapping[str, ToolBackend], tokens: TokenProvider, *,
-                 trace_sink: Callable[[ToolTrace], None] | None = None, enable_planned: bool = False):
+                 trace_sink: Callable[[ToolTrace], None] | None = None, enable_planned: bool = False,
+                 codex_player_projection: bool = False):
         self._backends = dict(backends)
         self._tokens = tokens
         self._sink = trace_sink
         self._local: dict[str, tuple[ToolDef, LocalHandler]] = {}
         self.traces: deque[ToolTrace] = deque(maxlen=MAX_TRACES)
         self.enable_planned = enable_planned
+        # Le codex sait servir la vue joueur d'une campagne à un service délégué MJ (argument `view="player"`, qui ne fait que
+        # réduire les droits). Sans ce drapeau (codex ancien), la vue joueur reste refusée : fermé par défaut.
+        self.codex_player_projection = codex_player_projection
 
     def backend(self, service: str) -> ToolBackend | None:
         return self._backends.get(service)
@@ -319,6 +323,10 @@ class ToolRegistry:
                 if backend is None:
                     raise UpstreamUnavailable(f"{d.service} is not configured", reason="upstream_not_configured")
                 view = ctx.view if d.audience_view else "gm"
+                projected = d.service == "codex" and d.audience_view and view == "player" and self.codex_player_projection
+                if projected:
+                    args["view"] = "player"  # projection côté codex ; le jeton reste celui de la délégation du service
+                    view = "gm"
                 if d.user_token:
                     token = ctx.user_tokens.get(d.audience)
                     if not token:
@@ -336,7 +344,7 @@ class ToolRegistry:
                         and foreign_universe_ids(res.data, args["universe_id"])):
                     error_code = "codex_universe_mismatch"  # le codex doit répondre pour l'univers demandé
                     return ToolResult(False, {"error": {"code": error_code}}, error_code)
-                if d.audience_view and view == "player" and res.ok:
+                if d.audience_view and (view == "player" or projected) and res.ok:
                     res = ToolResult(True, scrub_for_players(res.data) or {})
             ok, error_code = res.ok, res.error_code
             return res

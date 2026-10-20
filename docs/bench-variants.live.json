@@ -1,0 +1,9 @@
+[
+  {"name": "mistral-small-2603", "mode": "live",
+   "env": {"LLM_PROVIDER": "openrouter",
+           "MODEL_ROUTER": "mistralai/mistral-small-2603", "MODEL_ARBITER": "mistralai/mistral-small-2603",
+           "MODEL_NARRATOR": "mistralai/mistral-small-2603", "MODEL_DIRECTOR": "mistralai/mistral-small-2603",
+           "MODEL_ARCHITECT": "mistralai/mistral-small-2603",
+           "LLM_PRICES": "{\"mistralai/mistral-small-2603\": {\"input\": 0.15, \"output\": 0.6}}"},
+   "limits": {"max_tokens": 40000, "max_eur": 0.05, "max_latency_ms": 90000, "max_calls": 15}}
+]

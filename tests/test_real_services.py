@@ -256,3 +256,47 @@ def test_cli_play_runs_against_real_servers(stack, tmp_path):
     events = json.loads(r.stdout)[0]["events"]
     assert [e["event"] for e in events] == ["turn.started", "intent", "narration", "turn.completed"]
     assert events[2]["data"]["text"] == "Noted."
+
+
+def _codex_serves_player_projection(s: Stack, svc) -> bool:
+    """Le vrai codex accepte-t-il l'argument `view` (proposition « vue joueur » de docs/player-view-codex.md) ?"""
+    async def probe():
+        tok = await svc.tokens.token("rpg-codex", ["codex:read"])
+        return await HttpMcpBackend(s.urls["codex"] + "/mcp").call(
+            "get_location", {"universe_id": "universe/aria", "location_id": "location/rusty-flagon", "view": "player",
+                             "campaign_ref": s.hub["campaign_id"]}, token=tok, request_id=str(uuid.uuid4()))
+    r = asyncio.run(probe())
+    return r.ok
+
+
+def test_player_turn_reads_lore_through_codex_player_projection(stack, tmp_path, monkeypatch):
+    """Tour joueur (vue `player`) avec lecture du VRAI lore : le codex projette lui-même la vue joueur de la campagne.
+
+    Nécessite la proposition codex (argument `view="player"`, voir docs/player-view-codex.md) : ignoré tant que le codex
+    déployé ne la porte pas (le test 1 prouve alors le refus fermé `player_view_unavailable`)."""
+    s = stack
+    monkeypatch.setenv("GM_AGENTS_DATABASE_URL", "sqlite:///" + str(tmp_path / "gm.sqlite"))
+    env = real_env(s, tmp_path / "gm.sqlite") | {"GM_AGENTS_CODEX_PLAYER_VIEW": "projection", "GM_AGENTS_MEDIA": "off"}
+    script = script_for(s)
+    script["turns"] = [{"actor": 0, "text": "I look around the tavern and ask about the cellar."}]
+    script["llm"] = [
+        {"intent": "roleplay", "summary": "looks around", "target": None, "action_type": "dialogue"},
+        calls(("get_location", {"location_id": "location/rusty-flagon"}),
+              ("get_location", {"location_id": "location/hidden-vault"}), ("search_lore", {"q": "tavern"})),
+        "Smoke hangs over the Rusty Flagon and sailors drink ale.",
+    ]
+    svc, ids, names = harness.real_services(script, env)
+    if not _codex_serves_player_projection(s, svc):
+        pytest.skip("le codex déployé ne sert pas la projection joueur (proposition non appliquée)")
+    transcript = asyncio.run(harness.play_script(script, svc, ids, names))
+    events = [e for t in transcript for e in t["events"]]
+    assert [e["event"] for e in events][-1] == "turn.completed"
+    assert all(e["data"]["visibility"] == "all" for e in events if e["event"] == "narration")
+    provider = svc.llm.provider
+    lore = tool_messages(provider, "get_location")
+    assert any("Rusty Flagon" in m and "error" not in m[:40] for m in lore), lore  # le lore public révélé atteint le narrateur
+    assert any("not_found" in m for m in lore if "Rusty Flagon" not in m)  # le lieu MJ n'existe pas pour les joueurs
+    assert any("Rusty" in m for m in tool_messages(provider, "search_lore"))
+    everything = json.dumps([[m.content for m in r.messages] for r in provider.requests])
+    assert SECRET not in everything and "stolen crown" not in everything and "field_visibility" not in everything
+    assert not [t for t in svc.registry.traces if t.tool in ("get_location", "search_lore") and t.error_code == "player_view_unavailable"]

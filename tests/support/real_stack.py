@@ -128,6 +128,8 @@ class Stack:
             base |= {"CODEX_DATABASE_URL": "sqlite:///" + str(self.tmp / "codex.sqlite"),
                      "CODEX_RULES_ORIGIN": self.urls["rules"], "CODEX_HUB_MEMBERSHIP_TOKEN_FILE": str(members / "codex.token"),
                      "CODEX_UI_ORIGIN": f"http://127.0.0.1:{port}"}
+            if os.environ.get("GM_AGENTS_CODEX_SRC"):  # sources alternatives du codex (ex. proposition de vue joueur, non appliquée)
+                base["PYTHONPATH"] = os.environ["GM_AGENTS_CODEX_SRC"]
         elif name == "characters":
             base |= {"CHARACTERS_RULES_ORIGIN": self.urls["rules"], "CHARACTERS_CODEX_ORIGIN": self.urls["codex"],
                      "CHARACTERS_HUB_TOKEN_FILE": str(members / "characters.token"),
@@ -222,6 +224,8 @@ class Stack:
             "universe_id": UNIVERSE, "visibility": "gm", "id": "location/hidden-vault", "type": "location",
             "name": {"en": "Smuggler vault", "fr": None},
             "body": {"en": "GM_SECRET: the vault holds the stolen crown.", "fr": None}, "data": {}})
+        self.api("codex", "POST", f"/api/v1/universes/{slug}/revelations", tok, json={
+            "resource_id": "location/rusty-flagon", "campaign_ref": cid, "scope": "all_fields"})  # les joueurs de la campagne le connaissent
         index = subprocess.run([str(sibling_python("codex")), "-m", "rpg_codex.cli", "index-worker"], capture_output=True,
                                text=True, cwd=str(self.tmp), env=os.environ | self._env("codex", 0))
         if index.returncode != 0:  # sans index, search_lore répond « index_pending »

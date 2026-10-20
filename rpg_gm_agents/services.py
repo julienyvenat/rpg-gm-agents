@@ -91,7 +91,8 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
             s.commit()
 
     registry = ToolRegistry(backends, tokens, trace_sink=sink,
-                            enable_planned=bool(e.get("GM_AGENTS_ENABLE_PLANNED_TOOLS")) if enable_planned is None else enable_planned)
+                            enable_planned=bool(e.get("GM_AGENTS_ENABLE_PLANNED_TOOLS")) if enable_planned is None else enable_planned,
+                            codex_player_projection=e.get("GM_AGENTS_CODEX_PLAYER_VIEW", "") == "projection")
     register_dice_tool(registry)
     memory = SessionMemory(engine)
     arbiter, narrator = Arbiter(llm, registry), Narrator(llm, registry, memory)

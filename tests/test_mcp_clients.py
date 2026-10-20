@@ -546,3 +546,24 @@ def test_cancel_during_call_stays_cancelled_even_if_sdk_swallows_it(monkeypatch)
             await task
 
     run(go())
+
+
+def test_codex_player_projection_flag_uses_delegation_token_and_view_argument():
+    seen = []
+    backends = {"codex": CallableBackend(lambda t, a, k: seen.append((k, dict(a))) or {"location": {"id": "location/x", "name": "X"}})}
+    tokens = StaticTokenProvider({"rpg-codex": "T-codex-gm"})
+    reg = ToolRegistry(backends, tokens, codex_player_projection=True)
+    res = run(reg.call("narrator", "get_location", {"location_id": "location/x"}, PLAYER))
+    assert res.ok and seen == [("T-codex-gm", {"universe_id": "universe/aria", "location_id": "location/x", "campaign_ref": "campaign/demo",
+                                              "lang": "fr", "view": "player"})]
+    seen.clear()
+    refused = run(reg.call("narrator", "get_location", {"location_id": "location/x", "view": "gm"}, PLAYER))
+    assert not refused.ok and refused.error_code == "validation_error" and not seen  # le modèle ne choisit pas la vue
+    seen.clear()
+    run(reg.call("narrator", "get_location", {"location_id": "location/x"}, CTX))  # vue MJ : aucun argument `view`
+    assert "view" not in seen[0][1]
+    closed = ToolRegistry(backends, tokens)  # drapeau absent : refus fermé, aucun appel
+    seen.clear()
+    with pytest.raises(UpstreamUnavailable) as e:
+        run(closed.call("narrator", "get_location", {"location_id": "location/x"}, PLAYER))
+    assert e.value.reason == "player_view_unavailable" and not seen
