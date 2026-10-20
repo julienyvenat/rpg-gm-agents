@@ -205,13 +205,14 @@ def test_invented_roll_ids_dropped_and_uncited_rolls_still_emitted():
 
 
 def test_no_reroll_shopping_the_tool_refuses_a_second_roll_with_same_reason():
-    s = Setup([read("equipment", "longsword"), roll("1d20+5", "attack"), roll("1d20+5", "attack"),
+    s = Setup([read("equipment", "longsword"), roll("1d20+5", "attack"), roll("1d20+6", "attack"),
                roll("1d20+5", "attack again")],
               out(roll_ids=["r1"], rule_refs=["rules:equipment/longsword"]))
     res, _ = s.go()
     assert [r.reason for r in res.rolls] == ["attack", "attack again"]
     errs = [json.loads(m.content) for m in s.provider.requests[1].messages if m.role == "tool"]
     assert "error" in errs[2] and errs[2]["error"]["reason"] == "duplicate_roll_reason"
+    assert errs[2]["previous_roll"]["roll_id"] == "r0"  # le modèle reçoit le jet déjà fait, pas une erreur muette
 
 
 def test_effect_validation_amount_must_come_from_real_rolls():

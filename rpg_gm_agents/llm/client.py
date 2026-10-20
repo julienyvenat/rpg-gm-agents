@@ -107,12 +107,20 @@ class LLMClient:
         """Boucle appel de modèle ↔ outils. `execute` ne doit lever que des erreurs sûres ; une exception
         d'outil est renvoyée au modèle sous forme de message générique, sans trace."""
         msgs = list(messages)
+        seen: set[str] = set()
         for _ in range(max_rounds):
             resp = await self.complete(role, msgs, budget, tools=tools, max_tokens=max_tokens)
             if not resp.tool_calls:
                 return resp, msgs
             msgs.append(Message("assistant", resp.content, tool_calls=resp.tool_calls))
             for call in resp.tool_calls:
+                key = call.name + json.dumps(call.arguments, sort_keys=True, default=str)
+                if key in seen:  # un modèle faible rejoue le même appel jusqu'au plafond de tours : on le lui dit, sans exécuter
+                    msgs.append(Message("tool", '{"error": "repeated_call", "message": "Identical call already made this turn: '
+                                                'reuse its earlier result or give your final answer now."}',
+                                        tool_call_id=call.id, name=call.name))
+                    continue
+                seen.add(key)
                 try:
                     out = await execute(call.name, call.arguments)
                 except BudgetExceeded:

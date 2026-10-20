@@ -393,3 +393,28 @@ def test_openai_reasoning_models_get_no_temperature():
 
 def test_provider_repr_hides_key():
     assert SECRET not in repr(GeminiProvider(SECRET)) and SECRET not in repr(OpenAICompatProvider("openai", SECRET))
+
+
+def test_run_tools_does_not_re_execute_an_identical_call_and_says_so():
+    import asyncio
+
+    from rpg_gm_agents.llm.client import LLMClient
+    from rpg_gm_agents.llm.fake import FakeProvider
+    from rpg_gm_agents.llm.types import Message, ToolSpec
+    from rpg_gm_agents.config import Settings
+    from rpg_gm_agents.llm.budget import SessionBudget
+    from rpg_gm_agents.config import Limits
+
+    call = {"tool_calls": [{"tool": "lookup", "arguments": {"q": "x"}}]}
+    client = LLMClient(FakeProvider([call, call, "done"]), Settings())
+    ran = []
+
+    async def execute(name, args):
+        ran.append(name)
+        return '{"ok": true}'
+
+    budget = SessionBudget(Limits()).open_turn()
+    resp, msgs = asyncio.run(client.run_tools("arbiter", [Message("user", "hi")], [ToolSpec("lookup", "d", {"type": "object"})],
+                                              execute, budget))
+    assert ran == ["lookup"] and resp.content == "done"
+    assert any(m.role == "tool" and "repeated_call" in (m.content or "") for m in msgs)

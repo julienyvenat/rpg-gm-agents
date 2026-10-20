@@ -16,7 +16,7 @@ from typing import Any
 from rpg_gm_agents.agents.models import (CONDITION_REF, EFFECT_KINDS, MAX_AMOUNT, RULE_REF, ArbiterOutput, Effect,
                                          Event, Resolution)
 from rpg_gm_agents.dice import DiceRoller
-from rpg_gm_agents.errors import BudgetExceeded, GMError
+from rpg_gm_agents.errors import BudgetExceeded, GMError, ValidationFailed
 from rpg_gm_agents.llm.budget import TurnBudget
 from rpg_gm_agents.llm.client import LLMClient
 from rpg_gm_agents.llm.types import Message
@@ -74,8 +74,17 @@ def register_dice_tool(registry: ToolRegistry) -> None:
     async def handler(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
         if ctx.roller is None:
             raise GMError("No dice roller in this context")
-        value = ctx.roller.roll(args["expression"], args.get("reason", ""))
-        value = await value if inspect.isawaitable(value) else value
+        try:
+            value = ctx.roller.roll(args["expression"], args.get("reason", ""))
+            value = await value if inspect.isawaitable(value) else value
+        except ValidationFailed as exc:
+            if exc.reason == "duplicate_roll_reason":  # jamais de relance : on rend le jet déjà fait au lieu d'une erreur muette
+                prior = next((r for r in ctx.roller.rolls if r.reason == (args.get("reason") or "").strip()[:200]), None)
+                if prior is not None:
+                    return {"error": {"code": "validation_error", "reason": "duplicate_roll_reason"},
+                            "message": "Already rolled for this reason: use this roll_id and total, never re-roll.",
+                            "previous_roll": prior.event_data()}
+            raise
         return value.event_data()
 
     registry.register_local(ToolDef(
