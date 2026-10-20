@@ -50,6 +50,16 @@ Comportements depuis la migration (tâche rpg-kit 05) :
   `token_unavailable` (absent), `token_file_insecure`, `token_file_too_large` (avant : tronqué à 20 000 caractères),
   `token_file_invalid` (vide ou non ASCII ; avant : vide = `token_unavailable`).
 
+## Vue joueur du codex (activation en production)
+Fermée par défaut. Après déploiement du codex (>= `289f46b`, argument `view="player"`), définir `GM_AGENTS_CODEX_PLAYER_VIEW=projection`
+dans l'environnement de gm-agents et redémarrer ce seul service ; procédure complète, contrôles et retour arrière :
+[docs/player-view-codex.md](docs/player-view-codex.md).
+
+## Plafonds, médias, combat, lectures de fiches
+[docs/budget.md](docs/budget.md) (plafonds jetons/euros et leurs défauts), [docs/media-policy.md](docs/media-policy.md) (politique de
+génération, signal d'échec), [docs/table-combat.md](docs/table-combat.md) (démarrage de combat côté table),
+[docs/character-read-cache.md](docs/character-read-cache.md) (dédoublonnage de `get_character`).
+
 ## Journaux
 JSON sur stderr, un événement par ligne (`timestamp` UTC en `Z`, `level`, `service`, `event`, `message`) : le message est
 fixe par événement (`logging_utils.MESSAGES`), jamais le texte libre d'un enregistrement ; champs en liste blanche.

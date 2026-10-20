@@ -1,5 +1,28 @@
 # Vue joueur du codex : décision et proposition
 
+> **Statut (octobre 2026) : côté codex, c'est livré** (rpg-codex `c34fd35` : argument `view` des outils de lecture ; `289f46b` :
+> `get_ability` ; docs/mcp.md du codex). Côté gm-agents, le drapeau existe et est **fermé par défaut** : suivre la procédure
+> d'activation en production ci-dessous, APRÈS le déploiement du codex patché.
+
+## Activer en production (procédure)
+
+1. **Déployer d'abord le codex** à `289f46b` ou plus récent (`c34fd35` suffit pour `search_lore`/`get_location`/`get_npc`/`get_scene`).
+   Tant que le codex déployé ne connaît pas `view`, ne PAS activer le drapeau : il refuserait l'argument (champ inconnu) et la
+   narration des tours joueurs perdrait son lore.
+2. **Vérifier le codex déployé** (sans toucher à gm-agents) : un appel MCP `get_location` avec `view: "player"` et un jeton de service
+   `codex:read` doit répondre (lieu révélé) ou `not_found` (lieu MJ), jamais une erreur de schéma. Preuve équivalente en développement :
+   `GM_AGENTS_CODEX_SRC=<export propre du codex> .venv/bin/pytest -q tests/test_real_services.py::test_player_turn_reads_lore_through_codex_player_projection`
+   (vrai hub, vrais services ; ignoré avec un message explicite si le codex ne sert pas la projection).
+3. **Activer** : ajouter `GM_AGENTS_CODEX_PLAYER_VIEW=projection` à l'environnement de gm-agents (le `compose.yaml` le transmet, vide =
+   fermé), puis redémarrer **gm-agents seulement** (demander confirmation avant tout redémarrage de prod). Seule la valeur exacte
+   `projection` active ; toute autre valeur laisse fermé.
+4. **Contrôler** après un tour joueur : logs `tool.call` `get_location`/`search_lore` rôle `narrator` avec `ok: true` (aucun
+   `error_code: player_view_unavailable`) ; aucune fuite : le résultat repasse encore par `scrub_for_players`.
+5. **Retour arrière** : retirer la variable et redémarrer gm-agents (retour au refus fermé `player_view_unavailable`, sans repli MJ).
+
+Prérequis inchangés : délégation `UniverseServiceGrant` du service gm-agents sur l'univers, rôle MJ de la campagne, révélations
+posées par le MJ (le codex ne projette que ce qui est révélé à la campagne).
+
 ## Constat (contrat réel, octobre 2026)
 - Hub : `register_service` n'accepte que des campagnes au rôle `gm` (`rpg_hub/identity/issuer.py`) ; un jeton de service porte
   `roles=['service']` et `campaigns={campagne: 'gm'}`. Aucune identité de service « joueur ».
