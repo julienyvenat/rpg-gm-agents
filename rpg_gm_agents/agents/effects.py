@@ -22,7 +22,7 @@ def operation_id(turn_id: str, effect_id: str) -> str:
 
 
 async def _version(registry: ToolRegistry, ctx: CallContext, ident: str) -> tuple[int | None, bool]:
-    res = await registry.call(ENGINE, "get_character", {"ident": ident}, ctx)
+    res = await registry.call(ENGINE, "get_character", {"ident": ident}, ctx, fresh=True)  # jamais périmé avant une mutation
     if not res.ok:
         return None, False
     version = res.data.get("version")

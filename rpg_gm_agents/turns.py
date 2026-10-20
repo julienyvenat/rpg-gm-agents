@@ -316,7 +316,7 @@ class TurnService:
             state["sb"], state["budget"] = sb, budget
             ctx = CallContext(view="gm" if human else "player", session_id=req.session_id, turn_id=turn_id,
                               campaign_ref=data["campaign"], universe_ref=data["universe"], edition_id=data["edition"],
-                              lang=req.lang, character_ids=frozenset(data["pcs"]), request_id=req.request_id)
+                              lang=req.lang, character_ids=frozenset(data["pcs"]), request_id=req.request_id, read_cache={})
             ctx_holder["ctx"] = ctx
             ctx.authorize=budget.authorize
             roller = self.dice_factory(req.session_id, data["seed"], seq, turn_id, "gm" if human else "public", req.lang) if self.dice_factory else DiceRoller(data["seed"], seq)

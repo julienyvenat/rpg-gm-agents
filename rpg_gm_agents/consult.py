@@ -65,7 +65,7 @@ class ConsultService:
         sb = self.s.budgets.get(g.id, limits, *spent)
         ctx = CallContext(view="gm", session_id=g.id, turn_id=f"consult-{n + 1}", campaign_ref=g.campaign_ref,
                           universe_ref=g.universe_ref, edition_id=g.edition_id, lang=g.lang,
-                          character_ids=frozenset(g.character_ids))
+                          character_ids=frozenset(g.character_ids), read_cache={})
         return sb, ctx, n
 
     def _end(self, g: GameSession, kind: str, sub: str, text: str, sb: SessionBudget, tb) -> None:

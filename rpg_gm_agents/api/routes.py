@@ -434,9 +434,10 @@ def build_router(svc: Services) -> APIRouter:
         if svc.table.linked(session_id):
             authority=await delegated(g,p,body.subject_sub,actor_ref=body.actor.character_ref,mode=body.mode)
             role=authority.role
+            sheet_cache={}  # propre à ce tour : voir TableBridge.authorize
             async def guard():
                 return await delegated(g,p,body.subject_sub,actor_ref=body.actor.character_ref,mode=body.mode,
-                    expected=authority.stamp)
+                    expected=authority.stamp,sheet_cache=sheet_cache)
         else:
             if body.subject_sub is not None:
                 raise Forbidden('Delegation requires the table identity')
@@ -520,9 +521,10 @@ def build_router(svc: Services) -> APIRouter:
         prior=bridge.begin_consult(g.id,body.operation_id,values)
         if prior is not None:
             return prior
+        sheet_cache={}  # propre à cette consultation : voir TableBridge.authorize
         async def guard():
             return await delegated(g,p,body.subject_sub,need_gm=True,
-                actor_ref=body.actor_ref if kind=='arbiter' else None,expected=authority.stamp)
+                actor_ref=body.actor_ref if kind=='arbiter' else None,expected=authority.stamp,sheet_cache=sheet_cache)
         try:
             result=await operation(guard)
             await guard()

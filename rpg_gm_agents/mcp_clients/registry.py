@@ -2,6 +2,7 @@
 est injecté par le code et écrase toute valeur fournie par le modèle ; chaque appel est tracé."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -21,6 +22,8 @@ from rpg_gm_agents.mcp_clients.tokens import VIEWS, TokenProvider
 from rpg_gm_agents.refs import codex_universe_id, foreign_universe_ids
 
 ENGINE = "engine"  # le code du service (pas un LLM) : effets, médias, publication
+CACHED_READS = frozenset({"get_character"})  # lectures dédoublonnées dans un tour (cache invalidé par toute mutation du PJ)
+CHARACTER_MUTATIONS = frozenset({"apply_damage", "heal", "spend_slot", "add_condition"})
 LLM_ROLES = ("router", "arbiter", "narrator", "director", "architect")
 MAX_RESULT_CHARS = 12_000
 MAX_ATTRIBUTION_CHARS = 1_500
@@ -126,6 +129,8 @@ class CallContext:
     user_tokens: dict[str, str] = field(default_factory=dict, repr=False)  # audience -> jeton de l'utilisateur
     request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     authorize: Any = field(default=None,repr=False)
+    # Cache LECTURE du tour (voir ToolRegistry.call) : None = pas de cache. Propre à ce contexte, donc à ce tour ou cette consultation.
+    read_cache: dict[str, Any] | None = field(default=None, repr=False)
 
     @property
     def codex_universe_id(self) -> str | None:
@@ -150,6 +155,7 @@ class ToolTrace:
     error_code: str | None
     duration_ms: int
     request_id: str
+    cached: bool = False  # lecture servie par le cache du tour (aucun appel amont)
 
 
 def _obj(props: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -315,10 +321,14 @@ class ToolRegistry:
                                          "hint": "Fix the arguments and call again, or continue without this call."}})
         return compact_result(res)
 
-    async def call(self, role: str, name: str, arguments: dict[str, Any], ctx: CallContext) -> ToolResult:
+    async def call(self, role: str, name: str, arguments: dict[str, Any], ctx: CallContext, *, fresh: bool = False
+                   ) -> ToolResult:
+        """`fresh=True` : lecture jamais servie par le cache du tour (relecture avant mutation) ; le résultat le rafraîchit."""
         d = self._def(name)
         t0 = time.monotonic()
         ok, error_code, service = False, None, d.service if d else "unknown"
+        cached = False
+        invalidate: str | None = None  # clé du cache à vider quoi qu'il arrive (mutation tentée, même échouée ou incertaine)
         try:
             if ctx.view not in VIEWS:
                 raise ConfigError("Invalid call context", reason="bad_view")
@@ -344,6 +354,19 @@ class ToolRegistry:
                 value = getattr(ctx, attr)
                 if value is not None:
                     args[arg] = value
+            cache = ctx.read_cache
+            if cache is not None and d.character_arg:
+                key = f"get_character:{args[d.character_arg]}"
+                if d.name in CHARACTER_MUTATIONS:
+                    cache.pop(key, None)  # une mutation, même en échec ou incertaine, rend la lecture suspecte
+                    invalidate = key
+                elif d.name in CACHED_READS and not fresh and key in cache:
+                    if ctx.authorize:
+                        await ctx.authorize()
+                    cached = True
+                    res = ToolResult(True, copy.deepcopy(cache[key]))
+                    ok, error_code = True, None
+                    return res
             if ctx.authorize:
                 await ctx.authorize()
             if d.name in self._local:
@@ -377,20 +400,24 @@ class ToolRegistry:
                     return ToolResult(False, {"error": {"code": error_code}}, error_code)
                 if d.audience_view and (view == "player" or projected) and res.ok:
                     res = ToolResult(True, scrub_for_players(res.data) or {})
+            if cache is not None and d.name in CACHED_READS and res.ok and d.character_arg:
+                cache[f"get_character:{args[d.character_arg]}"] = copy.deepcopy(res.data)
             ok, error_code = res.ok, res.error_code
             return res
         except GMError as e:
             error_code = e.reason or e.code
             raise
         finally:
+            if invalidate is not None and ctx.read_cache is not None:
+                ctx.read_cache.pop(invalidate, None)
             tr = ToolTrace(role, name if d is not None else "<unknown>", service, ctx.session_id, ctx.turn_id,
                            hashlib.sha256(json.dumps(arguments, sort_keys=True, default=str).encode()).hexdigest()[:16],
-                           ok, error_code, int((time.monotonic() - t0) * 1000), ctx.request_id)
+                           ok, error_code, int((time.monotonic() - t0) * 1000), ctx.request_id, cached)
             self.traces.append(tr)
             if self._sink:
                 self._sink(tr)
             log_event("tool.call", tool=tr.tool, upstream=service, role=role, ok=ok, error_code=error_code,
-                      duration_ms=tr.duration_ms, request_id=ctx.request_id, session_id=ctx.session_id,
+                      duration_ms=tr.duration_ms, request_id=ctx.request_id, cached=cached, session_id=ctx.session_id,
                       turn_id=ctx.turn_id)
 
 

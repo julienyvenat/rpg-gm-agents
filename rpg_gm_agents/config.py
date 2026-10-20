@@ -52,6 +52,7 @@ class Settings:
     architect_max_per_day_per_campaign: int = 20
     architect_max_per_day_per_user: int = 30
     architect_max_edits: int = 30
+    auth_sheet_ttl_s: float = 5.0  # relecture de la fiche PJ par les gardes d'autorité d'un tour : au plus 1 par N s (0 = jamais de cache)
 
     def model_for(self, role: str) -> str:
         if role not in ROLES:
@@ -115,8 +116,14 @@ class Settings:
             raise ConfigError("Invalid architect limit", reason="bad_limits") from None
         if arch[0] < 1000 or arch[1] <= 0:
             raise ConfigError("Invalid architect limit", reason="bad_limits")
+        try:
+            sheet_ttl = float(e.get("GM_AGENTS_AUTH_SHEET_TTL_S", "5"))
+        except ValueError:
+            raise ConfigError("Invalid authority cache TTL", reason="bad_limits") from None
+        if not 0 <= sheet_ttl <= 60:
+            raise ConfigError("Invalid authority cache TTL", reason="bad_limits")
         return cls(
-            architect_max_tokens=arch[0], architect_max_eur=arch[1],
+            auth_sheet_ttl_s=sheet_ttl, architect_max_tokens=arch[0], architect_max_eur=arch[1],
             media_mode=media, media_min_turns=media_min, media_max_per_session=media_max,
             media_image_provider=e.get("MEDIA_IMAGE_PROVIDER", "openrouter-image"),
             media_speech_provider=e.get("MEDIA_SPEECH_PROVIDER", "openrouter-speech"),
