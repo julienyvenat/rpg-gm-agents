@@ -169,3 +169,30 @@ def test_revoked_during_retry_cannot_send_a_second_request(monkeypatch):
     with pytest.raises(PermissionError):
         asyncio.run(make_client(SETTINGS,provider=provider).complete('router',[],budget))
     assert len(seen) == 1 and budget.reserved_tokens == 0
+
+
+def test_free_spacing_survives_slow_authorization(monkeypatch):
+    from rpg_gm_agents.llm.client import LLMClient
+    from rpg_gm_agents.llm.budget import SessionBudget
+    from rpg_gm_agents.llm.types import LLMResponse, Usage
+    clock, starts = [100.0], []
+    async def wait(delay):
+        clock[0] += delay
+    async def authorize():
+        if not starts:
+            clock[0] += 10
+    class Provider:
+        name = 'openrouter'
+        async def complete(self, request):
+            starts.append(clock[0])
+            return LLMResponse(content='ok',model=MODEL,usage=Usage(1,1))
+    monkeypatch.setattr('rpg_gm_agents.llm.client.asyncio.sleep',wait)
+    monkeypatch.setattr('rpg_gm_agents.llm.client.time.monotonic',lambda: clock[0])
+    client = LLMClient(Provider(), SETTINGS)
+    async def exercise():
+        for _ in range(2):
+            budget = SessionBudget(SETTINGS.limits).open_turn()
+            budget.authorize = authorize
+            await client.complete('router', [], budget)
+    asyncio.run(exercise())
+    assert starts[1]-starts[0] >= 3.1-1e-9

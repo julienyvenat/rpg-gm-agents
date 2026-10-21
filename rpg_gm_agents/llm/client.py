@@ -65,7 +65,6 @@ class LLMClient:
             async with self._free_lock:
                 for attempt in range(2):
                     await asyncio.sleep(max(0.0, self._free_next-time.monotonic()))
-                    self._free_next = time.monotonic()+3.1
                     try:
                         return await self._complete(role, messages, budget, tools=tools, response_model=response_model,
                                                     max_tokens=max_tokens, temperature=temperature)
@@ -75,6 +74,10 @@ class LLMClient:
                         # Only explicit HTTP rejection is retryable. _complete
                         # reauthorizes and reserves again AFTER this wait.
                         await asyncio.sleep(error.retry_after)
+                    finally:
+                        # Authorization may take longer than the pacing window.
+                        # Space from completion so slow auth cannot bunch HTTP starts.
+                        self._free_next = time.monotonic()+3.1
         return await self._complete(role, messages, budget, tools=tools, response_model=response_model,
                                     max_tokens=max_tokens, temperature=temperature)
 
