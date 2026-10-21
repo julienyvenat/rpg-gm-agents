@@ -207,7 +207,7 @@ class TableBridge:
                 raise NotFound('Not found')
             ctx=CallContext(view='gm',campaign_ref=campaign,universe_ref=data['universe_ref'],
                 edition_id=data['edition_id'],character_ids=frozenset([actor_ref.split('/')[-1]]))
-            ttl=getattr(self.s.settings,'auth_sheet_ttl_s',0.0)
+            ttl=self.s.settings.auth_sheet_ttl_s if sheet_cache is not None else 0.0  # settings lus seulement si un cache est fourni
             hit=sheet_cache.get(actor_ref) if sheet_cache is not None and ttl>0 else None
             if hit is not None and time.monotonic()-hit[0]<=ttl:
                 sheet=hit[1]
