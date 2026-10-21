@@ -141,7 +141,10 @@ class HubTokenProvider:
             return cached[0]
         payload = {"service": self._service, "secret": self._secret, "audience": audience, "scopes": sorted(scopes)}
         try:
-            data = await asyncio.wait_for(self._post(payload), self._timeout)  # délai total, pas seulement par lecture
+            try:
+                data = await asyncio.wait_for(self._post(payload), self._timeout)  # délai total, pas seulement par lecture
+            except httpx.TransportError:  # connexion coupée/réinitialisée (keep-alive périmé, hub chargé) : émission idempotente, un 2e essai
+                data = await asyncio.wait_for(self._post(payload), self._timeout)
         except (httpx.HTTPError, ValueError, asyncio.TimeoutError):
             raise UpstreamUnavailable(reason="hub_unavailable") from None
         if not isinstance(data, dict):

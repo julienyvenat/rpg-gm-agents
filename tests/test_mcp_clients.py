@@ -244,6 +244,16 @@ def test_hub_token_provider_errors_and_validation():
     with pytest.raises(UpstreamUnavailable) as e:
         run(p.token("rpg-rules", ["rules:read"]))
     assert SECRET not in str(e.value)
+    attempts = []
+
+    def flaky(request):  # une coupure de transport isolée ne doit pas faire perdre un appel d'outil (ex. citation de règle)
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise httpx.RemoteProtocolError("connection dropped")
+        return httpx.Response(200, json={"access_token": fake_jwt(), "expires_in": 300})
+
+    p = HubTokenProvider("https://hub.test", "gm-agents", "s" * 43, client=hub_client(flaky))
+    assert run(p.token("rpg-rules", ["rules:read"])) and len(attempts) == 2
     p = HubTokenProvider("https://hub.test", "gm-agents", "s" * 43, env="production", client=hub_client(
         lambda r: httpx.Response(200, json={"access_token": fake_jwt("urn:rpg:dev:local"), "expires_in": 300})))
     with pytest.raises(ConfigError):
