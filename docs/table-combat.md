@@ -26,12 +26,30 @@ Action déclenchée par le MOTEUR, pas un outil du LLM (aucun outil `start_comba
 4. Résultat : la table émet elle-même ses événements (`roll` d'initiative, `state.updated` `combat.start`) ; le narrateur reçoit le
    fait `combat_started` (noms des adversaires, sans ordre ni chiffres) et la mémoire de session note `[combat started]`.
 
-Garde-fous : mode `ai_gm` uniquement (MJ humain : jamais) ; jamais déclenché par un texte de joueur (seule la sortie validée de
-l'arbitre compte) ; un seul essai par tour ; aucun appel LLM supplémentaire (un `get_table_state` + un `start_combat`) donc aucun
+Garde-fous : mode `ai_gm` uniquement (MJ humain : jamais) ; jamais déclenché directement par un texte de joueur (seule la sortie validée de
+l'arbitre compte ; voir « Risque résiduel » : le texte du joueur influence cette sortie) ; un seul essai par tour ; aucun appel LLM supplémentaire (un `get_table_state` + un `start_combat`) donc aucun
 budget jetons/euros consommé ; la garde d'autorité du tour s'applique avant ; un refus de la table ne fait jamais échouer le tour
 mais produit `resolution.warning` (visibilité `gm`) `{code: "combat_not_started", reason, unresolved}` avec `reason` parmi
 `combat_in_progress`, `actor_token_missing`, `no_npc_token`, `table_state_unavailable`, `table_not_linked` ou le code de la table
 (`insufficient_data`, `conflict`…). Aucun nouveau nom d'événement n'est ajouté (le client SSE de table rejette les inconnus).
+
+## Risque résiduel : déclaration `starts_combat` influencée par un joueur
+
+Le LLM de l'arbitre lit le texte du joueur : un joueur peut donc, par formulation (« j'attaque le gobelin », ou une injection de
+prompt), l'amener à déclarer `starts_combat: true`. Ce risque n'est pas supprimé, il est BORNÉ par le moteur, qui ne fait jamais
+confiance à la déclaration :
+
+* mode `ai_gm` uniquement, vérifié par la garde d'autorité du tour contre le hub (un MJ humain n'est jamais concerné) ;
+* les adversaires sont résolus contre les jetons PNJ/monstre PUBLICS réellement présents dans l'état de la table (relu par le moteur) :
+  un nom inventé ou un jeton caché ne peut pas être engagé, et aucun jeton n'est créé ;
+* `start_combat` n'est appelé qu'une fois par tour, avec `expected_version` lu et un `operation_id` déterministe (`uuid5(session,
+  tour)`) : un rejeu ou une double déclaration ne démarre jamais deux combats ; la table refuse (409) si un combat est déjà en cours ;
+* la table tire elle-même les initiatives (dés autoritaires) ; le LLM ne fournit ni jet ni ordre ;
+* un refus ne fait pas échouer le tour (`resolution.warning` visible du MJ).
+
+Conséquence acceptée : un joueur malveillant peut déclencher l'ouverture d'un combat contre des PNJ déjà posés sur la carte, dans une
+partie à MJ IA, au plus une fois par tour d'action. Il ne peut ni choisir l'issue, ni créer de jeton, ni agir hors `ai_gm`. Si ce
+niveau est jugé trop permissif : exiger une confirmation du MJ humain avant `start_combat` (non implémenté).
 
 ## Ce qui manque côté table (contrat proposé, NON implémenté dans table)
 
