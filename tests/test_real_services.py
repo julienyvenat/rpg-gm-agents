@@ -145,6 +145,13 @@ def test_full_ai_turn_against_real_mcp_servers(stack, tmp_path, monkeypatch):
                 if job.ok and job.data.get("status") in ("done", "failed"):
                     break
             await asyncio.sleep(0.25)
+        # le suivi de fond règle la ligne : on attend sa fin (condition, pas durée) puis l'état final, borné
+        for _ in range(40):
+            await svc.turns.media.drain_watchers()
+            with Session(svc.engine) as ses:
+                if ses.exec(select(MediaRequest).order_by(MediaRequest.id)).first().status != "queued":
+                    break
+            await asyncio.sleep(0.25)
         return before, transcript, after, media, job
 
     before, transcript, after, media, job = asyncio.run(scenario())
@@ -203,7 +210,7 @@ def test_full_ai_turn_against_real_mcp_servers(stack, tmp_path, monkeypatch):
     assert media and media[0]["kind"] == "image" and media[0]["job_id"].startswith("job/")
     assert job.ok and job.data["status"] == "done" and job.data["asset_ids"], job
     with Session(svc.engine) as ses:
-        assert [m.status for m in ses.exec(select(MediaRequest).order_by(MediaRequest.id))] == ["queued", "skipped"]
+        assert [m.status for m in ses.exec(select(MediaRequest).order_by(MediaRequest.id))] == ["done", "skipped"]  # job réel terminé -> ligne réglée par le suivi (point 12)
 
     # traces : chaque service réel a été appelé avec succès (jeton du hub par audience) ; échecs attendus = vue joueur codex
     seen = {(t.service, t.tool) for t in svc.registry.traces if t.ok}
