@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
 import httpx
 
-from rpg_gm_agents.errors import InvalidModelOutput, LLMUnavailable
+from rpg_gm_agents.errors import ConfigError, InvalidModelOutput, LLMUnavailable
 from rpg_gm_agents.llm.schema import strict_schema
 from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, Message, ToolCall, Usage
 
@@ -28,16 +29,24 @@ def _message(m: Message) -> dict[str, Any]:
 
 class OpenAICompatProvider:
     def __init__(self, name: str, api_key: str, *, base_url: str | None = None, timeout: float = 60.0,
-                 client: httpx.AsyncClient | None = None):
+                 client: httpx.AsyncClient | None = None, free_only: bool = False):
         if name not in DEFAULT_URLS:
             raise ValueError(name)
         self.name = name
+        self.free_only = free_only
         self._key = api_key
         self._url = (base_url or DEFAULT_URLS[name]).rstrip("/")
         self._client = client or httpx.AsyncClient(timeout=timeout)
 
     def build_body(self, r: LLMRequest) -> dict[str, Any]:
+        if self.free_only and (self.name != 'openrouter' or self._url != DEFAULT_URLS['openrouter'] or
+                              not (r.model.endswith(':free') or r.model == 'openrouter/free')):
+            raise ConfigError('Free-only request refused', reason='free_only_model')
         body: dict[str, Any] = {"model": r.model, "messages": [_message(m) for m in r.messages]}
+        if self.free_only:
+            body['provider'] = {'require_parameters': True,
+                                'max_price': {'prompt': 0, 'completion': 0, 'request': 0}}
+            body['reasoning'] = {'enabled': False}
         # Les modèles de raisonnement OpenAI (o*, gpt-5*) refusent une température autre que celle par défaut.
         if r.temperature is not None and not (self.name == "openai" and _REASONING.match(r.model)):
             body["temperature"] = r.temperature
@@ -69,6 +78,13 @@ class OpenAICompatProvider:
                               arguments=json.loads(c["function"]["arguments"] or "{}"))
                      for c in msg.get("tool_calls") or []]
             u = data.get("usage")
+            if self.free_only:
+                try:
+                    cost = float(u['cost'])
+                    if not math.isfinite(cost) or cost != 0:
+                        raise ValueError()
+                except (KeyError, TypeError, ValueError):
+                    raise LLMUnavailable('Free-only billing verification failed', reason='free_only_cost_unverified') from None
             usage = Usage(int(u.get("prompt_tokens", 0)), int(u.get("completion_tokens", 0))) if u else None
             return LLMResponse(content=msg.get("content"), tool_calls=calls, model=data.get("model", request.model),
                                usage=usage)

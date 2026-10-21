@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass, field
 from typing import Mapping
@@ -40,6 +41,7 @@ class Settings:
     env: str = "dev"
     timeout_s: float = 60.0
     base_urls: Mapping[str, str] = field(default_factory=dict)
+    free_only: bool = False
     media_mode: str = "off"  # off | images | images+speech : la génération de médias coûte, elle est désactivée par défaut
     media_min_turns: int = 3  # au plus une image tous les N tours
     media_max_per_session: int = 20
@@ -65,6 +67,20 @@ class Settings:
             raise ConfigError(f"MODEL_{role.upper()} is not set", reason="model_not_configured")
         return model
 
+    def validate_free_only(self) -> None:
+        if not self.free_only:
+            return
+        if self.provider != 'openrouter' or self.base_urls.get('openrouter', 'https://openrouter.ai/api/v1').rstrip('/') != 'https://openrouter.ai/api/v1':
+            raise ConfigError('Free-only mode requires OpenRouter', reason='free_only_provider')
+        if self.media_mode != 'off':
+            raise ConfigError('Free-only text delivery requires media off', reason='free_only_media')
+        for role in ROLES:
+            model = self.model_for(role)
+            if not (model.endswith(':free') or model == 'openrouter/free'):
+                raise ConfigError('Free-only mode refuses a paid model', reason='free_only_model')
+            if self.prices.get(model) != Price(0.0, 0.0):
+                raise ConfigError('Free-only mode requires explicit zero prices', reason='free_only_price')
+
     def api_key(self) -> str:
         key = self.api_keys.get(self.provider, "")
         if not key:
@@ -88,6 +104,8 @@ class Settings:
             try:
                 for model, p in json.loads(raw).items():
                     prices[model] = Price(float(p["input"]), float(p["output"]))
+                    if any(not math.isfinite(v) or v < 0 for v in (prices[model].input, prices[model].output)):
+                        raise ValueError()
             except (ValueError, KeyError, TypeError, AttributeError):
                 raise ConfigError("LLM_PRICES must be JSON {model: {input, output}}", reason="bad_prices") from None
         try:
@@ -130,7 +148,11 @@ class Settings:
             raise ConfigError("Invalid authority cache TTL", reason="bad_limits") from None
         if not 0 <= sheet_ttl <= 60:
             raise ConfigError("Invalid authority cache TTL", reason="bad_limits")
-        return cls(
+        free = e.get('GM_AGENTS_FREE_ONLY', 'false').strip().lower()
+        if free not in ('true', 'false'):
+            raise ConfigError('GM_AGENTS_FREE_ONLY must be true or false', reason='bad_free_only')
+        settings = cls(
+            free_only=free == 'true',
             auth_sheet_ttl_s=sheet_ttl, architect_max_tokens=arch[0], architect_max_eur=arch[1],
             media_watch_delays=watch,
             media_mode=media, media_min_turns=media_min, media_max_per_session=media_max,
@@ -146,3 +168,5 @@ class Settings:
             base_urls={p: e[f"{p.upper()}_BASE_URL"] for p in ("openrouter", "openai", "gemini")
                        if e.get(f"{p.upper()}_BASE_URL")},
         )
+        settings.validate_free_only()
+        return settings

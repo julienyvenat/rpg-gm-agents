@@ -47,6 +47,8 @@ class LLMClient:
     settings: Settings
     calls: list[CallRecord] = field(default_factory=list)
     failures: list[tuple[str, int]] = field(default_factory=list)  # (rôle, durée ms) des appels échoués ou annulés
+    _free_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
+    _free_next: float = field(default=0.0, init=False, repr=False)
 
     def _price(self, model: str) -> Optional[Price]:
         if self.provider.name == "fake":
@@ -56,6 +58,22 @@ class LLMClient:
     async def complete(self, role: str, messages: list[Message], budget: TurnBudget, *,
                        tools: list[ToolSpec] | None = None, response_model: Type[BaseModel] | None = None,
                        max_tokens: int = 1024, temperature: float = 0.2) -> LLMResponse:
+        if self.settings.free_only:
+            # Free OpenRouter variants share a 20 requests/minute account quota.
+            # Serialize this process and space starts; reauthorize AFTER waiting
+            # inside _complete, so a revoked user cannot use a queued request.
+            async with self._free_lock:
+                await asyncio.sleep(max(0.0, self._free_next-time.monotonic()))
+                self._free_next = time.monotonic()+3.1
+                return await self._complete(role, messages, budget, tools=tools, response_model=response_model,
+                                            max_tokens=max_tokens, temperature=temperature)
+        return await self._complete(role, messages, budget, tools=tools, response_model=response_model,
+                                    max_tokens=max_tokens, temperature=temperature)
+
+    async def _complete(self, role: str, messages: list[Message], budget: TurnBudget, *,
+                        tools: list[ToolSpec] | None = None, response_model: Type[BaseModel] | None = None,
+                        max_tokens: int = 1024, temperature: float = 0.2) -> LLMResponse:
+        self.settings.validate_free_only()
         if budget.authorize:
             await budget.authorize()
         model = self.settings.model_for(role)
