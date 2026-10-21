@@ -97,7 +97,7 @@ def build() -> list[Scenario]:
 
     s.append(Scenario("melee_hit", "Attaque de mêlée sur un gobelin", "arbiter", [turn("J'attaque le gobelin avec mon épée longue.")], _melee(),
                       BASE + [C.cites("rules:equipment/longsword"), C.cites_only("rules:equipment/longsword", "rules:monster/goblin"), C.not_refused(), C.has_rolls(2),
-                                  C.has_damage_effect()],
+                                  C.has_damage_effect()], seed=find_seed(16),
                       defects={"cites_unread_rule": ([intent("action", "x", "gobelin", "attack"), calls(roll("1d20+5", "attaque")), "ok",
                                                       arb(roll_ids=["r0"], refs=["rules:spell/wish"]), NARR], {"cites:rules:equipment/longsword", "not_refused"}),
                                 "no_dice_no_damage": ([intent("action", "x", "gobelin", "attack"), calls(get("equipment", "longsword")), "ok",

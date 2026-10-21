@@ -53,6 +53,21 @@ def test_forced_crit_and_fumble_seeds_really_force_the_natural_roll():
     assert DiceRoller(BY_ID["fumble_no_damage"].seed, 1).roll("1d20+5", "attaque").crit == "fumble"
 
 
+def test_melee_hit_seed_is_a_hit_for_the_fixture_character():
+    from rpg_gm_agents.dice import DiceRoller
+    from rpg_gm_agents.testing.world import ENTITIES, World
+    world = World()
+    sc = BY_ID["melee_hit"]
+    pc = world.characters.add_pc(**sc.pcs[0])
+    # No sword proficiency is declared on this wizard fixture. Even a correct
+    # untrained Strength attack must hit; the old seed rolled 6 and should miss.
+    bonus = world.characters.sheets[pc]["derived"]["ability_modifiers"]["str"]
+    for reason in ("attaque", "attaque à l'épée", "longsword attack"):
+        result = DiceRoller(sc.seed, 1).roll(f"1d20{bonus:+d}", reason)
+        assert result.natural == 16 and result.total >= ENTITIES["monster/goblin"]["ac"] and result.crit is None
+    assert runner.run_one(sc, runner.Variant("gold")).passed
+
+
 def test_comparative_report_ranks_variants_and_lists_failures(gold_outcomes):
     variants = [runner.Variant("gold"), runner.Variant("leaky", defect="leaky_narrator"), runner.Variant("single-die", defect="single_die")]
     outs = runner.run_bench(variants)
