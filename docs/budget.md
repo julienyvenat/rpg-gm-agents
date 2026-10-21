@@ -7,7 +7,7 @@ Quatre plafonds sont vérifiés avant chaque appel LLM (pire cas réservé) puis
 | jetons par tour | `MAX_TOKENS_PER_TURN` | 60 000 |
 | jetons par session | `MAX_TOKENS_PER_SESSION` | 1 500 000 |
 | euros par tour | `MAX_COST_EUR_PER_TURN` | 0,10 |
-| euros par session | `MAX_COST_EUR_PER_SESSION` | 5,00 |
+| euros par session | `MAX_COST_EUR_PER_SESSION` | 1,00 |
 
 Une session peut recevoir des plafonds plus bas à la création (`budget_tokens`, `budget_eur`), jamais plus hauts que ceux du service.
 
@@ -26,8 +26,7 @@ Mesure e2e (10 tours, modèle bon marché) : 177 830 jetons pour 0,0136 EUR, soi
   vers 30 000 à 40 000 ; au-delà, c'est une dérive.
 * **Par session : 1 500 000** (~60 tours d'action à 24 000). Une séance de plusieurs dizaines de tours tient, avec de la
   marge pour les tours plus lourds, la compaction de mémoire et les consultations. À 1,5 M jetons, un modèle à ~3 EUR/M
-  atteint 4,5 EUR : les deux plafonds de session se rejoignent vers ce tarif ; en dessous, les jetons sont le filet, au-dessus
-  l'euro coupe d'abord.
+  atteindrait 4,5 EUR : le plafond de1 EUR coupe donc avant les jetons.
 
 Pour un autre usage, ajuster les variables ; ne jamais les supprimer (valeur positive obligatoire).
 

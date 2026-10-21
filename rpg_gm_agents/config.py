@@ -27,7 +27,7 @@ class Limits:
     max_tokens_per_turn: int = 60_000  # ~2,5 x un tour d'action : borne une boucle d'outils qui s'emballe
     max_tokens_per_session: int = 1_500_000  # ~60 tours d'action (une séance de plusieurs dizaines de tours)
     max_eur_per_turn: float = 0.10
-    max_eur_per_session: float = 5.00
+    max_eur_per_session: float = 1.00
 
 
 @dataclass(frozen=True)

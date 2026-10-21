@@ -449,3 +449,18 @@ def test_citation_without_rules_prefix_is_normalized_but_still_must_have_been_re
     res, _ = s.go()
     assert [c["ref"] for c in res.citations] == ["rules:equipment/longsword"]  # `spell/wish` normalisé mais jamais lu : écarté
     assert set(res.dropped) == {"ref:rules:spell/wish"}
+
+
+def test_stalled_tools_do_not_hide_an_uncertain_authoritative_roll():
+    from rpg_gm_agents.errors import UpstreamUnavailable
+    class BrokenRoller:
+        rolls=[]
+        failed=False
+        async def roll(self,*args,**kwargs):
+            self.failed=True
+            raise UpstreamUnavailable('Authoritative dice unavailable',reason='table_roll_uncertain')
+    setup=Setup([],out())
+    setup.provider.script=[calls(('roll_dice',{'expression':'1d20','reason':'attack'})),calls(('ghost',{}))]
+    with pytest.raises(UpstreamUnavailable) as error:
+        run(setup.arbiter.resolve(ArbiterRequest(setup.pc,'I attack'),setup.ctx,setup.budget,BrokenRoller()))
+    assert error.value.reason=='table_roll_uncertain'

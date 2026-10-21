@@ -190,6 +190,9 @@ class Arbiter:
         except InvalidModelOutput as exc:
             if exc.reason != 'tool_no_progress':
                 raise
+            if getattr(roller, 'failed', False):
+                from rpg_gm_agents.errors import UpstreamUnavailable
+                raise UpstreamUnavailable('Authoritative dice unavailable', reason='table_roll_uncertain') from None
             res = Resolution('unknown', False, None, '', refused='tool_arguments_invalid')
             return res, self.events(res)
         if getattr(roller, "failed", False):
