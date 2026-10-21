@@ -67,7 +67,7 @@ Test 2 : les 3 serveurs à jetons refusent (sans jeton, mauvaise audience, jeton
 - **Harnais** : `harness.real_services` (injection du modèle factice sur un monde réel), `run_real(script, env)`, et attente des tâches de
   fond (média) entre les tours pour un script déterministe.
 
-## Validation v1 (tâche 14, 2026-10-20)
+## Résultats historiques du 20 octobre (tâche 14)
 
 Rejeu complet de `tests/test_real_services.py` avec les dépôts frères actuels (codex finalisé, hub, media, characters 14/16) :
 6 tests, 5 passent, 1 ignoré explicitement (projection joueur du codex, voir ci-dessous).
@@ -82,25 +82,23 @@ Rejeu complet de `tests/test_real_services.py` avec les dépôts frères actuels
 | Dettes frères | rattachement PJ→campagne (characters14) : résolu ; characters→codex avec jeton de service : résolu ; media : plus de lanceur ni de `MEDIA_JWKS_FILE` (media accepte le JWKS et le hub en HTTP loopback en développement) | pile réelle |
 | HTTPS derrière Traefik | non rejoué ici : `scripts/platform.sh` lit le `.env` de production du dépôt racine ; non lancé pour ne pas risquer la prod | (voir rapport) |
 
-## Blocages côté services frères (non corrigés ici : hors périmètre)
+## État au 21 octobre 2026
 
-1. **Vue joueur du codex impossible avec les jetons du hub.** Le hub n'émet que des identités de service « MJ » (`register_service`
-   n'accepte que `gm`) et le codex ne sert à un service que la vue complète (grant + rôle `gm`) : il n'existe aucun jeton service « joueur »,
-   ni d'outil MCP de projection joueur (`preview-player` n'est qu'en REST). Conséquence : en tour IA (vue `player`), `get_location` /
-   `search_lore` échouent proprement (`player_view_unavailable`, **fermé par défaut**, aucun secret n'atteint le modèle) et la narration se
-   fait sans lore ; la lecture du codex n'est prouvée qu'en vue MJ (tour 4). Filtrer côté gm-agents à partir de la vue complète serait
-   faux (les « révélations » par campagne ne sont pas visibles du client). À trancher : jeton service « joueur » côté hub + codex, ou
-   outil MCP de projection joueur.
-2. **Rattachement characters (résolu, characters14)** : le seed fournit `campaign_ref` à POST /characters,
-   puis affecte le vrai PJ au roster par l'API du hub. Aucun rattachement SQL.
-3. **characters → codex (résolu, characters14)** : le client characters dispose de son propre JWT `codex:read`
-   et d'un grant d'univers/campagne ; les lectures portent `campaign_ref`. Aucun jeton propriétaire injecté.
-4. **media** (résolu côté tests) : plus de `MEDIA_JWKS_FILE` ni de lanceur ; reste à valider derrière Traefik en HTTPS (smoke de la plateforme).
-5. **Format des références** (résolu, tâche 16) : gm-agents accepte, stocke et renvoie `codex:universe/aria` comme le hub,
-   characters et table ; la forme courte `universe/aria` reste acceptée temporairement et est normalisée. Seul l'appel au codex
-   (MCP) utilise l'identifiant local `universe/aria`. Le scénario réel joue la partie avec la référence au format du hub.
+Les réserves « codex non déployé » et « HTTPS non rejoué » du tableau historique ci-dessus sont levées **sur la pile isolée rpgplat-test**. La troisième partie utilise les vrais services via Traefik/TLS, les JWT du hub, les clients `all_campaigns`, le modèle de test déjà configuré `openai/gpt-4.1-mini` et `GM_AGENTS_CODEX_PLAYER_VIEW=projection`.
 
-## Non couvert
+- Dix tours complets ; dix recherches codex réussies en tour joueur avec projection ; noms de PNJ FR/EN résolus et vrai combat table avec dés persistants.
+- Tous les services sollicités et identifiés dans leurs logs ; smoke HTTPS complet et UI hub Chromium 4/4 PASS, puis rejeu SSO réel characters/codex :401 anonyme → callback → `/auth/me`200 même sujet MJ, soit6/6PASS relus indépendamment (les deux anciens contrôles SSO ne prouvaient qu’une page anonyme).
+- La fiche complète est lue zéro ou une fois par tour ; l'autorité reste relue fraîche via `get_character_authority`, sans activer de TTL.
+- Nouvelle campagne : liaison `ready` après renouvellement normal du JWT de 300 s, sans réallocation ni rotation ; preuve complémentaire au résultat brut.
+- Médias fixtures image/voix : PASS technique ; fournisseurs réels : bloqués par la politique gratuit seulement. Le défaut de remontée tardive des erreurs au MJ est corrigé et couvert.
 
-Synthèse vocale ; tour joueur avec lecture du lore sur le codex DÉPLOYÉ (nécessite la proposition codex) ; HTTPS Traefik. Le vrai modèle
-est couvert par le banc `live` ([bench.md](bench.md)), pas par ces tests (modèle scripté).
+Le rapport brut reste 71 PASS / 2 FAIL / 2 blocages produit : mauvaise assertion `combat.*` et délai JWT de seconde campagne, puis preuves complémentaires séparées. Détails et revues indépendantes : [validation plateforme](../../docs/validation-2026-10-21.md).
+
+## Ce qui reste à valider
+
+- Le modèle de production : `mistralai/mistral-small-2603` était limité en débit lors des mesures du 20 octobre ; le modèle de test n'est pas adopté automatiquement en production.
+- Le banc qualitatif avec cinq répétitions sur le modèle choisi, critères de règles/narration/architecte compris. Une partie complète réussie ne prouve pas tous ces cas.
+- Les médias réels et leur budget, ou une décision explicite de livraison avec médias désactivés.
+- Le déploiement des révisions corrigées en production après accord, sauvegarde et revue du plan. La preuve HTTPS ci-dessus concerne le test isolé.
+
+Aucun ancien blocage de rattachement characters, de JWT characters→codex, de format d'univers ou de projection codex ne doit être réintroduit comme tâche ouverte : ils ont leurs preuves techniques.

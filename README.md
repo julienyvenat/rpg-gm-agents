@@ -1,6 +1,10 @@
 # rpg-gm-agents
 
-Service de la plateforme JDR (dossier racine `/home/julieny/rpg-platform`). Spec : `docs/spec-v1.md` (à écrire, tâche 01).
+Service de la plateforme JDR (dossier racine `/home/julieny/rpg-platform`). Spec : [docs/spec-v1.md](docs/spec-v1.md).
+
+## État de validation
+
+Une partie HTTPS réelle de dix tours est terminée sur la pile isolée avec `openai/gpt-4.1-mini` : combat table, lore projeté et droits courants. [Preuves, revues et limites](../docs/validation-2026-10-21.md). Le choix du modèle de production, la validation qualitative et les médias réels restent ouverts ; les fixtures média ne valent pas validation fournisseur.
 
 ## Installation
 
