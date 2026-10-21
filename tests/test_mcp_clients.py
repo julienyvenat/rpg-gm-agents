@@ -260,6 +260,54 @@ def test_hub_token_provider_errors_and_validation():
         run(p.token("rpg-rules", ["rules:read"]))
 
 
+def _hub_attempts(behaviours):
+    """Provider dont chaque POST consomme un comportement (Response ou exception) ; renvoie (provider, compteur)."""
+    seq, calls = list(behaviours), []
+
+    def handler(request):
+        calls.append(1)
+        b = seq[min(len(calls), len(seq)) - 1]
+        if isinstance(b, Exception):
+            raise b
+        return b
+
+    return HubTokenProvider("https://hub.test", "gm-agents", "s" * 43, client=hub_client(handler)), calls
+
+
+def _good():
+    return httpx.Response(200, json={"access_token": fake_jwt(), "expires_in": 300})
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 500, 502, 503])
+def test_hub_token_provider_never_retries_http_statuses(status):
+    p, calls = _hub_attempts([httpx.Response(status), _good()])
+    with pytest.raises(UpstreamUnavailable) as e:
+        run(p.token("rpg-rules", ["rules:read"]))
+    assert e.value.reason == "token_unavailable" and len(calls) == 1
+
+
+@pytest.mark.parametrize("exc", [httpx.ReadTimeout("t"), httpx.ConnectTimeout("t"), httpx.WriteTimeout("t"),
+                                 httpx.PoolTimeout("t")])
+def test_hub_token_provider_never_retries_timeouts(exc):
+    p, calls = _hub_attempts([exc, _good()])
+    with pytest.raises(UpstreamUnavailable) as e:
+        run(p.token("rpg-rules", ["rules:read"]))
+    assert e.value.reason == "hub_unavailable" and len(calls) == 1
+
+
+@pytest.mark.parametrize("exc", [httpx.RemoteProtocolError("x"), httpx.ReadError("x"), httpx.ConnectError("x")])
+def test_hub_token_provider_retries_once_on_dropped_connection(exc):
+    p, calls = _hub_attempts([exc, _good()])
+    assert run(p.token("rpg-rules", ["rules:read"])) and len(calls) == 2
+
+
+def test_hub_token_provider_two_transport_errors_stop_without_loop():
+    p, calls = _hub_attempts([httpx.RemoteProtocolError("x"), httpx.ReadError("y"), _good()])
+    with pytest.raises(UpstreamUnavailable) as e:
+        run(p.token("rpg-rules", ["rules:read"]))
+    assert e.value.reason == "hub_unavailable" and len(calls) == 2
+
+
 # ---------- transport MCP réel (ASGI en mémoire) ----------
 def build_fake_service():
     server = MCPServer("fake")

@@ -105,6 +105,12 @@ class FileTokenProvider:
         return token
 
 
+# Relance unique réservée aux coupures de connexion. Exclus volontairement : httpx.TimeoutException (Read/Connect/Write/
+# PoolTimeout) car un délai n'indique pas un keep-alive périmé et le hub a pu traiter la requête (double émission) ;
+# les réponses HTTP (401/403/429/5xx) ne lèvent pas d'exception et ne sont jamais relancées.
+_STALE_CONNECTION_ERRORS = (httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError)
+
+
 class HubTokenProvider:
     """Émission machine à machine auprès du hub : POST /api/v1/auth/service-token (secret backend).
 
@@ -143,7 +149,7 @@ class HubTokenProvider:
         try:
             try:
                 data = await asyncio.wait_for(self._post(payload), self._timeout)  # délai total, pas seulement par lecture
-            except httpx.TransportError:  # connexion coupée/réinitialisée (keep-alive périmé, hub chargé) : émission idempotente, un 2e essai
+            except _STALE_CONNECTION_ERRORS:  # connexion coupée/réinitialisée (keep-alive périmé) : un seul 2e essai
                 data = await asyncio.wait_for(self._post(payload), self._timeout)
         except (httpx.HTTPError, ValueError, asyncio.TimeoutError):
             raise UpstreamUnavailable(reason="hub_unavailable") from None
