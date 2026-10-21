@@ -67,6 +67,7 @@ class NarrationRequest:
     view: str = "player"
     pc_names: dict[str, str] = field(default_factory=dict)  # UUID du PJ -> nom (fourni par le code)
     pc_state: dict[str, Any] | None = None  # état du PJ pour les questions système (fourni par le code)
+    lore_query: str = ""
     lore_context: str = ""
     scene_context: str = ""  # lieu, PNJ présents, PJ actifs, ton : tenu par le code (le service ne le persiste pas)
 
@@ -143,7 +144,7 @@ class Narrator:
         if req.intent in ('action', 'roleplay') and ctx.view == 'player' and self.registry.codex_player_projection:
             # A real audience-scoped read happens even when the model elects not to call tools.
             # The registry injects campaign/universe and enforces player projection + scrubbing.
-            lore = await self.registry.call('narrator', 'search_lore', {'q': req.player_text[:500], 'limit': 3}, ctx)
+            lore = await self.registry.call('narrator', 'search_lore', {'q': (req.lore_query or req.player_text)[:500], 'limit': 3}, ctx)
             if lore.ok:
                 req.lore_context = compact_result(lore)[:8000]
 

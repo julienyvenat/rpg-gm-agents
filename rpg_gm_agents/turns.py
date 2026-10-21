@@ -431,7 +431,7 @@ class TurnService:
         human = req.mode == "human_gm"
         scene = ""  # scene_context : fourni par l'intégrateur (hub/table) ; vide tant que ces services n'existent pas
         nreq = NarrationRequest(actor_name=req.actor_name, player_text=req.text, intent=intent.intent, lang=req.lang,
-                                view=ctx.view, pc_names=names, scene_context=scene)
+                                view=ctx.view, pc_names=names, scene_context=scene, lore_query=intent.target or '')
         if intent.intent == "action":
             facts = ""  # faits de scène de la table (lecture seule, sans LLM) : combat en cours ? jetons PNJ publics ?
             if self.combat is not None and req.mode == "ai_gm":
