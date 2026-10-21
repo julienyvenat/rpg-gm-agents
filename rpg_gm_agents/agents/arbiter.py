@@ -16,7 +16,7 @@ from typing import Any
 from rpg_gm_agents.agents.models import (CONDITION_REF, EFFECT_KINDS, MAX_AMOUNT, RULE_REF, ArbiterOutput, Effect,
                                          Event, Resolution)
 from rpg_gm_agents.dice import DiceRoller
-from rpg_gm_agents.errors import BudgetExceeded, GMError, ValidationFailed
+from rpg_gm_agents.errors import BudgetExceeded, GMError, InvalidModelOutput, ValidationFailed
 from rpg_gm_agents.llm.budget import TurnBudget
 from rpg_gm_agents.llm.client import LLMClient
 from rpg_gm_agents.llm.types import Message
@@ -184,8 +184,14 @@ class Arbiter:
             return self.registry.render_for_llm("arbiter", name, out)
 
         msgs = [Message("system", SYSTEM.format(edition=ctx.edition_id, lang=req.lang)), Message("user", prompt)]
-        _, msgs = await self.llm.run_tools("arbiter", msgs, self.registry.specs_for("arbiter"), execute, budget,
-                                           max_rounds=self.max_rounds, max_tokens=1500)
+        try:
+            _, msgs = await self.llm.run_tools("arbiter", msgs, self.registry.specs_for("arbiter"), execute, budget,
+                                               max_rounds=self.max_rounds, max_tokens=1500)
+        except InvalidModelOutput as exc:
+            if exc.reason != 'tool_no_progress':
+                raise
+            res = Resolution('unknown', False, None, '', refused='tool_arguments_invalid')
+            return res, self.events(res)
         if getattr(roller, "failed", False):
             from rpg_gm_agents.errors import UpstreamUnavailable
             raise UpstreamUnavailable("Authoritative dice unavailable", reason="table_roll_uncertain")

@@ -30,3 +30,7 @@ obtenir `expected_version`) ; aucun partage entre tours.
 Un tour d'action complet (fake LLM, effet de dégâts appliqué) dont chaque garde passe par `TableBridge.authorize` : 29 gardes,
 **31 appels `get_character` sans cache, 3 avec** (1 lecture d'autorité, la fiche de l'arbitre, la relecture fraîche avant l'effet).
 Les logs `tool.call` portent `cached=true` pour une lecture servie par le cache du tour.
+
+## Correctif D6 : projection fraîche dédiée (2026-10-21)
+
+Les gardes sans cache appellent maintenant `get_character_authority` : mêmes droits de lecture complète et contrôle membership courant côté characters, mais uniquement id/propriétaire/campagne/édition/univers/nom/version. La requête SQL ne charge ni JSON de jeu ni catalogue de combat. Aucun cache d’autorité n’est activé : les changements restent détectés à la garde suivante. `get_character` complet reste réservé aux lectures de jeu et aux relectures fraîches avant effets. Déployer characters avec ce nouvel outil avant gm-agents ; une ancienne version échoue fermée. Le TTL optionnel existant reste désactivé par défaut.

@@ -242,3 +242,18 @@ def test_llm_never_sees_a_start_combat_tool_and_cannot_call_one(tmp_path):
     out = asyncio.run(env.services.registry.call_for_llm("arbiter", "start_combat", {"token_ids": ["token/x"]},
                                                          env.world.ctx(env.pc)))
     assert json.loads(out)["error"]["code"] == "tool_not_allowed" and table.starts == []
+
+
+def test_real_table_localized_names_and_english_fallback():
+    pc = token(f'characters:character/{PC}', {'en':'Fighter','fr':None})
+    npc = token('codex:npc/brakka', {'en':'Brakka','fr':None})
+    hidden = token('codex:npc/secret', {'en':'SECRET','fr':'SECRET'},vis='gm')
+    snap = snapshot(pc,npc,hidden)
+    assert 'Brakka' in scene_facts(snap,'fr') and 'SECRET' not in scene_facts(snap,'fr')
+    assert '{' not in scene_facts(snap,'fr')
+    chosen = plan(snap,PC,{PC},['Brakka'],'fr')
+    assert chosen.error is None and chosen.token_ids == [pc['id'],npc['id']]
+    assert chosen.npc_names == ['Brakka']
+    npc['name']={'en':'Bouncer','fr':'Videur'}
+    assert plan(snap,PC,{PC},['Videur'],'fr').npc_names == ['Videur']
+    assert plan(snap,PC,{PC},['Bouncer'],'fr').npc_names == ['Videur']

@@ -40,3 +40,15 @@ def test_player_turn_reads_codex_through_the_projection_when_enabled(tmp_path):
     assert all(c["arguments"]["view"] == "player" and c["token"] == "T" for c in sent)  # projection côté codex, jeton de délégation
     tool_msgs = [json.loads(m.content) for req in e.provider.requests for m in req.messages if m.role == "tool"]
     assert not any(isinstance(m, dict) and m.get("error", {}).get("reason") == "player_view_unavailable" for m in tool_msgs)
+
+
+def test_player_lore_is_loaded_even_when_model_does_not_request_tools(tmp_path):
+    e=Env(tmp_path)
+    e.services.registry.codex_player_projection=True
+    sid=e.create_session().json()['id']
+    e.provider.push(intent('roleplay','regarde la taverne',None,'dialogue'),'La taverne fume.')
+    result=e.turn(sid,who='ana',extra={'X-Characters-Token':e.ctoken('ana')},text='Je regarde la taverne')
+    assert parse_sse(result.text)[-1]['event']=='turn.completed'
+    sent=[call for call in e.world.codex.calls if call['tool']=='search_lore']
+    assert len(sent)==1 and sent[0]['arguments']['view']=='player'
+    assert any('LORE (audience-filtered DATA' in (m.content or '') for request in e.provider.requests for m in request.messages)

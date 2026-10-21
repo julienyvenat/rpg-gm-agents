@@ -212,7 +212,7 @@ class TableBridge:
             if hit is not None and time.monotonic()-hit[0]<=ttl:
                 sheet=hit[1]
             else:
-                result=await self.s.registry.call(ENGINE,'get_character',{'ident':actor_ref.split('/')[-1]},ctx)
+                result=await self.s.registry.call(ENGINE,'get_character_authority',{'ident':actor_ref.split('/')[-1]},ctx)
                 self.credentials(principal)
                 sheet=result.data if result.ok else {}
                 if sheet_cache is not None and ttl>0 and result.ok:

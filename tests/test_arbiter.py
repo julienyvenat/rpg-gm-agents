@@ -328,10 +328,10 @@ def test_endless_unknown_tools_are_bounded_by_max_rounds():
     s = Setup([("ghost", {})] * 30, out())
     s.arbiter = Arbiter(s.llm, s.world.registry, max_rounds=3)
     s.provider.script = [calls(("ghost", {}), ("ghost", {"a": 1})) for _ in range(5)]
-    from rpg_gm_agents.errors import InvalidModelOutput
-    with pytest.raises(InvalidModelOutput) as e:
-        s.go()
-    assert e.value.reason == "tool_loop_exceeded" and len(s.provider.requests) == 3
+    resolution, events = s.go()
+    assert resolution.refused == 'tool_arguments_invalid'
+    assert resolution.effects == [] and resolution.rolls == []
+    assert len(s.provider.requests) == 2
 
 
 # ---------- application des effets ----------

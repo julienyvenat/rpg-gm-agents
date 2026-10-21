@@ -110,7 +110,9 @@ class LLMClient:
         msgs = list(messages)
         seen: set[str] = set()
         allowed = {t.name for t in tools}
+        stalled = 0
         for _ in range(max_rounds):
+            progress = False
             resp = await self.complete(role, msgs, budget, tools=tools, max_tokens=max_tokens)
             if not resp.tool_calls:
                 return resp, msgs
@@ -137,5 +139,14 @@ class LLMClient:
                     raise
                 except Exception:  # noqa: BLE001 - le modèle ne voit jamais le détail de l'exception
                     out = '{"error": "tool_failed"}'
+                try:
+                    decoded = json.loads(out)
+                    failed = isinstance(decoded, dict) and 'error' in decoded
+                except (ValueError, TypeError):
+                    failed = False
+                progress = progress or not failed
                 msgs.append(Message("tool", out, tool_call_id=call.id, name=call.name))
+            stalled = 0 if progress else stalled + 1
+            if stalled >= 2:
+                raise InvalidModelOutput('Tool arguments did not make progress', reason='tool_no_progress')
         raise InvalidModelOutput("Too many tool rounds", reason="tool_loop_exceeded")

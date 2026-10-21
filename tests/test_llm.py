@@ -458,3 +458,16 @@ def test_run_tools_never_executes_a_tool_that_is_not_offered_and_the_loop_contin
     assert ran == ["lookup"] and resp.content == "fin"
     err = json.loads(next(m for m in msgs if m.role == "tool").content)["error"]
     assert err["code"] == "tool_not_allowed" and "lookup" in err["message"]
+
+
+@pytest.mark.parametrize('arguments', [[{},{}],[{'x':1},{'x':2}]])
+def test_invalid_tool_arguments_stop_after_two_rounds_without_inventing_results(arguments):
+    c,sb=fake_client([{'tool':'t','arguments':arg} for arg in arguments]+['not reached'])
+    executed=[]
+    async def invalid(name,args):
+        executed.append(args)
+        return '{"error":{"code":"validation_error"}}'
+    with pytest.raises(InvalidModelOutput) as error:
+        run(c.run_tools('arbiter',[Message('user','go')],[ToolSpec('t','d',{'type':'object'})],invalid,sb.new_turn()))
+    assert error.value.reason=='tool_no_progress' and len(c.provider.requests)==2
+    assert len(executed)==len({json.dumps(arg,sort_keys=True) for arg in arguments})

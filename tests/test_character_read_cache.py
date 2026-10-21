@@ -23,7 +23,7 @@ def run(c):
 
 
 def sheet_calls(world):
-    return [c for c in world.chars.calls if c["tool"] == "get_character"]
+    return [c for c in world.chars.calls if c["tool"] in ("get_character", "get_character_authority")]
 
 
 def damage(pc, amount, eid="a0.e0"):

@@ -80,6 +80,8 @@ class FakeCharacters:
         sheet = self.sheets.get(ident)
         if sheet is None:
             return ToolResult(False, {"error": {"code": "not_found"}}, "not_found")
+        if tool == 'get_character_authority':
+            return {key:copy.deepcopy(sheet[key]) for key in ('id','owner_sub','campaign_ref','edition_id','universe_ref','name','version') if key in sheet}
         if tool == "get_character":
             return copy.deepcopy(sheet)
         self.ops.append((tool, dict(args)))

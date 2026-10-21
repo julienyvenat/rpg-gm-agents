@@ -26,6 +26,12 @@ def norm(name: str) -> str:
     return " ".join(str(name).casefold().split())
 
 
+def display_name(value, lang='en') -> str:
+    if isinstance(value, dict):
+        value = value.get(lang) or value.get('en') or value.get('fr')
+    return value[:200] if isinstance(value, str) else ''
+
+
 @dataclass
 class CombatPlan:
     token_ids: list[str]
@@ -34,7 +40,7 @@ class CombatPlan:
     error: str | None = None  # code : pourquoi aucun combat ne peut démarrer
 
 
-def plan(snapshot: dict, actor_id: str, pc_ids: frozenset[str] | set[str], wanted: list[str]) -> CombatPlan:
+def plan(snapshot: dict, actor_id: str, pc_ids: frozenset[str] | set[str], wanted: list[str], lang: str = 'en') -> CombatPlan:
     """Choisit les jetons du combat à partir de l'état RÉEL de la table (jamais d'un identifiant donné par le modèle) :
     les PJ de la session qui ont un jeton, plus les jetons PNJ/monstre PUBLICS dont le nom a été déclaré."""
     if snapshot.get("combat"):
@@ -47,7 +53,13 @@ def plan(snapshot: dict, actor_id: str, pc_ids: frozenset[str] | set[str], wante
     by_name: dict[str, list[dict]] = {}
     for t in tokens:
         if str(t.get("source_ref", "")).startswith("codex:") and t.get("visibility") == "public":
-            by_name.setdefault(norm(t.get("name", "")), []).append(t)
+            value = t.get('name', '')
+            aliases = [display_name(value, lang)]
+            if isinstance(value, dict):
+                aliases += [display_name(value, code) for code in ('en','fr')]
+            for alias in dict.fromkeys(aliases):
+                if alias:
+                    by_name.setdefault(norm(alias), []).append(t)
     chosen, names, unresolved = [], [], []
     for raw in dict.fromkeys(norm(w) for w in wanted[:MAX_NPC_NAMES] if isinstance(w, str) and w.strip()):
         found = by_name.get(raw)
@@ -55,7 +67,7 @@ def plan(snapshot: dict, actor_id: str, pc_ids: frozenset[str] | set[str], wante
             unresolved.append(raw[:60])
             continue
         chosen.extend(found)  # plusieurs jetons de même nom (ex. « gobelin ») : tous engagés
-        names.append(found[0]["name"])
+        names.append(display_name(found[0].get('name'), lang))
     if not chosen:
         return CombatPlan([], [], unresolved, "no_npc_token")  # aucun adversaire posé sur la carte (la table ne sait pas en créer ici)
     order = {t["id"]: i for i, t in enumerate(tokens)}
@@ -63,14 +75,14 @@ def plan(snapshot: dict, actor_id: str, pc_ids: frozenset[str] | set[str], wante
     return CombatPlan(ids, names, unresolved)
 
 
-def scene_facts(snapshot: dict | None) -> str:
+def scene_facts(snapshot: dict | None, lang: str = 'en') -> str:
     """Faits de scène donnés à l'arbitre (jetons PUBLICS seulement : une narration ne doit pas faire fuiter un jeton caché)."""
     if not snapshot:
         return ""
     combat = snapshot.get("combat")
     if combat:
         return f"Table: a combat is IN PROGRESS (round {combat.get('round')}): never declare starts_combat."
-    npcs = sorted({str(t.get("name", ""))[:60] for t in snapshot.get("tokens", []) if isinstance(t, dict)
+    npcs = sorted({display_name(t.get("name"), lang)[:60] for t in snapshot.get("tokens", []) if isinstance(t, dict)
                    and str(t.get("source_ref", "")).startswith("codex:") and t.get("visibility") == "public"})[:30]
     if not npcs:
         return "Table: no combat in progress and no NPC/monster token on the map: never declare starts_combat."
@@ -96,7 +108,7 @@ class TableCombat:
         return data if isinstance(data.get("tokens"), list) and type(data.get("version")) is int else None
 
     async def start(self, *, session_id: str, turn_id: str, actor_id: str, pc_ids: frozenset[str], wanted: list[str],
-                    authorize=None) -> dict:
+                    authorize=None, lang: str = 'en') -> dict:
         """Une tentative par tour, idempotente (operation_id déterministe : un rejeu rend le même reçu sans nouveau dé).
         Retourne `{"started": True, ...}` ou `{"started": False, "reason": code, "unresolved": [...]}` ; ne lève pas pour un
         refus de la table (non bloquant pour le tour). Une garde d'autorité qui échoue se propage (tour annulé)."""
@@ -108,7 +120,7 @@ class TableCombat:
         snap = await self.snapshot(session_id)
         if snap is None:
             return {"started": False, "reason": "table_state_unavailable", "unresolved": []}
-        chosen = plan(snap, actor_id, pc_ids, wanted)
+        chosen = plan(snap, actor_id, pc_ids, wanted, lang)
         if chosen.error:
             return {"started": False, "reason": chosen.error, "unresolved": chosen.unresolved}
         op = str(uuid5(NAMESPACE_URL, f"rpg-table:combat.start:{session_id}:{turn_id}"))
