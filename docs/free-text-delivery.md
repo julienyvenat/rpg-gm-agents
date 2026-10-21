@@ -43,10 +43,18 @@ routes gratuites. La recette doit exercer les appels de l’application avec le
 modèle configuré, même si le catalogue annonce ces capacités. Les sondes seules
 ne valident pas une partie complète.
 
+## Réponse finale et travail borné
+
+Quand le modèle termine ses outils avec un JSON déjà conforme au schéma de
+résolution, l’arbitre le réutilise après les mêmes validations de preuves, jets,
+références et effets. Un contenu non conforme suit le chemin structuré habituel.
+Cela évite un échange redondant dans ce cas ; aucun gain live global n’est
+présumé. Les refus et erreurs restent visibles et ne deviennent pas des succès.
+
 ## Vérification
 
-Tests ciblés gratuit/client : 70 PASS ; suite hors services réels exécutée avant
-l’ajout du retry : 505 PASS, 9 skips déclarés. Revues indépendantes : garde de
+Tests ciblés arbitre/gratuit/client :104PASS ; suite finale hors services réels :
+516PASS,9skips déclarés. Revues indépendantes : garde de
 prix, nouvelle autorisation après attente et absence de rejeu des outils.
 Les résultats live, y compris les échecs de disponibilité, sont conservés dans
 le rapport de livraison plateforme. Aucune garantie de disponibilité du modèle

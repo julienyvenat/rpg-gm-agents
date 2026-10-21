@@ -18,7 +18,7 @@ cher l'atteint bien avant les plafonds de jetons). Les plafonds de jetons sont u
 boucle d'outils qui s'emballe ou un tarif mal configuré. On ne les retire pas, on les règle pour qu'ils ne se déclenchent pas
 en jeu normal.
 
-Mesure e2e (10 tours, modèle bon marché) : 177 830 jetons pour 0,0136 EUR, soit ~24 000 jetons par tour d'action
+Mesure e2e historique (10 tours, modèle payant bon marché) : 177 830 jetons pour 0,0136 EUR, soit ~24 000 jetons par tour d'action
 (routeur, arbitre en 6 à 10 appels d'outils, narrateur) et ~0,08 EUR par million de jetons. L'ancien plafond de session
 (200 000) tombait donc après ~8 tours d'action alors que 0,0136 EUR sur 0,30 EUR étaient dépensés.
 
@@ -32,9 +32,20 @@ Pour un autre usage, ajuster les variables ; ne jamais les supprimer (valeur pos
 
 ## Que voit-on quand un plafond saute ?
 
-* **Joueur / table** : événement SSE `error`, code `rate_limited` (429), message qui nomme le plafond
+* **API GM directe** : événement SSE `error`, code `rate_limited` (429), message qui nomme le plafond
   (`Turn token budget exhausted`, `Session cost budget exhausted`, ...) et `details: [{"code": "budget_exceeded",
   "scope": "turn|session", "unit": "tokens|eur"}]`. Aucun montant ni valeur de plafond.
+* **Table, joueur** : la projection publique masque les détails internes et expose seulement `service_unavailable` / `Agent turn failed`. Le MJ dispose du flux complet.
 * **MJ** : en plus, un événement `resolution.warning` (visibilité `gm`, `code: budget_exceeded`) avec `scope`, `unit`, `limit` et `spent`
   (nom volontairement existant : le client SSE de rpg-table rejette tout nom d'événement hors de sa liste blanche).
 * **Logs** : ligne `budget.exceeded` (scope, unit, limit, spent) et `turn.failed` avec le code de raison.
+
+## Livraison texte gratuite
+
+`GM_AGENTS_FREE_ONLY=true` impose des prix nuls et vérifie un coût annoncé nul
+à chaque réponse fournisseur. Le plafond en euros ne remplace pas cette garde.
+Les plafonds de jetons restent actifs pour borner le travail, même sans frais.
+Les essais Nemotron ont atteint60kjetons avec des recherches distinctes et des
+corrections d’arguments ; cela ne prouve ni un doublon ni un défaut du compteur.
+La recette reste en échec sans relèvement des plafonds. Les mesures payantes
+historiques ci-dessus ne dimensionnent pas tous les modèles gratuits.

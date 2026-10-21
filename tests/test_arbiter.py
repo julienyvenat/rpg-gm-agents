@@ -464,3 +464,46 @@ def test_stalled_tools_do_not_hide_an_uncertain_authoritative_roll():
     with pytest.raises(UpstreamUnavailable) as error:
         run(setup.arbiter.resolve(ArbiterRequest(setup.pc,'I attack'),setup.ctx,setup.budget,BrokenRoller()))
     assert error.value.reason=='table_roll_uncertain'
+
+
+def test_existing_final_json_is_reused_without_repeating_the_model_call():
+    steps=[read("equipment","longsword"),roll("1d20+5","attack"),roll("1d8+3","damage")]
+    final=out(roll_ids=["r0","r1"],rule_refs=["rules:equipment/longsword"],
+              effects=[effect("damage","Gobelin","npc",roll_ids=["r1"],damage_type="slashing")])
+    s=Setup(steps,final)
+    # The model's tool-free response is already valid JSON, no conversion call.
+    s.provider.script=[calls(*steps),final]
+    res,events=s.go()
+    assert len(s.provider.requests)==2
+    assert len(res.rolls)==2 and len(res.effects)==1
+    assert res.effects[0].params['amount']==res.rolls[1].total
+    assert [c['ref'] for c in res.citations]==['rules:equipment/longsword']
+
+
+def test_reused_final_json_cannot_bypass_evidence_validation():
+    final=out(roll_ids=['invented-roll'],rule_refs=['rules:spell/fabricated'],
+              effects=[effect('damage','Gobelin','npc',roll_ids=['invented-roll'])])
+    s=Setup([],final)
+    s.provider.script=[final]
+    res,_=s.go()
+    assert len(s.provider.requests)==1
+    assert not res.effects and not res.citations and not res.rolls
+    assert res.dropped
+
+
+def test_reused_final_json_does_not_bypass_post_response_authorization():
+    final=out(mechanical=False,success=None)
+    s=Setup([],final)
+    revoked=[]
+    async def authorize():
+        if revoked:
+            raise GMError('revoked')
+    def response(request):
+        revoked.append(True)
+        return final
+    s.budget.authorize=authorize
+    s.provider.script=[response]
+    with pytest.raises(GMError,match='revoked'):
+        s.go()
+    assert len(s.provider.requests)==1
+    assert not s.roller.rolls

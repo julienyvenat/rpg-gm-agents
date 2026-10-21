@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from pydantic import ValidationError
+
 from rpg_gm_agents.agents.models import (CONDITION_REF, EFFECT_KINDS, MAX_AMOUNT, RULE_REF, ArbiterOutput, Effect,
                                          Event, Resolution)
 from rpg_gm_agents.dice import DiceRoller
@@ -185,7 +187,7 @@ class Arbiter:
 
         msgs = [Message("system", SYSTEM.format(edition=ctx.edition_id, lang=req.lang)), Message("user", prompt)]
         try:
-            _, msgs = await self.llm.run_tools("arbiter", msgs, self.registry.specs_for("arbiter"), execute, budget,
+            candidate, msgs = await self.llm.run_tools("arbiter", msgs, self.registry.specs_for("arbiter"), execute, budget,
                                                max_rounds=self.max_rounds, max_tokens=1500)
         except InvalidModelOutput as exc:
             if exc.reason != 'tool_no_progress':
@@ -198,9 +200,14 @@ class Arbiter:
         if getattr(roller, "failed", False):
             from rpg_gm_agents.errors import UpstreamUnavailable
             raise UpstreamUnavailable("Authoritative dice unavailable", reason="table_roll_uncertain")
-        out = await self.llm.structured(
-            "arbiter", msgs + [Message("user", "Now output your final resolution as JSON.")], ArbiterOutput, budget,
-            max_tokens=1500)
+        # Some providers already return the final JSON when they stop calling
+        # tools. Validate it exactly as the structured path before asking again.
+        try:
+            out = ArbiterOutput.model_validate_json(candidate.content or "")
+        except ValidationError:
+            out = await self.llm.structured(
+                "arbiter", msgs + [Message("user", "Now output your final resolution as JSON.")], ArbiterOutput, budget,
+                max_tokens=1500)
         res = validate(out, roller, consulted, ctx, req.action_index)
         return res, self.events(res)
 
