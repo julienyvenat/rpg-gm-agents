@@ -6,8 +6,11 @@ Constat e2e : `characters:get_character` appelé ~24 fois par tour (237 appels s
 
 Chaque garde d'autorité d'un tour lié à une table (avant/après chaque appel LLM, chaque outil, chaque effet, chaque trame SSE)
 relit le contexte hub, l'appartenance et la fiche du PJ. Le contexte et l'appartenance restent relus à CHAQUE garde (aucun cache :
-une exclusion ou une réaffectation est vue immédiatement). La fiche, elle, n'est relue qu'au plus toutes les
-`GM_AGENTS_AUTH_SHEET_TTL_S` secondes (défaut 5 ; `0` = jamais de cache), par tour ou par consultation.
+une exclusion ou une réaffectation est vue immédiatement). La fiche, elle, peut n'être relue qu'au plus toutes les
+`GM_AGENTS_AUTH_SHEET_TTL_S` secondes, par tour ou par consultation. **Défaut : `0` (désactivé)** : chaque garde relit la
+fiche. Ce cache garde des champs d'AUTORITÉ (propriétaire, campagne, édition, univers, nom) ; il n'a pas été demandé comme
+exigence de sécurité et rien ne prouve qu'il soit nécessaire en production : il reste une option de performance à activer
+explicitement (valeur 1-5 s, max 60) après mesure, en acceptant le compromis ci-dessous.
 
 * Seuls les champs d'autorité sont gardés (`id`, `owner_sub`, `campaign_ref`, `edition_id`, `universe_ref`, `name`), jamais l'état
   (PV, emplacements, conditions) : un effet ne peut donc pas rendre ce cache périmé.

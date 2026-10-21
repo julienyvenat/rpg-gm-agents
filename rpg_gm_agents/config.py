@@ -53,7 +53,7 @@ class Settings:
     architect_max_per_day_per_campaign: int = 20
     architect_max_per_day_per_user: int = 30
     architect_max_edits: int = 30
-    auth_sheet_ttl_s: float = 5.0  # relecture de la fiche PJ par les gardes d'autorité d'un tour : au plus 1 par N s (0 = jamais de cache)
+    auth_sheet_ttl_s: float = 0.0  # cache opt-in des champs d'autorité de la fiche PJ (0 = désactivé, défaut : chaque garde relit la fiche)
 
     def model_for(self, role: str) -> str:
         if role not in ROLES:
@@ -125,7 +125,7 @@ class Settings:
         if arch[0] < 1000 or arch[1] <= 0:
             raise ConfigError("Invalid architect limit", reason="bad_limits")
         try:
-            sheet_ttl = float(e.get("GM_AGENTS_AUTH_SHEET_TTL_S", "5"))
+            sheet_ttl = float(e.get("GM_AGENTS_AUTH_SHEET_TTL_S", "0"))
         except ValueError:
             raise ConfigError("Invalid authority cache TTL", reason="bad_limits") from None
         if not 0 <= sheet_ttl <= 60:

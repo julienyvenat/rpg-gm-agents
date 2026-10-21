@@ -229,7 +229,8 @@ def test_authority_cache_is_bounded_by_ttl_and_never_keeps_state(tmp_path):
 
 
 def test_ttl_setting_is_validated():
-    assert Settings.from_env({}).auth_sheet_ttl_s == 5.0
+    assert Settings.from_env({}).auth_sheet_ttl_s == 0.0  # désactivé par défaut
+    assert Settings.from_env({"GM_AGENTS_AUTH_SHEET_TTL_S": "5"}).auth_sheet_ttl_s == 5.0
     assert Settings.from_env({"GM_AGENTS_AUTH_SHEET_TTL_S": "0"}).auth_sheet_ttl_s == 0.0
     for bad in ("-1", "x", "600"):
         with pytest.raises(Exception):
