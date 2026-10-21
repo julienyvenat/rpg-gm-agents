@@ -91,7 +91,7 @@ def main(argv=None):
     if not scenarios or args.scenario and set(args.scenario) - {s.id for s in scenarios}:
         parser.error('unknown or non-live scenario')
     guard = SpendingGuard(args.max_eur)
-    variant = runner.Variant('configured-test-model', mode='live', limits={
+    variant = runner.Variant('configured-test-model', mode='live', env={'GM_AGENTS_MEDIA': 'off'}, limits={
         'max_eur': 0.03, 'max_tokens': 150_000, 'max_latency_ms': 180_000, 'max_calls': 40})
     make_provider = runner.make_provider
     outcomes = []
@@ -103,7 +103,7 @@ def main(argv=None):
             'expected_trials': len(scenarios)*args.repeats, 'completed_trials': len(outcomes),
             'budget_stopped': guard.stopped, 'max_eur': args.max_eur,
             'charged_eur_including_uncertain_calls': guard.budget.spent_eur,
-            'provider': settings.provider, 'models': dict(settings.models),
+            'provider': settings.provider, 'models': dict(settings.models), 'media_mode': 'off',
             'prices_eur_per_million': {k: asdict(v) for k, v in settings.prices.items()},
             'world': 'in-memory MCP fixtures; real LLM; no production changes',
         }

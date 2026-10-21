@@ -68,6 +68,43 @@ def test_melee_hit_seed_is_a_hit_for_the_fixture_character():
     assert runner.run_one(sc, runner.Variant("gold")).passed
 
 
+def test_fireball_half_fixture_really_succeeds_on_its_save_in_either_roll_order():
+    from rpg_gm_agents.dice import DiceRoller
+    from rpg_gm_agents.testing.world import World
+    scenario = BY_ID["fireball_half_and_slot"]
+    world = World()
+    sheet = world.characters.sheets[world.characters.add_pc(**scenario.pcs[0])]
+    dc = sheet["derived"]["spell_save_dc"]
+    bonus = sheet["derived"]["ability_modifiers"]["dex"]
+    for damage_first in (False, True):
+        roller = DiceRoller(scenario.seed, 1)
+        if damage_first:
+            roller.roll("8d6", "damage")
+        assert roller.roll(f"1d20{bonus:+d}", "save").total >= dc
+    assert runner.run_one(scenario, runner.Variant("gold")).passed
+
+
+@pytest.mark.parametrize('projection', ['', 'projection'])
+def test_bench_public_lore_works_with_both_player_token_and_projected_service(monkeypatch, projection):
+    monkeypatch.setenv('GM_AGENTS_CODEX_PLAYER_VIEW', projection)
+    result = runner.run_one(BY_ID['player_view_hides_gm_secrets'], runner.Variant('gold'))
+    assert result.passed, result.failures
+    assert result.checks['no_secret'] is True
+    assert result.checks['prompt_has:Un autel de pierre usé, '] is True
+
+
+def test_healing_gold_uses_the_srd52_two_dice_spell():
+    from rpg_gm_agents.testing.world import ENTITIES
+    assert ENTITIES['spell/cure-wounds']['text'].startswith('2d8 ')
+    for sid in ('healing_capped', 'multi_player_names'):
+        for response in BY_ID[sid].gold:
+            if not isinstance(response, dict):
+                continue
+            for call in response.get('tool_calls', []):
+                if call['tool'] == 'roll_dice':
+                    assert call['arguments']['expression'] == '2d8+4'
+
+
 def test_comparative_report_ranks_variants_and_lists_failures(gold_outcomes):
     variants = [runner.Variant("gold"), runner.Variant("leaky", defect="leaky_narrator"), runner.Variant("single-die", defect="single_die")]
     outs = runner.run_bench(variants)
