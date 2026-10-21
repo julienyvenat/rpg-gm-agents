@@ -13,6 +13,7 @@ from pydantic import BaseModel, ValidationError
 from rpg_gm_agents.config import Price, Settings
 from rpg_gm_agents.errors import BudgetExceeded, ConfigError, InvalidModelOutput, LLMUnavailable
 from rpg_gm_agents.llm.budget import TurnBudget
+from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.llm.types import LLMProvider, LLMRequest, LLMResponse, Message, ToolSpec, Usage
 
 T = TypeVar("T", bound=BaseModel)
@@ -101,12 +102,21 @@ class LLMClient:
             budget.record_cancelled(res)  # la requête est partie : le fournisseur a pu facturer l'entrée
             self.failures.append((role, int((time.monotonic() - t0) * 1000)))
             raise
-        except BaseException:
-            budget.cancel(res)
+        except BaseException as error:
             self.failures.append((role, int((time.monotonic() - t0) * 1000)))
+            if getattr(error, 'response_received', False):
+                usage = getattr(error, 'response_usage', None)
+                if not isinstance(usage, Usage) or not usage.valid():
+                    usage = Usage(res.est_input, res.max_tokens)
+                log_event('llm.response.failed', role=role, model=model,
+                          reason=getattr(error, 'response_stage', 'unknown'),
+                          tokens_in=usage.input_tokens, tokens_out=usage.output_tokens)
+                budget.record(res, usage)
+            else:
+                budget.cancel(res)
             raise
         usage = resp.usage
-        if usage is None or usage.total <= 0:
+        if not isinstance(usage, Usage) or not usage.valid():
             # Fournisseur muet sur la consommation : on impute le pire cas réservé (jamais zéro).
             usage = Usage(res.est_input, res.max_tokens)
         cost = budget.record(res, usage)

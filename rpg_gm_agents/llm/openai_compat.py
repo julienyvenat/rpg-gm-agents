@@ -12,7 +12,7 @@ import httpx
 
 from rpg_gm_agents.errors import ConfigError, InvalidModelOutput, LLMUnavailable
 from rpg_gm_agents.llm.schema import strict_schema
-from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, Message, ToolCall, Usage
+from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, Message, ToolCall, Usage, valid_token_count
 
 _REASONING = re.compile(r"^(o\d|gpt-5)")
 DEFAULT_URLS = {"openai": "https://api.openai.com/v1", "openrouter": "https://openrouter.ai/api/v1"}
@@ -86,25 +86,36 @@ class OpenAICompatProvider:
         if resp.status_code >= 400:
             raise LLMUnavailable(f"LLM provider refused the request (HTTP {resp.status_code})",
                                  reason="llm_rejected")
+        usage, stage = None, 'json'
         try:
             data = resp.json()
-            msg = data["choices"][0]["message"]
-            calls = [ToolCall(id=c["id"], name=c["function"]["name"],
-                              arguments=json.loads(c["function"]["arguments"] or "{}"))
-                     for c in msg.get("tool_calls") or []]
+            stage = 'usage'
             u = data.get("usage")
+            if u is not None:
+                values = (u.get("prompt_tokens", 0), u.get("completion_tokens", 0))
+                if not all(valid_token_count(value) for value in values):
+                    raise ValueError()
+                usage = Usage(*values)
             if self.free_only:
                 try:
+                    if isinstance(u['cost'], bool):
+                        raise ValueError()
                     cost = float(u['cost'])
                     if not math.isfinite(cost) or cost != 0:
                         raise ValueError()
                 except (KeyError, TypeError, ValueError):
-                    raise LLMUnavailable('Free-only billing verification failed', reason='free_only_cost_unverified') from None
-            usage = Usage(int(u.get("prompt_tokens", 0)), int(u.get("completion_tokens", 0))) if u else None
+                    raise LLMUnavailable('Free-only billing verification failed', reason='free_only_cost_unverified',
+                        response_received=True, response_usage=usage, response_stage='billing') from None
+            stage = 'message'
+            msg = data["choices"][0]["message"]
+            stage = 'tool_arguments'
+            calls = [ToolCall(id=c["id"], name=c["function"]["name"],
+                              arguments=json.loads(c["function"]["arguments"] or "{}"))
+                     for c in msg.get("tool_calls") or []]
             return LLMResponse(content=msg.get("content"), tool_calls=calls, model=data.get("model", request.model),
                                usage=usage)
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-            raise InvalidModelOutput() from None
+            raise InvalidModelOutput(response_received=True, response_usage=usage, response_stage=stage) from None
 
     def __repr__(self) -> str:
         return f"OpenAICompatProvider({self.name})"

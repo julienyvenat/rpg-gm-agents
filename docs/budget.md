@@ -30,6 +30,20 @@ Mesure e2e historique (10 tours, modèle payant bon marché) : 177 830 jetons po
 
 Pour un autre usage, ajuster les variables ; ne jamais les supprimer (valeur positive obligatoire).
 
+## Réponse reçue mais inutilisable
+
+Une réponse HTTP200 invalide consomme les jetons déclarés avant son rejet.
+Si la consommation manque, vaut zéro ou contient des compteurs invalides
+(entiers uniquement, de0 à2³¹−1 par compteur), toute la réservation est imputée.
+Le coût est calculé avec les prix configurés, sans prétendre reconstituer une
+facture fournisseur. Le contrôle gratuit reste obligatoire même si les arguments
+d’outil sont illisibles. Aucun outil n’est exécuté et cette erreur n’est pas
+retentée automatiquement. Le journal `llm.response.failed` indique la phase
+de lecture et les compteurs, sans contenu du modèle ni arguments.
+
+Un rejet HTTP explicite libère toujours la réservation ; une sortie structurée
+refusée après lecture normale a déjà été comptée et ne l’est pas deux fois.
+
 ## Que voit-on quand un plafond saute ?
 
 * **API GM directe** : événement SSE `error`, code `rate_limited` (429), message qui nomme le plafond

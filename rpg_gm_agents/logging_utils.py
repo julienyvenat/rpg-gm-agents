@@ -23,6 +23,7 @@ MESSAGES = {
     "tool.call": "Tool call completed",
     "turn.failed": "Turn failed",
     "budget.exceeded": "Budget exceeded",
+    "llm.response.failed": "LLM response could not be used",
     "combat.start": "Combat start requested",
     "turn.finalize_failed": "Turn finalization failed",
     "memory.compaction_failed": "Memory compaction failed",

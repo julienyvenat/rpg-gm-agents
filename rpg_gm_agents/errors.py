@@ -1,6 +1,10 @@
 """Erreurs métier du service, mappées sur les codes communs (conventions §Erreurs)."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from rpg_gm_agents.llm.types import Usage
+
 
 class GMError(Exception):
     """Erreur sûre : le message ne contient ni secret, ni prompt, ni corps fournisseur."""
@@ -40,8 +44,10 @@ class BudgetExceeded(GMError):
 class LLMUnavailable(GMError):
     status, code = 503, "service_unavailable"
 
-    def __init__(self, message: str = "LLM provider unavailable", *, reason: str = "llm_unavailable", retry_after: float | None = None):
+    def __init__(self, message: str = "LLM provider unavailable", *, reason: str = "llm_unavailable", retry_after: float | None = None,
+                 response_received: bool = False, response_usage: Usage | None = None, response_stage: str = 'unknown'):
         super().__init__(message, reason=reason)
+        self.response_received, self.response_usage, self.response_stage = response_received, response_usage, response_stage
         self.retry_after = retry_after  # private retry hint; never exposed in API details
 
 
@@ -55,8 +61,11 @@ class UpstreamUnavailable(GMError):
 class InvalidModelOutput(GMError):
     status, code = 503, "service_unavailable"
 
-    def __init__(self, message: str = "The model returned an invalid output", *, reason: str = "invalid_model_output"):
+    def __init__(self, message: str = "The model returned an invalid output", *, reason: str = "invalid_model_output",
+                 response_received: bool = False, response_usage: Usage | None = None, response_stage: str = 'unknown'):
         super().__init__(message, reason=reason)
+        # Accounting metadata stays private; public details retain only reason.
+        self.response_received, self.response_usage, self.response_stage = response_received, response_usage, response_stage
 
 
 class ConfigError(GMError):
