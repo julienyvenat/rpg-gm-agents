@@ -11,7 +11,7 @@ from typing import Awaitable, Callable, Optional, Type, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from rpg_gm_agents.config import Price, Settings
-from rpg_gm_agents.errors import BudgetExceeded, ConfigError, InvalidModelOutput
+from rpg_gm_agents.errors import BudgetExceeded, ConfigError, InvalidModelOutput, LLMUnavailable
 from rpg_gm_agents.llm.budget import TurnBudget
 from rpg_gm_agents.llm.types import LLMProvider, LLMRequest, LLMResponse, Message, ToolSpec, Usage
 
@@ -63,10 +63,18 @@ class LLMClient:
             # Serialize this process and space starts; reauthorize AFTER waiting
             # inside _complete, so a revoked user cannot use a queued request.
             async with self._free_lock:
-                await asyncio.sleep(max(0.0, self._free_next-time.monotonic()))
-                self._free_next = time.monotonic()+3.1
-                return await self._complete(role, messages, budget, tools=tools, response_model=response_model,
-                                            max_tokens=max_tokens, temperature=temperature)
+                for attempt in range(2):
+                    await asyncio.sleep(max(0.0, self._free_next-time.monotonic()))
+                    self._free_next = time.monotonic()+3.1
+                    try:
+                        return await self._complete(role, messages, budget, tools=tools, response_model=response_model,
+                                                    max_tokens=max_tokens, temperature=temperature)
+                    except LLMUnavailable as error:
+                        if attempt or error.retry_after is None:
+                            raise
+                        # Only explicit HTTP rejection is retryable. _complete
+                        # reauthorizes and reserves again AFTER this wait.
+                        await asyncio.sleep(error.retry_after)
         return await self._complete(role, messages, budget, tools=tools, response_model=response_model,
                                     max_tokens=max_tokens, temperature=temperature)
 

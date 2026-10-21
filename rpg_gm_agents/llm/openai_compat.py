@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import math
+import time
+from email.utils import parsedate_to_datetime
 import re
 from typing import Any
 
@@ -61,13 +63,26 @@ class OpenAICompatProvider:
         return body
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
+        body = self.build_body(request)
         try:
-            resp = await self._client.post(f"{self._url}/chat/completions", json=self.build_body(request),
+            resp = await self._client.post(f"{self._url}/chat/completions", json=body,
                                            headers={"Authorization": f"Bearer {self._key}"})
         except httpx.HTTPError:
-            raise LLMUnavailable() from None  # jamais le message httpx : il peut citer l'URL
+            raise LLMUnavailable() from None
         if resp.status_code == 429 or resp.status_code >= 500:
-            raise LLMUnavailable(reason="llm_unavailable")
+            delay = None
+            if self.free_only and resp.status_code in (429,502,503,504):
+                raw = resp.headers.get('Retry-After', '3.1')
+                try:
+                    delay = float(raw)
+                except ValueError:
+                    try:
+                        delay = parsedate_to_datetime(raw).timestamp()-time.time()
+                    except (ValueError,TypeError,OverflowError):
+                        delay = 3.1
+                delay = max(3.1,delay) if math.isfinite(delay) and delay <= 30 else None
+            reason = 'llm_rate_limited' if resp.status_code == 429 else 'llm_unavailable'
+            raise LLMUnavailable(reason=reason,retry_after=delay)
         if resp.status_code >= 400:
             raise LLMUnavailable(f"LLM provider refused the request (HTTP {resp.status_code})",
                                  reason="llm_rejected")

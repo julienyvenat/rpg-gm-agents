@@ -40,8 +40,9 @@ class BudgetExceeded(GMError):
 class LLMUnavailable(GMError):
     status, code = 503, "service_unavailable"
 
-    def __init__(self, message: str = "LLM provider unavailable", *, reason: str = "llm_unavailable"):
+    def __init__(self, message: str = "LLM provider unavailable", *, reason: str = "llm_unavailable", retry_after: float | None = None):
         super().__init__(message, reason=reason)
+        self.retry_after = retry_after  # private retry hint; never exposed in API details
 
 
 class UpstreamUnavailable(GMError):

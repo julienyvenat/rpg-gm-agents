@@ -224,7 +224,7 @@ def test_openrouter_uses_max_tokens_and_base_url():
     assert seen["url"].startswith("https://openrouter.ai/api/v1/") and seen["body"]["max_tokens"] == 9
 
 
-@pytest.mark.parametrize("status,reason", [(429, "llm_unavailable"), (503, "llm_unavailable"), (401, "llm_rejected")])
+@pytest.mark.parametrize("status,reason", [(429, "llm_rate_limited"), (503, "llm_unavailable"), (401, "llm_rejected")])
 def test_openai_http_errors_are_sanitized(status, reason):
     p = OpenAICompatProvider("openai", SECRET, client=mock_client(
         lambda r: httpx.Response(status, text=f"bad key {SECRET} and prompt text")))

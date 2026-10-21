@@ -112,3 +112,60 @@ def test_free_queue_reauthorizes_after_waiting_before_network(monkeypatch):
         asyncio.run(client.complete('router', [], budget))
     assert events == ['wait','authorize']
     provider.complete.assert_not_called()
+
+
+@pytest.mark.parametrize('status', [429, 502, 503, 504])
+def test_one_free_transient_retry_preserves_model_and_price_ceilings(monkeypatch, status):
+    bodies, waits = [], []
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        if len(bodies) == 1:
+            return httpx.Response(status, headers={'Retry-After':'5'})
+        return httpx.Response(200,json={'choices':[{'message':{'content':'ok'}}],
+                                       'usage':{'prompt_tokens':1,'completion_tokens':1,'cost':0}})
+    async def wait(delay):
+        waits.append(delay)
+    monkeypatch.setattr('rpg_gm_agents.llm.client.asyncio.sleep',wait)
+    provider = make_provider(SETTINGS,http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    from rpg_gm_agents.llm.budget import SessionBudget
+    client = make_client(SETTINGS,provider=provider)
+    assert asyncio.run(client.complete('router',REQUEST.messages,SessionBudget(SETTINGS.limits).open_turn())).content == 'ok'
+    assert len(bodies) == 2 and bodies[0] == bodies[1] and 5 in waits
+
+
+@pytest.mark.parametrize('retry_after,expected_calls', [('120',1), ('3',2)])
+def test_free_retry_is_bounded_and_respects_long_cooldowns(monkeypatch,retry_after,expected_calls):
+    seen = []
+    def handler(request):
+        seen.append(1)
+        return httpx.Response(429,headers={'Retry-After':retry_after},text='SECRET must not escape')
+    async def wait(delay):
+        assert delay >= 0
+    monkeypatch.setattr('rpg_gm_agents.llm.client.asyncio.sleep',wait)
+    provider=make_provider(SETTINGS,http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    from rpg_gm_agents.llm.budget import SessionBudget
+    client=make_client(SETTINGS,provider=provider)
+    with pytest.raises(LLMUnavailable) as error:
+        asyncio.run(client.complete('router',REQUEST.messages,SessionBudget(SETTINGS.limits).open_turn()))
+    assert error.value.reason == 'llm_rate_limited' and len(seen) == expected_calls
+    assert 'SECRET' not in str(error.value)
+
+
+def test_revoked_during_retry_cannot_send_a_second_request(monkeypatch):
+    from rpg_gm_agents.llm.budget import SessionBudget
+    seen, revoked = [], []
+    def handler(request):
+        seen.append(1)
+        return httpx.Response(429,headers={'Retry-After':'5'})
+    async def wait(delay):
+        if delay == 5:
+            revoked.append(True)
+    async def authorize():
+        if revoked:
+            raise PermissionError('revoked')
+    monkeypatch.setattr('rpg_gm_agents.llm.client.asyncio.sleep',wait)
+    provider=make_provider(SETTINGS,http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    budget=SessionBudget(SETTINGS.limits).open_turn();budget.authorize=authorize
+    with pytest.raises(PermissionError):
+        asyncio.run(make_client(SETTINGS,provider=provider).complete('router',[],budget))
+    assert len(seen) == 1 and budget.reserved_tokens == 0
