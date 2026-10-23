@@ -108,6 +108,14 @@ class HubMembership:
         self._url = client.origin  # origine seule (utilisée aussi par le pont de table)
         self._tokens, self._transport, self._development = tokens, transport, development
 
+    async def active(self, sub: str) -> bool:
+        token = await self._tokens.token("rpg-hub", ["hub:membership"])
+        client = AsyncHubClient(self._url, lambda: token, development=self._development, transport=self._transport)
+        try:
+            return (await client.check(sub, "", request_id=request_id_var.get() or None)).active
+        except (HubUnavailable, ValueError):
+            raise UpstreamUnavailable() from None
+
     async def role(self, sub: str, campaign_ref: str) -> str | None:
         token = await self._tokens.token("rpg-hub", ["hub:membership"])
         client = AsyncHubClient(self._url, lambda: token, development=self._development, transport=self._transport)
@@ -125,6 +133,10 @@ class StaticMembership:
 
     def __init__(self, table: dict[tuple[str, str], str | None] | None = None, *, down: bool = False):
         self.table, self.down = table or {}, down
+
+    async def active(self, sub: str) -> bool:
+        if self.down: raise UpstreamUnavailable()
+        return self.table.get((sub, '')) == 'active'
 
     async def role(self, sub: str, campaign_ref: str) -> str | None:
         if self.down:
