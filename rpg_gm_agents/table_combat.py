@@ -76,11 +76,13 @@ def plan(snapshot: dict, actor_id: str, pc_ids: frozenset[str] | set[str], wante
 
 
 def scene_facts(snapshot: dict | None, lang: str = 'en') -> str:
-    """Faits de scène donnés à l'arbitre (jetons PUBLICS seulement : une narration ne doit pas faire fuiter un jeton caché)."""
-    if not snapshot:
+    """Bounded public facts for the arbiter/narrator; malformed snapshots provide no facts."""
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get('tokens'), list):
         return ""
     combat = snapshot.get("combat")
-    if combat:
+    if combat is not None:
+        if (not isinstance(combat, dict) or type(combat.get('round')) is not int or combat['round'] < 1):
+            return ""
         return f"Table: a combat is IN PROGRESS (round {combat.get('round')}): never declare starts_combat."
     npcs = sorted({display_name(t.get("name"), lang)[:60] for t in snapshot.get("tokens", []) if isinstance(t, dict)
                    and str(t.get("source_ref", "")).startswith("codex:") and t.get("visibility") == "public"})[:30]

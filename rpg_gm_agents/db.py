@@ -11,6 +11,7 @@ from sqlalchemy import JSON, Column, UniqueConstraint, event, update
 from sqlmodel import Field, SQLModel, create_engine
 
 from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.config import Limits
 
 
 def utcnow() -> datetime:
@@ -33,8 +34,8 @@ class GameSession(SQLModel, table=True):
     character_ids: list[str] = Field(default_factory=list, sa_column=Column(JSON))  # PJ de la session (UUID)
     character_names: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))
     lang: str = "en"
-    budget_tokens: int = 1_500_000  # = Limits.max_tokens_per_session (docs/budget.md) ; la session le fixe à la création
-    budget_eur: float = 5.0
+    budget_tokens: int = Limits().max_tokens_per_session  # = Limits.max_tokens_per_session (docs/budget.md) ; la session le fixe à la création
+    budget_eur: float = Limits().max_eur_per_session
     spent_tokens: int = 0
     spent_eur: float = 0.0
     consult_seq: int = 0  # compteur atomique des consultations (espace de jets et identifiants)

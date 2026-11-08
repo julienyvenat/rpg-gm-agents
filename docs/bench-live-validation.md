@@ -1,4 +1,12 @@
-# Banc `live` : validation v1 (2026-10-20)
+# Banc `live` : résultats historiques du 20 octobre 2026
+
+> État au8novembre2026 : les mesures ci-dessous sont historiques, pas le profil
+> courant. La bêta utilise des modèles gratuits configurés côté serveur et du
+> texte seul. La dernière recette réelle conserve62PASS/15FAIL : les dix tours
+> sont refusés401 par le fournisseur. Julien a demandé de livrer le chat et
+> remplacera la clé ultérieurement. Aucun modèle payant ni repli implicite.
+> Le défaut de graine `melee_hit` et les raccords Codex/HTTPS ont été corrigés
+> depuis ce rapport ; la validation live reste suivie dans les tâches05/GM14.
 
 Fournisseur OpenRouter, variants dans [bench-variants.live.json](bench-variants.live.json) (la clé reste dans l'environnement, jamais dans un fichier).
 Rapport brut de la dernière passe : [bench-report-live-2026-10-20.md](bench-report-live-2026-10-20.md).

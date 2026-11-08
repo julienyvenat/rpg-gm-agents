@@ -1,5 +1,20 @@
 # Intégration contre les VRAIS services frères
 
+## État courant — 8 novembre 2026
+
+Le Hub, la projection joueur Codex, la création de personnage et la chaîne
+Table/GM sont livrés. Les piles de test et de production coexistent sur des
+noms Traefik séparés ; HTTPS/SSO/WebSocket et les parcours réels avec LLM
+scripté ont été revérifiés. Les tableaux datés plus bas restent des preuves
+historiques, pas une liste de blocages actuels.
+
+La recette avec fournisseur réel attend une nouvelle clé OpenRouter (401 sur
+la clé actuelle, remplacement reporté par Julien). Gratuit strict, modèle
+serveur et texte seul restent obligatoires ; aucun PASS live présumé.
+Les contextes publics de Table alimentent maintenant le narrateur, avec une
+relecture après effets/démarrage du combat, sans noms ni identifiants cachés.
+
+
 `tests/test_real_services.py` joue un tour IA complet contre les vrais serveurs MCP de rpg-rules, rpg-characters, rpg-codex et
 rpg-media, avec les jetons du vrai rpg-hub. **Seul le modèle de langage est scripté** (fournisseur `fake`) ; le monde est réel.
 
@@ -12,8 +27,8 @@ GM_AGENTS_SKIP_REAL_SERVICES=1 .venv/bin/python -m pytest -q      # ignorer expl
 
 Prérequis (sinon les tests sont **ignorés**, jamais en échec) : les dépôts frères `rpg-hub`, `rpg-rules`, `rpg-characters`,
 `rpg-codex`, `rpg-media` à côté de celui-ci (`../rpg-*`), chacun avec son `.venv` (`../rpg-X/.venv/bin/python`), les données SRD
-de rpg-rules (`../rpg-rules/data/dnd5e/srd-5.2.1`) et l'accès réseau pour `pip install --target` de `argon2-cffi`, `alembic`
-et `psycopg` dans un dossier temporaire (le venv du hub n'a pas alembic ; même méthode que `tests/test_hub_identity.py`).
+de rpg-rules (`../rpg-rules/data/dnd5e/srd-5.2.1`) et les dépendances d’intégration du harnais (`argon2-cffi`, `alembic`, `psycopg`).
+La fixture isole les bases et processus ; lire ses prérequis effectifs avant exécution.
 
 ## Ce que fait la pile (`tests/support/real_stack.py`)
 

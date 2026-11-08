@@ -426,19 +426,23 @@ class TurnService:
         if sb is not None:
             add_spend(self.engine, session_id, sb)
 
+    async def _scene_context(self, req) -> str:
+        if self.combat is None or req.mode != 'ai_gm':
+            return ""
+        from rpg_gm_agents.table_combat import scene_facts
+        # Projection retains only public names and the combat round, never the
+        # raw GM snapshot, hidden combatants, identifiers or arbitrary metadata.
+        return scene_facts(await self.combat.snapshot(req.session_id), req.lang)
+
     async def _play(self, req, ctx: CallContext, budget, roller, emit, actor: str, names: dict[str, str], intent, sb,
                     state: dict[str, Any]) -> None:
         human = req.mode == "human_gm"
-        scene = ""  # scene_context : fourni par l'intégrateur (hub/table) ; vide tant que ces services n'existent pas
+        scene = await self._scene_context(req) if intent.intent in ('action', 'roleplay') else ""
         nreq = NarrationRequest(actor_name=req.actor_name, player_text=req.text, intent=intent.intent, lang=req.lang,
                                 view=ctx.view, pc_names=names, scene_context=scene, lore_query=intent.target or '')
         if intent.intent == "action":
-            facts = ""  # faits de scène de la table (lecture seule, sans LLM) : combat en cours ? jetons PNJ publics ?
-            if self.combat is not None and req.mode == "ai_gm":
-                from rpg_gm_agents.table_combat import scene_facts
-                facts = scene_facts(await self.combat.snapshot(req.session_id), req.lang)
             res, events = await self.arbiter.resolve(
-                ArbiterRequest(actor, req.text, intent.summary, intent.target, req.lang, scene_context=facts or scene),
+                ArbiterRequest(actor, req.text, intent.summary, intent.target, req.lang, scene_context=scene),
                 ctx, budget, roller)
             self._checkpoint(req.session_id, sb)
             for ev in events:
@@ -461,6 +465,10 @@ class TurnService:
             if sheet.ok:
                 nreq.pc_state = {"name": sheet.data.get("name"), "derived": sheet.data.get("derived"),
                                  "state": sheet.data.get("state")}
+        if intent.intent == 'action':
+            # Effects and combat start may have changed the table. Never narrate
+            # the pre-resolution snapshot as if it were still current.
+            nreq.scene_context = await self._scene_context(req)
         narration = await self.narrator.narrate(nreq, ctx, budget)
         await self._authority(req,ctx.turn_id)
         self._checkpoint(req.session_id, sb)
