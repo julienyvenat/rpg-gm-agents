@@ -10,6 +10,25 @@ from rpg_gm_agents.errors import ConfigError
 
 ROLES = ("router", "arbiter", "narrator", "director", "architect")
 PROVIDERS = ("openrouter", "openai", "gemini", "fake")
+KEY_URLS = {"openrouter": "https://openrouter.ai/keys", "openai": "https://platform.openai.com/api-keys",
+            "gemini": "https://aistudio.google.com/apikey"}
+
+
+def key_missing_message(provider: str) -> str:
+    """Message guidé (jamais de valeur de clé) : quoi définir et où l'obtenir."""
+    var = f"{provider.upper()}_API_KEY"
+    where = f" (clé à créer sur {KEY_URLS[provider]})" if provider in KEY_URLS else ""
+    return (f"{var} is not set: define the {var} environment variable with your {provider} API key{where}, "
+            f"then restart. To try the service without a key, use LLM_PROVIDER=fake with GM_AGENTS_ENV=dev.")
+
+
+def key_rejected_message(provider: str, status: int) -> str:
+    """Message guidé pour un refus 401 du fournisseur (jamais la clé ni le corps de la réponse)."""
+    var = f"{provider.upper()}_API_KEY"
+    where = f" ; vérifiez ou recréez la clé sur {KEY_URLS[provider]}" if provider in KEY_URLS else ""
+    return (f"LLM provider refused the request (HTTP {status}): the API key was rejected. Check that {var} holds a "
+            f"valid, active key for LLM_PROVIDER={provider} (no extra space or quote, not revoked, billing/quota enabled)"
+            f"{where}, then restart.")
 
 
 @dataclass(frozen=True)
@@ -64,7 +83,7 @@ class Settings:
     def api_key(self) -> str:
         key = self.api_keys.get(self.provider, "")
         if not key:
-            raise ConfigError(f"{self.provider.upper()}_API_KEY is not set", reason="api_key_missing")
+            raise ConfigError(key_missing_message(self.provider), reason="api_key_missing")
         return key
 
     @classmethod

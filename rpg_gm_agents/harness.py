@@ -69,9 +69,16 @@ def render(transcript: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def run_fake(script: dict[str, Any]) -> list[dict[str, Any]]:
-    """Partie entièrement en mémoire : faux modèle (script["llm"]) + faux rules/characters."""
+def run_fake(script: dict[str, Any], env: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+    """Partie entièrement en mémoire : faux modèle (script["llm"]) + faux rules/characters.
+
+    Comme le service (`Settings.from_env`), refuse le fournisseur factice si GM_AGENTS_ENV=production
+    (`fake_in_production`) et valide GM_AGENTS_ENV ; `env` : défaut os.environ.
+    """
     from rpg_gm_agents.config import Limits, Settings
+    import os
+    e = os.environ if env is None else env
+    Settings.from_env({"LLM_PROVIDER": "fake", "GM_AGENTS_ENV": e.get("GM_AGENTS_ENV", "dev")})
     from rpg_gm_agents.llm.client import LLMClient
     from rpg_gm_agents.llm.fake import FakeProvider
     from rpg_gm_agents.mcp_clients.tokens import StaticTokenProvider
