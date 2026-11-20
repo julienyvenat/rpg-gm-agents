@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 
+from rpg_gm_agents.config import key_rejected_message
 from rpg_gm_agents.errors import InvalidModelOutput, LLMUnavailable
 from rpg_gm_agents.llm.schema import gemini_schema
 from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, ToolCall, Usage
@@ -69,6 +70,8 @@ class GeminiProvider:
             raise LLMUnavailable() from None
         if resp.status_code == 429 or resp.status_code >= 500:
             raise LLMUnavailable(reason="llm_unavailable")
+        if resp.status_code == 401:
+            raise LLMUnavailable(key_rejected_message(self.name, 401), reason="llm_rejected")
         if resp.status_code >= 400:
             raise LLMUnavailable(f"LLM provider refused the request (HTTP {resp.status_code})",
                                  reason="llm_rejected")

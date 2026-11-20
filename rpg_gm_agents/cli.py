@@ -70,7 +70,12 @@ def main(argv: list[str] | None = None) -> int:
         from rpg_gm_agents import harness
         with open(args.script, encoding="utf-8") as f:
             script = json.load(f)
-        transcript = harness.run_fake(script) if args.fake else harness.run_real(script)
+        from rpg_gm_agents.errors import GMError
+        try:
+            transcript = harness.run_fake(script) if args.fake else harness.run_real(script)
+        except GMError as exc:  # configuration invalide : message guidé, code 2, pas de traceback
+            print(f"rpg-gm-agents: {exc.message} ({exc.reason})", file=sys.stderr)
+            return 2
         print(json.dumps(transcript, ensure_ascii=False, indent=2) if args.json else harness.render(transcript))
     return 0
 
