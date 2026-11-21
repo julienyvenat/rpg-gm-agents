@@ -58,13 +58,15 @@ def rules_handler(tool: str, args: dict[str, Any], token: str | None):
 class FakeCharacters:
     """characters en mémoire : version incrémentée à chaque opération d'état, receipts idempotents."""
 
-    def __init__(self):
+    def __init__(self, campaign_ref: str = "campaign/demo"):
+        self.campaign_ref = campaign_ref  # campagne des fiches créées par add_pc (le hub génère « campaign/<uuid> »)
         self.sheets: dict[str, dict[str, Any]] = {}
         self.receipts: dict[str, dict[str, Any]] = {}
         self.conflicts_to_inject = 0
         self.ops: list[tuple[str, dict]] = []
 
-    def add_pc(self, name="Elarion", hp=20, ac=15, mods=None, slots=None, state=True, campaign_ref="campaign/demo") -> str:
+    def add_pc(self, name="Elarion", hp=20, ac=15, mods=None, slots=None, state=True, campaign_ref: str | None = None) -> str:
+        campaign_ref = campaign_ref or self.campaign_ref
         ident = str(uuid.uuid4())
         self.sheets[ident] = {"id": f"character/{ident}", "name": name, "campaign_ref": campaign_ref, "version": 2 if state else 1,
                               "data": {"class": "wizard", "level": 5},
@@ -113,8 +115,9 @@ class FakeCharacters:
 
 
 class World:
-    def __init__(self):
-        self.characters = FakeCharacters()
+    def __init__(self, campaign_ref: str = "campaign/demo"):
+        self.campaign_ref = campaign_ref
+        self.characters = FakeCharacters(campaign_ref)
         self.rules = CallableBackend(rules_handler)
         self.chars = CallableBackend(self.characters.handler)
         self.codex = CallableBackend(lambda t, a, k: {"items": [], "total": 0})
@@ -144,7 +147,7 @@ class World:
         return ToolResult(False, {"error": {"code": "not_found"}}, "not_found")
 
     def ctx(self, *pcs: str, view="player", turn_id="turn-1", **kw) -> CallContext:
-        return CallContext(view=view, session_id="sess-1", turn_id=turn_id, campaign_ref="campaign/demo",
+        return CallContext(view=view, session_id="sess-1", turn_id=turn_id, campaign_ref=self.campaign_ref,
                            universe_ref="codex:universe/aria", edition_id=EDITION, lang="en",
                            character_ids=frozenset(pcs), **kw)
 
