@@ -80,3 +80,9 @@ Pont de table authentifié : [DTO, délégation humaine, SSE, reprise et annulat
 
 Roster lié : [synchronisation explicite MJ, révision et reçus](docs/table-roster.md).
 Les parties liées utilisent `gm-agents:run` ; seul `service/table` peut déléguer explicitement un sujet humain courant.
+
+## Démonstration MJ IA (LLM fake)
+`.venv/bin/python scripts/demo_mj_ia.py [--ambiance auto|real|stub]` : un MJ IA (fournisseur fake) mène une session HTTP
+(loopback) avec 2 joueurs simulés sur 3 tours, avec ambiance (`open_scene`). rpg-gm-agents ne déclenche pas l'ambiance de
+rpg-media : le script joue l'orchestrateur ; `real` utilise la bibliothèque `rpg_media` si installée (voix fake), sinon un
+STUB local signalé comme tel. Garde : `tests/test_demo_mj_ia.py`.
