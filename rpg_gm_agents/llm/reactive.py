@@ -1,7 +1,8 @@
 """Fournisseur factice réactif : répond seul, de façon plausible et déterministe, aux agents d'un tour de jeu.
 
 Sert à jouer et à tester de bout en bout sans clé (`LLM_PROVIDER=fake`, `GM_AGENTS_ENV=dev`) : aucun réseau, coût nul.
-Jamais d'appel d'outil ; une sortie structurée est toujours valide pour le schéma demandé. Aucune qualité narrative
+Jamais d'appel d'outil ; une sortie structurée est toujours valide pour le schéma demandé. L'architecte d'univers
+reçoit un brouillon d'exemple complet (`world_draft`), pour tester « Nouvel univers » → génération IA sans clé. Aucune qualité narrative
 visée. Les tests qui maîtrisent chaque réponse utilisent `FakeProvider` (scriptable), le banc aussi.
 """
 from __future__ import annotations
@@ -16,6 +17,7 @@ from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, Usage
 MODEL = "fake-reactive"
 PLAYER_TEXT = re.compile(r"<player_text>(.*?)</player_text>", re.S)
 ACTOR = re.compile(r"^PLAYER (.{1,60}) \(data\):$", re.M)
+INSTRUCTION = re.compile(r"<instruction>(.*?)</instruction>", re.S)
 
 NARRATIONS = (
     "{name} s'avance ; la scène retient son souffle un instant avant de reprendre son cours.",
@@ -53,6 +55,20 @@ def _actor(request: LLMRequest) -> str:
             if found:
                 return found[-1].strip()
     return "Le personnage"
+
+
+def world_draft(request: LLMRequest) -> dict[str, Any]:
+    """Brouillon d'univers factice (architecte) : le brouillon de référence du banc, complet et valide (lieux, PNJ,
+    faction, lore, scénario avec actes, scènes, indices et rencontre). Le titre du lore reprend le début de la consigne
+    pour distinguer les essais ; aucune autre adaptation."""
+    from rpg_gm_agents.bench.architect_gold import gold
+
+    draft = gold()
+    found = INSTRUCTION.findall(_last_user(request))
+    words = " ".join(found[-1].split()[:8]) if found else ""
+    if words:
+        draft["lore"]["title"] = {"en": words, "fr": words}
+    return draft
 
 
 def minimal_instance(schema: dict[str, Any]) -> Any:
@@ -148,6 +164,8 @@ class ReactiveFakeProvider:
             return {"decision": "ignore", "reason": "Pas de nouveau moment visuel."}
         if title == "ImagePrompt":
             return {"prompt": "A dim fantasy tavern lit by candles, quiet mood, wide shot", "style_id": None}
+        if title == "WorldDraft":
+            return world_draft(request)
         if title == "SceneSuggestion":
             return {"ambiance": "Lumière tamisée, crépitement du feu, odeur de bois humide ; tempo lent.",
                     "gm_tip": "Laissez un silence avant de faire parler le premier PNJ.", "image_worthy": False,
