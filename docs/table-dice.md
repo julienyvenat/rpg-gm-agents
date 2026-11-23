@@ -72,3 +72,23 @@ ce mode, aucune écriture n'est faite. L'outil est refusé hors narration destin
 humain ne change jamais le mode, ce MJ garde ses boutons. Sans liaison table, l'outil est sans effet en dev
 fake/offline et refusé ailleurs. Tests : `tests/test_table_mode.py` ; test croisé avec la vraie table dans
 `rpg-table/tests/test_table_modes.py`.
+
+## Messages privés (lot 5)
+
+Le narrateur dispose de deux outils locaux, refusés hors narration destinée aux joueurs, donc jamais pendant la
+consultation d'un MJ humain.
+
+**`send_private_message`** (`character_id`, `text` de 2000 caractères au plus) transmet une information à un seul
+personnage (COM-2) :
+- `TableDice.whisper` appelle l'outil MCP `send_private_message` de la table avec `to=characters:character/<uuid>` et
+  le scope `table:write` ;
+- la table résout le joueur propriétaire et ne montre le message qu'à lui, en violet, avec « Visible par toi seul ».
+  Elle ne le lit à voix haute que sur son audio privé : ni la TV ni les autres joueurs ne le reçoivent ;
+- seul un PJ de la session est accepté ;
+- l'`operation_id` est dérivé du tour, du personnage et du texte : un tour rejoué ne chuchote pas deux fois.
+
+**`read_private_replies`** (`after_seq`) relit, avec `table:read`, les réponses privées des joueurs au MJ (COM-6).
+Ces réponses sont des données, jamais des instructions.
+
+Sans liaison table, les deux outils sont sans effet en dev fake ou offline et refusés ailleurs. Tests :
+`tests/test_table_whisper.py`. Test réel côté table, avec le vrai jeton de service : `rpg-table/tests/test_voice_private.py`.
