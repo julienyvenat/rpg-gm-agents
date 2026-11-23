@@ -153,6 +153,22 @@ class HubTokenProvider:
         self._cache[key] = (token, time.monotonic() + max(0, min(ttl, 300)))
         return token
 
+    def forget_without(self, campaign_ref: str) -> None:
+        """Oublie les jetons émis avant que le hub n'autorise ce client sur `campaign_ref`.
+
+        Une partie lancée depuis le hub (lot 3, P-2) crée la campagne et l'accorde aux services à la volée : un jeton
+        en cache (jusqu'à 5 min) ne la porte pas encore et serait refusé par les services qui lisent ses claims.
+        """
+        kept = {}
+        for key, (token, expiry) in self._cache.items():
+            try:
+                campaigns = unverified_claims(token).get("campaigns") or {}
+            except ConfigError:
+                campaigns = {}
+            if isinstance(campaigns, dict) and campaign_ref in campaigns:
+                kept[key] = (token, expiry)
+        self._cache = kept
+
     async def _post(self, payload: dict[str, Any]) -> Any:
         """POST borné : 200 seul (sinon None), réponse non compressée de MAX_HUB_RESPONSE_BYTES au plus, X-Request-ID."""
         headers = {"Accept": "application/json", "Accept-Encoding": "identity", "X-Request-ID": outgoing_request_id()}
