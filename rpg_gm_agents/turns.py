@@ -468,6 +468,7 @@ class TurnService:
         """Attend les tâches de fond (tests, arrêt propre)."""
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            await asyncio.sleep(0)  # Python 3.13 : un gather de tâches finies ne cède pas la main ; laisse tourner les rappels de fin
 
 
 def add_spend(engine, session_id: str, sb: SessionBudget) -> None:

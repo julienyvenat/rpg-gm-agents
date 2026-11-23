@@ -53,13 +53,14 @@ def action_script(pc, narration="Elarion encaisse le coup."):
 
 
 class Env:
-    def __init__(self, tmp_path, script=None, *, delay=0.0, limits=None, env="dev", members=None, settings_over=None, planned=False, **svc_kw):
+    def __init__(self, tmp_path, script=None, *, delay=0.0, limits=None, env="dev", members=None, settings_over=None, planned=False,
+                 provider=None, **svc_kw):
         self.issuer = TestIssuer()
         self.jwks_file = self.issuer.write_jwks(tmp_path / "jwks.json")
         self.world = World()
         self.pc = self.world.characters.add_pc(name="Elarion", hp=20)
         self.pc2 = self.world.characters.add_pc(name="Borin", hp=30)
-        self.provider = FakeProvider(script or [], delay=delay)
+        self.provider = provider or FakeProvider(script or [], delay=delay)
         self.settings = Settings(provider="fake", env=env if env == "dev" else "dev",
                                  limits=limits or Limits(max_tokens_per_turn=100_000, max_tokens_per_session=1_000_000,
                                                          max_eur_per_turn=1.0, max_eur_per_session=10.0),

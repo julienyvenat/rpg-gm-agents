@@ -3,7 +3,7 @@
 Modes : `--fake` (modèle et MCP factices, sans réseau : non-régression) ; sinon vrais MCP (RULES_MCP_URL, …) et vrai
 modèle (LLM_PROVIDER, clés). Le script est un JSON :
   {"universe_ref", "edition_id", "lang", "seed", "characters": [{"name": ..., "ref"?}], "turns": [{"actor": 0, "text": "…"}],
-   "llm": [... réponses du faux modèle, pour --fake ...]}
+   "llm": [... réponses du faux modèle, pour --fake ; absent : fournisseur réactif, qui répond seul ...]}
 """
 from __future__ import annotations
 
@@ -80,7 +80,6 @@ def run_fake(script: dict[str, Any], env: Mapping[str, str] | None = None) -> li
     e = os.environ if env is None else env
     Settings.from_env({"LLM_PROVIDER": "fake", "GM_AGENTS_ENV": e.get("GM_AGENTS_ENV", "dev")})
     from rpg_gm_agents.llm.client import LLMClient
-    from rpg_gm_agents.llm.fake import FakeProvider
     from rpg_gm_agents.mcp_clients.tokens import StaticTokenProvider
     from rpg_gm_agents.services import build_services
     from rpg_gm_agents.testing.world import World
@@ -90,12 +89,21 @@ def run_fake(script: dict[str, Any], env: Mapping[str, str] | None = None) -> li
     ids = [world.characters.add_pc(name=c["name"], hp=c.get("hp", 20), ac=c.get("ac", 15)) for c in chars]
     settings = Settings(provider="fake", limits=Limits(max_tokens_per_turn=100_000, max_tokens_per_session=1_000_000,
                                                       max_eur_per_turn=1.0, max_eur_per_session=10.0))
-    llm_script = [_resolve(item, ids) for item in script.get("llm", [])]
-    svc = build_services(settings=settings, llm=LLMClient(FakeProvider(llm_script), settings),
+    svc = build_services(settings=settings, llm=LLMClient(_fake_provider(script, ids), settings),
                          backends={"rules": world.rules, "characters": world.chars, "codex": world.codex, "media": world.media},
                          tokens=StaticTokenProvider({a: "T" for a in ("rpg-rules", "rpg-characters", "rpg-codex", "rpg-media")}),
                          engine=make_engine("sqlite://"), enable_planned=False)
     return asyncio.run(play_script(script, svc, ids, [c["name"] for c in chars]))
+
+
+def _fake_provider(script: dict[str, Any], ids: list[str]):
+    """Script `llm` présent : FakeProvider qui le rejoue ; absent : fournisseur réactif (jouer sans rien scripter)."""
+    from rpg_gm_agents.llm.fake import FakeProvider
+    from rpg_gm_agents.llm.reactive import ReactiveFakeProvider
+
+    if "llm" not in script:
+        return ReactiveFakeProvider()
+    return FakeProvider([_resolve(item, ids) for item in script["llm"]])
 
 
 def _resolve(item: Any, ids: list[str]) -> Any:
@@ -109,12 +117,12 @@ def _resolve(item: Any, ids: list[str]) -> Any:
 def real_services(script: dict[str, Any], env: Mapping[str, str] | None = None):
     """Services branchés sur les vrais MCP (`*_MCP_URL`, hub) ; retourne (services, ids des PJ, noms).
 
-    Le modèle est celui de `LLM_PROVIDER` ; avec `fake`, il rejoue `script["llm"]` (le monde, lui, reste réel).
+    Le modèle est celui de `LLM_PROVIDER` ; avec `fake`, il rejoue `script["llm"]`, ou répond seul (réactif) si la clé est
+    absente (le monde, lui, reste réel).
     `characters[i].ref` (characters:character/<uuid>) doit exister chez characters.
     """
     from rpg_gm_agents.config import Settings
     from rpg_gm_agents.llm.client import LLMClient
-    from rpg_gm_agents.llm.fake import FakeProvider
     from rpg_gm_agents.services import build_services
 
     refs = [c.get("ref", "") for c in script.get("characters", [])]
@@ -124,7 +132,7 @@ def real_services(script: dict[str, Any], env: Mapping[str, str] | None = None):
     settings = Settings.from_env(env)
     llm = None
     if settings.provider == "fake":
-        llm = LLMClient(FakeProvider([_resolve(item, ids) for item in script.get("llm", [])]), settings)
+        llm = LLMClient(_fake_provider(script, ids), settings)
     names = [c.get("name", "Character") for c in script["characters"]]
     return build_services(env=env, settings=settings, llm=llm), ids, names
 

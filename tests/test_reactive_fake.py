@@ -1,0 +1,169 @@
+"""Fournisseur factice réactif : jouer sans clé ni script (LLM_PROVIDER=fake, GM_AGENTS_ENV=dev)."""
+import asyncio
+from typing import Literal, Optional
+
+import httpx
+import pytest
+from pydantic import BaseModel, Field
+
+from rpg_gm_agents import harness
+from rpg_gm_agents.agents.arbiter import SYSTEM as ARBITER_SYSTEM
+from rpg_gm_agents.agents.director import MIN_NARRATION, ImagePrompt, SceneDecision
+from rpg_gm_agents.agents.models import ArbiterOutput
+from rpg_gm_agents.agents.narrator import SYSTEM_QA
+from rpg_gm_agents.agents.router import PlayerIntent, classify
+from rpg_gm_agents.config import Settings
+from rpg_gm_agents.consult import SceneSuggestion
+from rpg_gm_agents.llm.budget import SessionBudget
+from rpg_gm_agents.llm.client import LLMClient
+from rpg_gm_agents.llm.factory import make_provider
+from rpg_gm_agents.llm.fake import FakeProvider
+from rpg_gm_agents.llm.reactive import MODEL, NARRATIONS, ReactiveFakeProvider, minimal_instance
+from rpg_gm_agents.llm.types import LLMRequest, Message, ToolSpec
+from tests.support.env import Env, parse_sse
+
+TOOLS = [ToolSpec("roll_dice", "roll", {"type": "object", "properties": {"expression": {"type": "string"}}})]
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def client():
+    s = Settings.from_env({"LLM_PROVIDER": "fake", "GM_AGENTS_ENV": "dev"})
+    return LLMClient(make_provider(s), s), SessionBudget(s.limits).new_turn()
+
+
+def narrator_user(text="Je salue le tavernier.", name="Elarion"):
+    return Message("user", f"FACTS OF THIS TURN (authoritative):\n{{}}\n\nPLAYER {name} (data):\n<player_text>{text}</player_text>")
+
+
+# ---------- T-1 : fabrique ----------
+def test_make_provider_fake_is_reactive_and_answers_first_call():
+    s = Settings.from_env({"LLM_PROVIDER": "fake"})
+    p = make_provider(s)
+    assert isinstance(p, ReactiveFakeProvider) and not isinstance(p, FakeProvider)
+    resp = run(p.complete(LLMRequest("fake", [Message("user", "bonjour")])))
+    assert resp.content and not resp.tool_calls
+    assert resp.model == MODEL and resp.usage.input_tokens > 0 and resp.usage.output_tokens > 0
+    assert p.requests[0].messages[0].content == "bonjour"  # FF-8 : requêtes conservées
+
+
+def test_fake_cost_is_zero_and_usage_estimated():
+    c, tb = client()
+    run(c.complete("narrator", [Message("user", "x" * 400)], tb))
+    assert c.calls[0].cost_eur == 0 and c.calls[0].usage.total > 0 and tb.eur == 0
+
+
+# ---------- T-2 : sorties structurées validées par pydantic ----------
+@pytest.mark.parametrize("model_cls", [PlayerIntent, ArbiterOutput, SceneDecision, ImagePrompt, SceneSuggestion])
+def test_structured_outputs_validate(model_cls):
+    c, tb = client()
+    out = run(c.structured("director", [Message("user", "<player_text>Je regarde.</player_text>")], model_cls, tb,
+                           retries=0))
+    assert isinstance(out, model_cls)
+
+
+def test_router_roleplay_by_default_and_system_on_question():
+    c, tb = client()
+    plain = run(classify(c, "Je salue le garde.", tb))
+    assert (plain.intent, plain.action_type, plain.target) == ("roleplay", "dialogue", None)
+    q = run(classify(c, "Il me reste combien de PV ?", tb))
+    assert (q.intent, q.action_type, q.target) == ("system", "question", None)
+
+
+def test_arbiter_is_never_mechanical_and_never_refuses():
+    c, tb = client()
+    out = run(c.structured("arbiter", [Message("user", "Player action: j'attaque")], ArbiterOutput, tb))
+    assert out.mechanical is False and out.refusal is None
+    assert out.roll_ids == [] and out.rule_refs == [] and out.effects == []
+
+
+def test_scene_editor_ignores():
+    c, tb = client()
+    assert run(c.structured("director", [Message("user", "Narration")], SceneDecision, tb)).decision == "ignore"
+
+
+class Inner(BaseModel):
+    kind: Literal["b", "a"]
+    n: int = Field(ge=3)
+
+
+class Generic(BaseModel):
+    name: str = Field(min_length=6)
+    inner: Inner
+    maybe: Optional[Inner]
+    items: list[Inner] = Field(min_length=2)
+    flag: bool
+    ratio: float
+    opt: str = "x"
+
+
+def test_generic_schema_minimal_instance():
+    inst = minimal_instance(Generic.model_json_schema())
+    g = Generic.model_validate(inst)
+    assert g.inner.kind == "b" and g.maybe is None and len(g.items) == 2 and "opt" not in inst
+
+
+# ---------- T-3 : boucle d'outils en un seul tour ----------
+@pytest.mark.parametrize("role", ["narrator", "arbiter"])
+def test_run_tools_finishes_in_one_round(role):
+    c, tb = client()
+
+    async def execute(name, args):
+        raise AssertionError("no tool call expected")
+
+    system = ARBITER_SYSTEM if role == "arbiter" else "Tu es le MAÎTRE DU JEU"
+    resp, msgs = run(c.run_tools(role, [Message("system", system), narrator_user()], TOOLS, execute, tb))
+    assert resp.content and not resp.tool_calls and len(c.calls) == 1 and len(msgs) == 2
+
+
+def test_narration_is_french_long_enough_rotates_and_does_not_echo_player():
+    p = ReactiveFakeProvider()
+    player = "Je pose ma chope sur le comptoir et je souris."
+    req = LLMRequest("fake", [Message("system", "Tu es le MAÎTRE DU JEU"), narrator_user(player)], tools=TOOLS,
+                     role="narrator")
+    texts = [run(p.complete(req)).content for _ in range(len(NARRATIONS) + 1)]
+    assert all(len(t) >= MIN_NARRATION and player not in t and "Elarion" in t for t in texts)
+    assert len(set(texts)) == len(NARRATIONS) and texts[0] == texts[-1]  # rotation déterministe
+    again = ReactiveFakeProvider()
+    assert run(again.complete(req)).content == texts[0]
+
+
+def test_system_question_gets_a_short_answer_and_plain_calls_short_text():
+    p = ReactiveFakeProvider()
+    qa = run(p.complete(LLMRequest("fake", [Message("system", SYSTEM_QA), narrator_user("Combien de PV ?")], tools=TOOLS,
+                                   role="narrator"))).content
+    assert qa and qa not in NARRATIONS
+    summary = run(p.complete(LLMRequest("fake", [Message("user", "Transcript")], role="narrator"))).content
+    assert summary.strip()
+
+
+# ---------- T-4 : tours complets via l'API, sans réseau fournisseur ----------
+def test_three_turns_in_a_row_through_the_api(tmp_path, monkeypatch):
+    async def no_network(*a, **kw):
+        raise AssertionError("network call")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", no_network)
+    s = Settings.from_env({"LLM_PROVIDER": "fake", "GM_AGENTS_ENV": "dev"})
+    provider = make_provider(s)
+    e = Env(tmp_path, provider=provider)
+    sid = e.create_session().json()["id"]
+    narrations = []
+    for text in ("Je salue le tavernier.", "Je m'assois près du feu.", "Quelle est ma CA ?"):
+        r = e.turn(sid, text=text)
+        assert r.status_code == 200
+        evs = parse_sse(r.text)
+        kinds = [x["event"] for x in evs]
+        assert kinds[0] == "turn.started" and kinds[-1] == "turn.completed" and "error" not in kinds, kinds
+        narrations.append(next(x["data"]["text"] for x in evs if x["event"] == "narration"))
+    assert all(len(n) >= MIN_NARRATION for n in narrations[:2]) and narrations[0] != narrations[1]
+    assert {r.role for r in provider.requests} >= {"router", "narrator"}
+
+
+def test_harness_without_llm_script_plays_with_the_reactive_provider():
+    texts = ("Je regarde.", "J'avance.", "Je parle au garde.")
+    turns = harness.run_fake({"characters": [{"name": "Elarion"}], "turns": [{"actor": 0, "text": t} for t in texts]})
+    for t in turns:
+        kinds = [e["event"] for e in t["events"]]
+        assert "narration" in kinds and kinds[-1] == "turn.completed" and "error" not in kinds, kinds

@@ -4,16 +4,16 @@ import httpx
 
 from rpg_gm_agents.config import Settings
 from rpg_gm_agents.llm.client import LLMClient
-from rpg_gm_agents.llm.fake import FakeProvider
 from rpg_gm_agents.llm.gemini import GeminiProvider
 from rpg_gm_agents.llm.openai_compat import OpenAICompatProvider
+from rpg_gm_agents.llm.reactive import ReactiveFakeProvider
 from rpg_gm_agents.llm.types import LLMProvider
 
 
 def make_provider(settings: Settings, *, http: httpx.AsyncClient | None = None) -> LLMProvider:
     p = settings.provider
     if p == "fake":
-        return FakeProvider()
+        return ReactiveFakeProvider()  # répond seul, sans réseau ; le banc garde le FakeProvider scripté
     key = settings.api_key()
     url = settings.base_urls.get(p)
     if p == "gemini":

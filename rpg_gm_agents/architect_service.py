@@ -81,6 +81,7 @@ class ArchitectService:
     async def drain(self) -> None:
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            await asyncio.sleep(0)  # Python 3.13 : un gather de tâches finies ne cède pas la main ; laisse tourner les rappels de fin
 
     async def shutdown(self, timeout: float = 10.0) -> None:
         try:
