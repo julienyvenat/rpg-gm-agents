@@ -22,7 +22,7 @@ from rpg_gm_agents.mcp_clients.registry import ToolRegistry, ToolTrace
 from rpg_gm_agents.mcp_clients.tokens import FileTokenProvider, HubTokenProvider, StaticTokenProvider, TokenProvider
 from rpg_gm_agents.memory import SessionMemory
 from rpg_gm_agents.turns import TurnService
-from rpg_gm_agents.table_dice import TableDice
+from rpg_gm_agents.table_dice import TableDice, register_mode_tool
 
 SERVICES = ("rules", "characters", "codex", "media")
 
@@ -98,6 +98,7 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     budgets = SessionBudgets()  # un SessionBudget partagé par session : plafonds garantis en concurrence
     media = MediaDirector(llm, registry, engine, settings, budgets)
     table = TableDice(engine, settings, tokens, e.get('TABLE_MCP_URL'), backends.get('table'), offline=offline_dice)
+    register_mode_tool(registry, table)
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
                         arbiter=arbiter, narrator=narrator, media=media, budgets=budgets, dice_factory=table.roller)
     turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`

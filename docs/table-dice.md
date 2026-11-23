@@ -61,3 +61,14 @@ et leurs environnements disponibles. La suite historique hors vrais services
 se lance avec `GM_AGENTS_SKIP_REAL_SERVICES=1 .venv/bin/pytest -q` ; ses skips
 sont explicites et ne remplacent pas le test réel ci-dessus. TLS/proxy et LLM
 réel restent dans les validations de production distinctes.
+
+## Mode de la table (lot 1)
+
+Le narrateur dispose de l'outil local `set_table_mode` (`narration`, `exploration`, `combat`). Il l'appelle une fois,
+seulement quand la scène bascule. `TableDice.set_mode` lit la version par `get_table_state`, puis appelle l'outil MCP
+`set_mode` de la table avec le scope `table:write`. L'`operation_id` est dérivé du tour et de la version : un retry ne
+produit pas de second changement. Après un conflit de version, une seule relecture est faite. Si la table affiche déjà
+ce mode, aucune écriture n'est faite. L'outil est refusé hors narration destinée aux joueurs : la consultation d'un MJ
+humain ne change jamais le mode, ce MJ garde ses boutons. Sans liaison table, l'outil est sans effet en dev
+fake/offline et refusé ailleurs. Tests : `tests/test_table_mode.py` ; test croisé avec la vraie table dans
+`rpg-table/tests/test_table_modes.py`.

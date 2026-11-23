@@ -14,6 +14,8 @@ from rpg_gm_agents.errors import Conflict, UpstreamUnavailable, ValidationFailed
 from rpg_gm_agents.mcp_clients.backend import HttpMcpBackend
 from rpg_gm_agents.refs import same_universe
 
+MODES = ('narration', 'exploration', 'combat')
+
 
 class TableLink(SQLModel, table=True):
     __tablename__ = 'table_link'
@@ -136,6 +138,39 @@ class TableDice:
                 or data.get('edition_id') != edition or data.get('session_state') != 'running'):
             raise ValidationFailed('Table context mismatch')
 
+    async def set_mode(self, session_id, mode, turn_id):
+        """Switch the linked table's display mode (narration/exploration/combat) as its GM.
+
+        The table owns the mode and broadcasts it; the operation id is derived from the turn and the table
+        version, so a retried call never produces a second change. One re-read covers a concurrent version bump."""
+        if mode not in MODES:
+            raise ValidationFailed('Unknown table mode', reason='invalid_mode')
+        link = self.linked(session_id)
+        if link is None:
+            if self.settings.env == 'dev' and (self.settings.provider == 'fake' or self.offline):
+                return {'mode': mode, 'applied': False, 'reason': 'no_table_binding'}
+            raise UpstreamUnavailable('A table binding is required for play', reason='table_binding_required')
+        table_id = link.table_session_id
+        for attempt in range(2):
+            state = await self.call('get_table_state', {'session_id': table_id})
+            version = state.get('version')
+            if type(version) is not int or version < 1:
+                raise UpstreamUnavailable(reason='table_state_invalid')
+            if state.get('mode') == mode:
+                return {'mode': mode, 'applied': False, 'version': version, 'table_session_id': table_id}
+            operation = str(uuid5(NAMESPACE_URL, f'rpg-table-mode:{table_id}:{turn_id}:{mode}:{version}'))
+            try:
+                data = await self.call('set_mode', {'session_id': table_id, 'operation_id': operation,
+                    'expected_version': version, 'mode': mode}, secret=True, retry=True)
+            except UpstreamUnavailable:
+                if attempt:
+                    raise
+                continue
+            if data.get('operation_id') != operation or data.get('mode') != mode or type(data.get('version')) is not int:
+                raise UpstreamUnavailable(reason='table_receipt_invalid')
+            return {'mode': mode, 'applied': True, 'version': data['version'], 'table_session_id': table_id}
+        raise UpstreamUnavailable(reason='table_unavailable')
+
     def linked(self, session_id):
         with Session(self.engine) as db:
             return db.get(TableLink, session_id)
@@ -170,3 +205,23 @@ class TableDice:
             row.status = 'done' if result is not None else 'failed'
             row.result = result or {}
             db.add(row); db.commit()
+
+
+def register_mode_tool(registry, table):
+    """Local tool `set_table_mode`: only a player-facing narration of a linked game may switch the table's mode."""
+    from rpg_gm_agents.errors import GMError
+    from rpg_gm_agents.mcp_clients.registry import ToolDef, _obj
+
+    async def handler(args, ctx):
+        # A GM consultation (human GM campaigns) advises only: the human GM keeps the mode buttons.
+        if ctx.view != 'player':
+            raise GMError('Mode changes belong to the player-facing narration', reason='mode_change_not_allowed')
+        return await table.set_mode(ctx.session_id, args['mode'], ctx.turn_id)
+
+    registry.register_local(ToolDef(
+        'set_table_mode', 'local', 'local:table_mode',
+        "Switch what every screen of the table shows: 'narration' (story, dialogue, scene image), 'exploration' (the party "
+        "explores a place: map with fog of war, quick actions) or 'combat' (battlemap and initiative). Call it once, only "
+        "when the scene clearly changes; the players' phones and the TV switch immediately.",
+        _obj({'mode': {'type': 'string', 'enum': list(MODES)}}, ['mode']),
+        ('narrator',)), handler)
