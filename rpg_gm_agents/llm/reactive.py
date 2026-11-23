@@ -1,0 +1,165 @@
+"""Fournisseur factice réactif : répond seul, de façon plausible et déterministe, aux agents d'un tour de jeu.
+
+Sert à jouer et à tester de bout en bout sans clé (`LLM_PROVIDER=fake`, `GM_AGENTS_ENV=dev`) : aucun réseau, coût nul.
+Jamais d'appel d'outil ; une sortie structurée est toujours valide pour le schéma demandé. Aucune qualité narrative
+visée. Les tests qui maîtrisent chaque réponse utilisent `FakeProvider` (scriptable), le banc aussi.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from typing import Any
+
+from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, Usage
+
+MODEL = "fake-reactive"
+PLAYER_TEXT = re.compile(r"<player_text>(.*?)</player_text>", re.S)
+ACTOR = re.compile(r"^PLAYER (.{1,60}) \(data\):$", re.M)
+
+NARRATIONS = (
+    "{name} s'avance ; la scène retient son souffle un instant avant de reprendre son cours.",
+    "Les regards se tournent vers {name}. Un silence passe, puis le murmure ambiant revient, un peu plus prudent.",
+    "{name} agit sans hésiter. Une brise froide traverse les lieux, et quelque chose semble avoir changé.",
+    "Le geste de {name} ne passe pas inaperçu ; au loin, une porte grince, comme une réponse discrète.",
+)
+QA_ANSWER = "Le MJ factice ne dispose pas de cette information : consultez la fiche du personnage ou les règles."
+ARBITER_NOTE = "Aucune règle à appliquer : l'action se résout par la narration."
+SHORT_TEXT = "Rien de notable : la partie continue."
+
+
+def _estimate(request: LLMRequest) -> int:
+    chars = sum(len(m.content or "") for m in request.messages)
+    return max(1, chars // 4)
+
+
+def _last_user(request: LLMRequest) -> str:
+    return next((m.content or "" for m in reversed(request.messages) if m.role == "user"), "")
+
+
+def _player_text(request: LLMRequest) -> str:
+    for m in reversed(request.messages):
+        if m.role == "user" and m.content:
+            found = PLAYER_TEXT.findall(m.content)
+            if found:
+                return found[-1].strip()
+    return ""
+
+
+def _actor(request: LLMRequest) -> str:
+    for m in reversed(request.messages):
+        if m.role == "user" and m.content:
+            found = ACTOR.findall(m.content)
+            if found:
+                return found[-1].strip()
+    return "Le personnage"
+
+
+def minimal_instance(schema: dict[str, Any]) -> Any:
+    """Instance minimale valide d'un JSON Schema (pydantic) : champs requis seulement, premier enum, `null` si permis,
+    `$ref` locaux résolus. Les références récursives sont coupées par `null`/vide quand le schéma le permet."""
+    defs = {**schema.get("$defs", {}), **schema.get("definitions", {})}
+
+    def build(node: Any, stack: tuple[str, ...]) -> Any:
+        if not isinstance(node, dict):
+            return None
+        ref = node.get("$ref")
+        if isinstance(ref, str):
+            name = ref.rsplit("/", 1)[-1]
+            if name in stack or name not in defs:
+                return None
+            return build(defs[name], stack + (name,))
+        if "const" in node:
+            return node["const"]
+        if node.get("enum"):
+            return node["enum"][0]
+        for key in ("anyOf", "oneOf"):
+            options = node.get(key)
+            if isinstance(options, list) and options:
+                if any(isinstance(o, dict) and o.get("type") == "null" for o in options):
+                    return None
+                return build(options[0], stack)
+        if isinstance(node.get("allOf"), list) and node["allOf"]:
+            return build(node["allOf"][0], stack)
+        kind = node.get("type")
+        if isinstance(kind, list):
+            if "null" in kind:
+                return None
+            kind = kind[0] if kind else None
+        if kind == "object" or "properties" in node:
+            props = node.get("properties", {})
+            return {k: build(props.get(k, {}), stack) for k in node.get("required", [])}
+        if kind == "array":
+            item = node.get("items", {})
+            return [build(item, stack) for _ in range(int(node.get("minItems", 0)))]
+        if kind == "string":
+            return "fake".ljust(int(node.get("minLength", 0)), "x")
+        if kind in ("integer", "number"):
+            low = node["minimum"] if "minimum" in node else node.get("exclusiveMinimum", -1) + 1
+            return int(low) if kind == "integer" else float(low)
+        if kind == "boolean":
+            return False
+        return None
+
+    return build(schema, ())
+
+
+class ReactiveFakeProvider:
+    """Fournisseur factice sans script. Rôles reconnus par `request.role` et le titre du schéma (classe pydantic) :
+
+    - routeur (`PlayerIntent`) : `roleplay`/`dialogue`, ou `system`/`question` si le texte joueur contient « ? » ;
+    - arbitre : texte sans outil, puis `ArbiterOutput` non mécanique (aucun jet, règle ni effet ; pas de refus) ;
+    - monteur de scène (`SceneDecision`) : `ignore` ; narrateur avec outils : narration FR en rotation ;
+    - autre schéma : instance minimale valide ; ni outils ni schéma (résumés…) : texte court non vide.
+    Déterministe : seule la rotation des narrations dépend d'un compteur. `requests` garde les requêtes reçues.
+    """
+
+    name = "fake"  # LLMClient : prix nul pour le fournisseur factice
+
+    def __init__(self, *, delay: float = 0.0):
+        self.delay = delay
+        self.requests: list[LLMRequest] = []
+        self._narrations = 0
+
+    async def complete(self, request: LLMRequest) -> LLMResponse:
+        self.requests.append(request)
+        await asyncio.sleep(self.delay)
+        if request.response_schema is not None:
+            content = json.dumps(self._structured(request), ensure_ascii=False)
+        elif request.tools:
+            content = self._text_with_tools(request)
+        else:
+            content = SHORT_TEXT
+        return LLMResponse(content=content, usage=Usage(_estimate(request), max(1, len(content) // 4)), model=MODEL)
+
+    def _structured(self, request: LLMRequest) -> Any:
+        schema = request.response_schema or {}
+        title = schema.get("title")
+        if title == "PlayerIntent":
+            text = _player_text(request) or _last_user(request)
+            question = "?" in text
+            return {"intent": "system" if question else "roleplay",
+                    "summary": (text[:200] or "Le joueur poursuit la scène."),
+                    "target": None, "action_type": "question" if question else "dialogue"}
+        if title == "ArbiterOutput":
+            return {"action_type": "other", "mechanical": False, "success": None, "summary": ARBITER_NOTE,
+                    "roll_ids": [], "rule_refs": [], "effects": [], "refusal": None}
+        if title == "SceneDecision":
+            return {"decision": "ignore", "reason": "Pas de nouveau moment visuel."}
+        if title == "ImagePrompt":
+            return {"prompt": "A dim fantasy tavern lit by candles, quiet mood, wide shot", "style_id": None}
+        if title == "SceneSuggestion":
+            return {"ambiance": "Lumière tamisée, crépitement du feu, odeur de bois humide ; tempo lent.",
+                    "gm_tip": "Laissez un silence avant de faire parler le premier PNJ.", "image_worthy": False,
+                    "image_prompt": None}
+        return minimal_instance(schema)
+
+    def _text_with_tools(self, request: LLMRequest) -> str:
+        if request.role == "arbiter":
+            return ARBITER_NOTE
+        system = next((m.content or "" for m in request.messages if m.role == "system"), "")
+        if "QUESTION HORS PERSONNAGE" in system:
+            return QA_ANSWER
+        variant = NARRATIONS[self._narrations % len(NARRATIONS)]
+        self._narrations += 1
+        return variant.format(name=_actor(request))
