@@ -203,6 +203,10 @@ def build_router(svc: Services) -> APIRouter:
     async def create_delegated(body,p):
         if body.table_session_id is None or body.operation_id is None or body.seed is not None:
             raise ValidationFailed('A table UUID and operation_id are required; fixed seeds are forbidden')
+        # Partie lancée à la volée par le hub (lot 3) : jetons machine en cache émis avant l'autorisation de la campagne.
+        forget=getattr(svc.tokens,'forget_without',None)
+        if forget is not None:
+            forget(body.campaign_ref)
         authority=await bridge.authorize(p,str(body.table_session_id),body.subject_sub,need_gm=True)
         hashed=fingerprint({'body':body.model_dump(mode='json'),'authority':authority.stamp})
         with Session(svc.engine) as db:
