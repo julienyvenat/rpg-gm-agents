@@ -57,6 +57,20 @@ class Turn(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class CampaignModelChoice(SQLModel, table=True):
+    __tablename__ = 'campaign_model_choice'
+    campaign_ref: str = Field(primary_key=True)
+    model_id: Optional[str] = None
+    version: int = 0
+
+
+class TurnModelSnapshot(SQLModel, table=True):
+    __tablename__ = 'turn_model_snapshot'
+    turn_id: str = Field(primary_key=True, foreign_key='turn.id')
+    models: dict[str, str] = Field(sa_column=Column(JSON, nullable=False))
+    choice_version: int = 0
+
+
 class TurnEvent(SQLModel, table=True):
     __table_args__ = (UniqueConstraint("turn_id", "seq"),)
     id: Optional[int] = Field(default=None, primary_key=True)

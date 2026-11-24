@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Mapping
 
@@ -42,6 +43,21 @@ class Settings:
     timeout_s: float = 60.0
     base_urls: Mapping[str, str] = field(default_factory=dict)
     free_only: bool = False
+    model_choices: tuple[tuple[str, str], ...] = ()  # administrator-reviewed tools + JSON compatible free models
+
+    def validate_model_choices(self) -> None:
+        if not self.model_choices:
+            return
+        if (not self.free_only or self.provider != 'openrouter' or
+                self.base_urls.get('openrouter', 'https://openrouter.ai/api/v1').rstrip('/') != 'https://openrouter.ai/api/v1'):
+            raise ConfigError('Model choices require official OpenRouter', reason='bad_model_choices')
+        seen = set()
+        for model, label in self.model_choices:
+            if (not isinstance(model, str) or not re.fullmatch(r'[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+:free', model) or len(model) > 160
+                    or not isinstance(label, str) or not label.strip() or len(label) > 100
+                    or model in seen or self.prices.get(model) != Price(0.0, 0.0)):
+                raise ConfigError('Choices require distinct free models with explicit zero prices', reason='bad_model_choices')
+            seen.add(model)
     media_mode: str = "off"  # off | images | images+speech : la génération de médias coûte, elle est désactivée par défaut
     media_min_turns: int = 3  # au plus une image tous les N tours
     media_max_per_session: int = 20
@@ -151,7 +167,19 @@ class Settings:
         free = e.get('GM_AGENTS_FREE_ONLY', 'false').strip().lower()
         if free not in ('true', 'false'):
             raise ConfigError('GM_AGENTS_FREE_ONLY must be true or false', reason='bad_free_only')
+        try:
+            raw_choices = json.loads(e.get('GM_AGENTS_MODEL_CHOICES', '[]'))
+            if not isinstance(raw_choices, list) or len(raw_choices) > 30:
+                raise ValueError()
+            choices = []
+            for item in raw_choices:
+                if not isinstance(item, dict) or set(item) != {'id', 'label'}:
+                    raise ValueError()
+                choices.append((item['id'], item['label']))
+        except (ValueError, TypeError, KeyError):
+            raise ConfigError('GM_AGENTS_MODEL_CHOICES must be a list of {id,label}', reason='bad_model_choices') from None
         settings = cls(
+            model_choices=tuple(choices),
             free_only=free == 'true',
             auth_sheet_ttl_s=sheet_ttl, architect_max_tokens=arch[0], architect_max_eur=arch[1],
             media_watch_delays=watch,
@@ -169,4 +197,5 @@ class Settings:
                        if e.get(f"{p.upper()}_BASE_URL")},
         )
         settings.validate_free_only()
+        settings.validate_model_choices()
         return settings

@@ -64,6 +64,7 @@ class TurnBudget:
     reserved_tokens: int = 0
     reserved_eur: float = 0.0
     authorize: Any = field(default=None,repr=False)
+    models: dict[str, str] | None = None  # immutable selection for this operation, never shared across sessions
 
     @property
     def limits(self) -> Limits:

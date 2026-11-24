@@ -23,7 +23,8 @@ from rpg_gm_agents.agents.models import Event
 from rpg_gm_agents.agents.narrator import Narrator, NarrationRequest
 from rpg_gm_agents.agents.router import classify
 from rpg_gm_agents.config import Limits, Settings
-from rpg_gm_agents.db import GameSession, Turn, TurnEvent, utcnow
+from rpg_gm_agents.db import GameSession, Turn, TurnEvent, TurnModelSnapshot, utcnow
+from rpg_gm_agents.model_selection import resolve_models
 from rpg_gm_agents.dice import DiceRoller
 from rpg_gm_agents.errors import BudgetExceeded, Conflict, GMError, NotFound
 from rpg_gm_agents.llm.budget import SessionBudget, SessionBudgets
@@ -263,6 +264,8 @@ class TurnService:
                              input_hash=_hash(req.text))
                     s.add(t)
                     s.flush()
+                    models, choice_version = resolve_models(s, self.settings, game.campaign_ref)
+                    s.add(TurnModelSnapshot(turn_id=t.id, models=models, choice_version=choice_version))
                     if req.command_hash:
                         from rpg_gm_agents.table_bridge import BridgeTurn
                         s.add(BridgeTurn(turn_id=t.id,subject_sub=req.subject_sub,
@@ -310,8 +313,10 @@ class TurnService:
                 sb = self.budgets.get(req.session_id, limits, sess.spent_tokens, sess.spent_eur)
                 data = dict(campaign=sess.campaign_ref, universe=sess.universe_ref, edition=sess.edition_id,
                             seed=sess.seed, pcs=list(sess.character_ids), names=dict(sess.character_names))
+                model_snapshot = s.get(TurnModelSnapshot, turn_id)
             limits_holder["limits"] = limits
             budget = sb.open_turn()
+            budget.models = dict(model_snapshot.models) if model_snapshot else None
             if req.authorize:
                 budget.authorize=lambda:self._authority(req,turn_id)
             state["sb"], state["budget"] = sb, budget
@@ -323,7 +328,9 @@ class TurnService:
             roller = self.dice_factory(req.session_id, data["seed"], seq, turn_id, "gm" if human else "public", req.lang) if self.dice_factory else DiceRoller(data["seed"], seq)
             if req.authorize:
                 roller.authorize=lambda:self._authority(req,turn_id)
-            emit(Event("turn.started", {"turn_id": turn_id, "session_id": req.session_id, "mode": req.mode}))
+            emit(Event("turn.started", {"turn_id": turn_id, "session_id": req.session_id, "mode": req.mode,
+                                       "models": budget.models,
+                                       "model_choice_version": model_snapshot.choice_version if model_snapshot else None}))
             actor = character_id(req.actor_ref)
             hist = self.memory.context(req.session_id, ctx.view).lines
             player_intent = await classify(self.llm, req.text, budget, context_lines=hist)

@@ -88,7 +88,11 @@ class LLMClient:
         self.settings.validate_free_only()
         if budget.authorize:
             await budget.authorize()
-        model = self.settings.model_for(role)
+        model = budget.models[role] if budget.models is not None else self.settings.model_for(role)
+        if budget.models is not None and model != self.settings.model_for(role):
+            # The selection may have been withdrawn since this operation started. Fail closed; never fallback.
+            from rpg_gm_agents.model_selection import validate_selection
+            validate_selection(self.settings, model)
         price = self._price(model)
         schema = response_model.model_json_schema() if response_model else None
         est_input = estimate_input_tokens(messages, tools or [], schema)

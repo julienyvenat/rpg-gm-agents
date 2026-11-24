@@ -57,6 +57,11 @@ class SessionCreate(Strict):
     seed: Optional[str] = Field(default=None, min_length=1, max_length=64)  # mode évaluation (dev) seulement
 
 
+class CampaignModelPut(Strict):
+    model_id: Optional[str] = Field(max_length=160)
+    expected_version: StrictInt = Field(ge=0)
+
+
 class SessionOut(Strict):
     roster_revision: Optional[int] = None
     table_session_id: Optional[str] = None
@@ -181,6 +186,27 @@ def build_router(svc: Services) -> APIRouter:
         return p
 
     P = Annotated[Principal, Depends(principal)]
+
+    async def model_campaign(campaign_id: uuid.UUID, p: Principal, scope: str) -> str:
+        if not p.is_user:
+            raise Forbidden('A user identity is required')
+        p.require_scope(scope)
+        ref = 'campaign/' + str(campaign_id)
+        await require_member(p, ref, svc.membership, need_gm=True)
+        return ref
+
+    @r.get('/campaigns/{campaign_id}/model')
+    async def campaign_model(campaign_id: uuid.UUID, p: P):
+        from rpg_gm_agents.model_selection import choice_output
+        ref = await model_campaign(campaign_id, p, 'gm-agents:read')
+        with Session(svc.engine) as db:
+            return choice_output(db, svc.settings, ref)
+
+    @r.put('/campaigns/{campaign_id}/model')
+    async def campaign_model_put(campaign_id: uuid.UUID, body: CampaignModelPut, p: P):
+        from rpg_gm_agents.model_selection import set_choice
+        ref = await model_campaign(campaign_id, p, 'gm-agents:write')
+        return set_choice(svc.engine, svc.settings, ref, body.model_id, body.expected_version)
 
     def load(session_id: str) -> GameSession:
         with Session(svc.engine) as s:
