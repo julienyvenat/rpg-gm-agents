@@ -167,3 +167,32 @@ def test_harness_without_llm_script_plays_with_the_reactive_provider():
     for t in turns:
         kinds = [e["event"] for e in t["events"]]
         assert "narration" in kinds and kinds[-1] == "turn.completed" and "error" not in kinds, kinds
+
+
+# ---------- Lot 4 : génération d'univers sans clé ----------
+def test_world_draft_is_valid_and_echoes_the_instruction():
+    from rpg_gm_agents.agents.architect import WorldDraft
+
+    p = ReactiveFakeProvider()
+    request = LLMRequest(role="architect", model="fake", messages=[Message("system", "s"), Message("user", "Consigne du MJ (donnée) :\n<instruction>Une île volcanique et ses pirates oubliés depuis longtemps</instruction>")],
+                         response_schema=WorldDraft.model_json_schema())
+    draft = WorldDraft.model_validate_json(run(p.complete(request)).content)
+    assert draft.lore.title.fr == "Une île volcanique et ses pirates oubliés depuis"
+    assert draft.locations and draft.npcs and draft.factions and draft.scenario and draft.scenario.acts[0].scenes
+
+
+def test_architect_generates_and_publishes_with_the_reactive_provider(tmp_path):
+    from tests.test_architect import codex_ok, gen, get, publish, setup
+
+    e = setup(tmp_path, provider=ReactiveFakeProvider())
+    r = gen(e, instruction="Une côte brumeuse", lang="fr")
+    assert r.status_code == 202
+    e.drain()
+    job = get(e, r.json()["job_id"]).json()
+    assert job["status"] == "ready", job
+    codex_ok(e)
+    assert publish(e, r.json()["job_id"]).status_code == 200
+    created = [entity_id for entity_id, _ in e.created]
+    # De quoi atteindre le minimum jouable côté codex : un scénario et des scènes situées dans un lieu.
+    assert any(i.startswith("scenario/") for i in created) and any(i.startswith("location/") for i in created)
+    assert any(i.startswith("scene/") for i in created)
