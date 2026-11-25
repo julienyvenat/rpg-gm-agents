@@ -80,7 +80,8 @@ for line in sys.stdin:
         game = store.update(gm, game.id, game.version, state='open')
         game = store.update(gm, game.id, game.version, state='running')
         table_secret = issuer.register_service(admin.id, cookies['admin'], 'table',
-            {'rpg-hub':['hub:read','hub:membership','hub:append'],'rpg-gm-agents':['gm-agents:read','gm-agents:run']}, {campaign.id:'gm'})
+            {'rpg-hub':['hub:read','hub:membership','hub:append'],'rpg-gm-agents':['gm-agents:read','gm-agents:run'],
+             'rpg-characters':['characters:read','characters:state']}, {campaign.id:'gm'})
         linked_grants = grants | {'rpg-table':['table:read','table:state','table:write'], 'rpg-hub':['hub:read','hub:membership'],'rpg-gm-agents':['gm-agents:run']}
         linked_secret = issuer.register_service(admin.id, cookies['admin'], 'gm-agents', linked_grants, {campaign.id:'gm'})
         out = {'session_id':game.id.removeprefix('session/'), 'table_secret':table_secret, 'gm_secret':linked_secret}
