@@ -6,8 +6,9 @@ propose.
 
 ## Fonctionnement
 
-1. La préparation d'un univers ou d'un scénario (rpg-codex) met dans la file `requested` de rpg-rules les règles
-   utilisées qui ne sont pas validées. Rien ne se passe en partie (RM-30).
+1. Avant de jouer, la file `requested` de rpg-rules reçoit les règles à traduire (`request_rule_translations`,
+   jeton du gardien ou d'un service ayant `rules:write`), ou bien l'opérateur les désigne avec `--target`. Rien ne se
+   passe en partie (RM-30). La préparation automatique depuis le codex est une étape suivante.
 2. `rpg-gm-agents translate-rules` lit cette file (ou les cibles `--target`) et traite chaque règle :
    - `get_rule_for_translation` : textes EN/FR, recette en vigueur ou proposée, partie non analysée, briques
      exécutables du type de règle, exemples validés ;
