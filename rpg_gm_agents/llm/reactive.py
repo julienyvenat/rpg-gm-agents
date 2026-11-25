@@ -18,6 +18,7 @@ MODEL = "fake-reactive"
 PLAYER_TEXT = re.compile(r"<player_text>(.*?)</player_text>", re.S)
 ACTOR = re.compile(r"^PLAYER (.{1,60}) \(data\):$", re.M)
 INSTRUCTION = re.compile(r"<instruction>(.*?)</instruction>", re.S)
+RULE_BLOCK = re.compile(r"<(target|current_recipe|unparsed|examples)>(.*?)</\1>", re.S)
 
 NARRATIONS = (
     "{name} s'avance ; la scène retient son souffle un instant avant de reprendre son cours.",
@@ -69,6 +70,28 @@ def world_draft(request: LLMRequest) -> dict[str, Any]:
     if words:
         draft["lore"]["title"] = {"en": words, "fr": words}
     return draft
+
+
+def rule_translation(request: LLMRequest) -> dict[str, Any]:
+    """Traduction factice (agent traducteur) : reprend la recette en vigueur ou proposée, sinon le premier exemple validé
+    du même type, sinon une durée d'une minute pour une activité. Le texte non analysé part en note pour le MJ."""
+    blocks: dict[str, Any] = {}
+    for name, raw in RULE_BLOCK.findall(_last_user(request)):
+        try:
+            blocks[name] = json.loads(raw)
+        except ValueError:
+            blocks[name] = raw
+    target = str(blocks.get("target", ""))
+    recipe = blocks.get("current_recipe") if isinstance(blocks.get("current_recipe"), dict) else None
+    if recipe is None and isinstance(blocks.get("examples"), list) and blocks["examples"]:
+        recipe = blocks["examples"][0].get("recipe")
+    if recipe is None:
+        recipe = {"seconds": 60} if target.startswith("activity/") else {}
+    unparsed = blocks.get("unparsed")
+    if isinstance(unparsed, str) and unparsed:
+        recipe = {**recipe, "gm_notes": {"en": unparsed[:500], "fr": unparsed[:500]}}
+    return {"recipe_json": json.dumps(recipe, ensure_ascii=False),
+            "rationale": "Traduction factice : recette reprise de la règle et des exemples, à relire par le gardien."}
 
 
 def minimal_instance(schema: dict[str, Any]) -> Any:
@@ -126,6 +149,7 @@ class ReactiveFakeProvider:
     - routeur (`PlayerIntent`) : `roleplay`/`dialogue`, ou `system`/`question` si le texte joueur contient « ? » ;
     - arbitre : texte sans outil, puis `ArbiterOutput` non mécanique (aucun jet, règle ni effet ; pas de refus) ;
     - monteur de scène (`SceneDecision`) : `ignore` ; narrateur avec outils : narration FR en rotation ;
+    - traducteur de règles (`RuleTranslation`) : recette en vigueur ou premier exemple, voir `rule_translation` ;
     - autre schéma : instance minimale valide ; ni outils ni schéma (résumés…) : texte court non vide.
     Déterministe : seule la rotation des narrations dépend d'un compteur. `requests` garde les requêtes reçues.
     """
@@ -166,6 +190,8 @@ class ReactiveFakeProvider:
             return {"prompt": "A dim fantasy tavern lit by candles, quiet mood, wide shot", "style_id": None}
         if title == "WorldDraft":
             return world_draft(request)
+        if title == "RuleTranslation":
+            return rule_translation(request)
         if title == "SceneSuggestion":
             return {"ambiance": "Lumière tamisée, crépitement du feu, odeur de bois humide ; tempo lent.",
                     "gm_tip": "Laissez un silence avant de faire parler le premier PNJ.", "image_worthy": False,

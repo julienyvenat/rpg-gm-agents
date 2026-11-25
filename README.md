@@ -70,6 +70,13 @@ fixe par événement (`logging_utils.MESSAGES`), jamais le texte libre d'un enre
 Tout autre enregistrement (bibliothèques, uvicorn via `LOG_CONFIG`) devient `library_event` / « Library event », comme
 dans codex et media.
 
+## Agent traducteur des règles (lot 7)
+
+`rpg-gm-agents translate-rules [--limit 10] [--target condition/<slug> ...]` traite, hors partie, la file
+« requested » de rpg-rules : il lit le texte de chaque règle, demande une recette en briques au modèle
+(`MODEL_TRANSLATOR`, sinon `MODEL_ARCHITECT`), la fait contrôler par rpg-rules puis la **propose**. Seul le
+gardien des règles valide ; une proposition ne s'exécute jamais. Voir [docs/rules-translation.md](docs/rules-translation.md).
+
 ## Harnais de partie scriptée
 
 ```sh
