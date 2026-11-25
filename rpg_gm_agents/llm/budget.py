@@ -64,6 +64,7 @@ class TurnBudget:
     reserved_tokens: int = 0
     reserved_eur: float = 0.0
     authorize: Any = field(default=None,repr=False)
+    models: dict[str, str] | None = None  # immutable selection for this operation, never shared across sessions
 
     @property
     def limits(self) -> Limits:
@@ -79,6 +80,21 @@ class TurnBudget:
         return min(self.limits.max_eur_per_turn - self.eur - self.reserved_eur,
                    self.limits.max_eur_per_session - s.spent_eur - s.reserved_eur)
 
+    def _binding(self, unit: str) -> BudgetExceeded:
+        """Le plafond le plus proche d'être franchi pour `unit` (jetons ou euros) : celui qui bloque l'appel."""
+        s, lim = self.session, self.limits
+        if unit == "tokens":
+            caps = {"turn": (lim.max_tokens_per_turn, self.tokens + self.reserved_tokens),
+                    "session": (lim.max_tokens_per_session, s.spent_tokens + s.reserved_tokens)}
+        else:
+            caps = {"turn": (lim.max_eur_per_turn, self.eur + self.reserved_eur),
+                    "session": (lim.max_eur_per_session, s.spent_eur + s.reserved_eur)}
+        scope = min(caps, key=lambda k: caps[k][0] - caps[k][1])
+        limit, spent = caps[scope]
+        label = "token" if unit == "tokens" else "cost"
+        return BudgetExceeded(f"{scope.capitalize()} {label} budget exhausted", scope=scope, unit=unit, limit=limit,
+                              spent=spent)
+
     def reserve(self, price: Price | None, est_input: int, wanted_output: int) -> Reservation:
         """Réserve le pire cas (entrée estimée + sortie max) ou lève BudgetExceeded.
 
@@ -88,15 +104,15 @@ class TurnBudget:
             raise BudgetExceeded("Unknown model price: call refused", reason="unknown_price")
         room_tokens = self.remaining_tokens() - est_input
         if room_tokens <= 0:
-            raise BudgetExceeded("Token budget exhausted", reason="budget_exceeded")
+            raise self._binding("tokens")
         out = min(wanted_output, room_tokens)
         room_eur = self.remaining_eur() - est_input * price.input / 1_000_000
         if room_eur <= 0 and (price.input > 0 or price.output > 0):
-            raise BudgetExceeded("Cost budget exhausted", reason="budget_exceeded")
+            raise self._binding("eur")
         if price.output > 0:
             out = min(out, int(room_eur * 1_000_000 / price.output))
         if out < 1:
-            raise BudgetExceeded("Cost budget exhausted", reason="budget_exceeded")
+            raise self._binding("eur")
         r = Reservation(out, est_input, price, held_tokens=est_input + out,
                         held_eur=cost_eur(price, Usage(est_input, out)))
         for b in (self, self.session):
@@ -134,8 +150,10 @@ class TurnBudget:
         self.eur += c
         self.session.spent_tokens += usage.total
         self.session.spent_eur += c
-        if self.remaining_tokens() < 0 or self.remaining_eur() < -1e-12:
-            raise BudgetExceeded("Budget exceeded by the last call", reason="budget_exceeded")
+        if self.remaining_tokens() < 0:
+            raise self._binding("tokens")
+        if self.remaining_eur() < -1e-12:
+            raise self._binding("eur")
         return c
 
 

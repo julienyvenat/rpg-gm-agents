@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Mapping
 
@@ -41,10 +43,12 @@ class Price:
 
 @dataclass(frozen=True)
 class Limits:
-    max_tokens_per_turn: int = 8000
-    max_tokens_per_session: int = 200_000
+    # Voir docs/budget.md. Un tour d'action réel (routeur, arbitre en 6 à 10 appels, narrateur) pèse ~24 000 jetons
+    # (mesure e2e : 177 830 jetons sur 10 tours) ; le plafond en EUR est le garde-fou principal, les jetons un filet.
+    max_tokens_per_turn: int = 60_000  # ~2,5 x un tour d'action : borne une boucle d'outils qui s'emballe
+    max_tokens_per_session: int = 1_500_000  # ~60 tours d'action (une séance de plusieurs dizaines de tours)
     max_eur_per_turn: float = 0.10
-    max_eur_per_session: float = 5.00
+    max_eur_per_session: float = 1.00
 
 
 @dataclass(frozen=True)
@@ -57,9 +61,26 @@ class Settings:
     env: str = "dev"
     timeout_s: float = 60.0
     base_urls: Mapping[str, str] = field(default_factory=dict)
+    free_only: bool = False
+    model_choices: tuple[tuple[str, str], ...] = ()  # administrator-reviewed tools + JSON compatible free models
+
+    def validate_model_choices(self) -> None:
+        if not self.model_choices:
+            return
+        if (not self.free_only or self.provider != 'openrouter' or
+                self.base_urls.get('openrouter', 'https://openrouter.ai/api/v1').rstrip('/') != 'https://openrouter.ai/api/v1'):
+            raise ConfigError('Model choices require official OpenRouter', reason='bad_model_choices')
+        seen = set()
+        for model, label in self.model_choices:
+            if (not isinstance(model, str) or not re.fullmatch(r'[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+:free', model) or len(model) > 160
+                    or not isinstance(label, str) or not label.strip() or len(label) > 100
+                    or model in seen or self.prices.get(model) != Price(0.0, 0.0)):
+                raise ConfigError('Choices require distinct free models with explicit zero prices', reason='bad_model_choices')
+            seen.add(model)
     media_mode: str = "off"  # off | images | images+speech : la génération de médias coûte, elle est désactivée par défaut
     media_min_turns: int = 3  # au plus une image tous les N tours
     media_max_per_session: int = 20
+    media_watch_delays: tuple[float, ...] = (2.0, 5.0, 10.0, 20.0, 30.0)  # suivi d'un job media (~67 s au total) ; () = désactivé
     media_image_provider: str = "openrouter-image"
     media_speech_provider: str = "openrouter-speech"
     media_voice_id: str = "alloy"
@@ -69,6 +90,7 @@ class Settings:
     architect_max_per_day_per_campaign: int = 20
     architect_max_per_day_per_user: int = 30
     architect_max_edits: int = 30
+    auth_sheet_ttl_s: float = 0.0  # cache opt-in des champs d'autorité de la fiche PJ (0 = désactivé, défaut : chaque garde relit la fiche)
 
     def model_for(self, role: str) -> str:
         if role not in ROLES:
@@ -79,6 +101,20 @@ class Settings:
                 return "fake"
             raise ConfigError(f"MODEL_{role.upper()} is not set", reason="model_not_configured")
         return model
+
+    def validate_free_only(self) -> None:
+        if not self.free_only:
+            return
+        if self.provider != 'openrouter' or self.base_urls.get('openrouter', 'https://openrouter.ai/api/v1').rstrip('/') != 'https://openrouter.ai/api/v1':
+            raise ConfigError('Free-only mode requires OpenRouter', reason='free_only_provider')
+        if self.media_mode != 'off':
+            raise ConfigError('Free-only text delivery requires media off', reason='free_only_media')
+        for role in ROLES:
+            model = self.model_for(role)
+            if not (model.endswith(':free') or model == 'openrouter/free'):
+                raise ConfigError('Free-only mode refuses a paid model', reason='free_only_model')
+            if self.prices.get(model) != Price(0.0, 0.0):
+                raise ConfigError('Free-only mode requires explicit zero prices', reason='free_only_price')
 
     def api_key(self) -> str:
         key = self.api_keys.get(self.provider, "")
@@ -103,6 +139,8 @@ class Settings:
             try:
                 for model, p in json.loads(raw).items():
                     prices[model] = Price(float(p["input"]), float(p["output"]))
+                    if any(not math.isfinite(v) or v < 0 for v in (prices[model].input, prices[model].output)):
+                        raise ValueError()
             except (ValueError, KeyError, TypeError, AttributeError):
                 raise ConfigError("LLM_PRICES must be JSON {model: {input, output}}", reason="bad_prices") from None
         try:
@@ -126,14 +164,44 @@ class Settings:
             raise ConfigError("Invalid media limit", reason="bad_limits") from None
         if media_min < 1 or media_max < 0:
             raise ConfigError("Invalid media limit", reason="bad_limits")
+        raw_delays = e.get("GM_AGENTS_MEDIA_WATCH_DELAYS", "2,5,10,20,30").strip()
+        try:
+            watch = tuple(float(x) for x in raw_delays.split(",") if x.strip()) if raw_delays.lower() != "off" else ()
+        except ValueError:
+            raise ConfigError("Invalid media watch delays", reason="bad_limits") from None
+        if len(watch) > 12 or any(not 0 <= d <= 300 for d in watch):
+            raise ConfigError("Invalid media watch delays", reason="bad_limits")
         try:
             arch = (int(e.get("GM_AGENTS_ARCHITECT_MAX_TOKENS", "14000")), float(e.get("GM_AGENTS_ARCHITECT_MAX_EUR", "0.60")))
         except ValueError:
             raise ConfigError("Invalid architect limit", reason="bad_limits") from None
         if arch[0] < 1000 or arch[1] <= 0:
             raise ConfigError("Invalid architect limit", reason="bad_limits")
-        return cls(
-            architect_max_tokens=arch[0], architect_max_eur=arch[1],
+        try:
+            sheet_ttl = float(e.get("GM_AGENTS_AUTH_SHEET_TTL_S", "0"))
+        except ValueError:
+            raise ConfigError("Invalid authority cache TTL", reason="bad_limits") from None
+        if not 0 <= sheet_ttl <= 60:
+            raise ConfigError("Invalid authority cache TTL", reason="bad_limits")
+        free = e.get('GM_AGENTS_FREE_ONLY', 'false').strip().lower()
+        if free not in ('true', 'false'):
+            raise ConfigError('GM_AGENTS_FREE_ONLY must be true or false', reason='bad_free_only')
+        try:
+            raw_choices = json.loads(e.get('GM_AGENTS_MODEL_CHOICES', '[]'))
+            if not isinstance(raw_choices, list) or len(raw_choices) > 30:
+                raise ValueError()
+            choices = []
+            for item in raw_choices:
+                if not isinstance(item, dict) or set(item) != {'id', 'label'}:
+                    raise ValueError()
+                choices.append((item['id'], item['label']))
+        except (ValueError, TypeError, KeyError):
+            raise ConfigError('GM_AGENTS_MODEL_CHOICES must be a list of {id,label}', reason='bad_model_choices') from None
+        settings = cls(
+            model_choices=tuple(choices),
+            free_only=free == 'true',
+            auth_sheet_ttl_s=sheet_ttl, architect_max_tokens=arch[0], architect_max_eur=arch[1],
+            media_watch_delays=watch,
             media_mode=media, media_min_turns=media_min, media_max_per_session=media_max,
             media_image_provider=e.get("MEDIA_IMAGE_PROVIDER", "openrouter-image"),
             media_speech_provider=e.get("MEDIA_SPEECH_PROVIDER", "openrouter-speech"),
@@ -147,3 +215,6 @@ class Settings:
             base_urls={p: e[f"{p.upper()}_BASE_URL"] for p in ("openrouter", "openai", "gemini")
                        if e.get(f"{p.upper()}_BASE_URL")},
         )
+        settings.validate_free_only()
+        settings.validate_model_choices()
+        return settings

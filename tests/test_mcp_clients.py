@@ -244,10 +244,68 @@ def test_hub_token_provider_errors_and_validation():
     with pytest.raises(UpstreamUnavailable) as e:
         run(p.token("rpg-rules", ["rules:read"]))
     assert SECRET not in str(e.value)
+    attempts = []
+
+    def flaky(request):  # une coupure de transport isolée ne doit pas faire perdre un appel d'outil (ex. citation de règle)
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise httpx.RemoteProtocolError("connection dropped")
+        return httpx.Response(200, json={"access_token": fake_jwt(), "expires_in": 300})
+
+    p = HubTokenProvider("https://hub.test", "gm-agents", "s" * 43, client=hub_client(flaky))
+    assert run(p.token("rpg-rules", ["rules:read"])) and len(attempts) == 2
     p = HubTokenProvider("https://hub.test", "gm-agents", "s" * 43, env="production", client=hub_client(
         lambda r: httpx.Response(200, json={"access_token": fake_jwt("urn:rpg:dev:local"), "expires_in": 300})))
     with pytest.raises(ConfigError):
         run(p.token("rpg-rules", ["rules:read"]))
+
+
+def _hub_attempts(behaviours):
+    """Provider dont chaque POST consomme un comportement (Response ou exception) ; renvoie (provider, compteur)."""
+    seq, calls = list(behaviours), []
+
+    def handler(request):
+        calls.append(1)
+        b = seq[min(len(calls), len(seq)) - 1]
+        if isinstance(b, Exception):
+            raise b
+        return b
+
+    return HubTokenProvider("https://hub.test", "gm-agents", "s" * 43, client=hub_client(handler)), calls
+
+
+def _good():
+    return httpx.Response(200, json={"access_token": fake_jwt(), "expires_in": 300})
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 500, 502, 503])
+def test_hub_token_provider_never_retries_http_statuses(status):
+    p, calls = _hub_attempts([httpx.Response(status), _good()])
+    with pytest.raises(UpstreamUnavailable) as e:
+        run(p.token("rpg-rules", ["rules:read"]))
+    assert e.value.reason == "token_unavailable" and len(calls) == 1
+
+
+@pytest.mark.parametrize("exc", [httpx.ReadTimeout("t"), httpx.ConnectTimeout("t"), httpx.WriteTimeout("t"),
+                                 httpx.PoolTimeout("t")])
+def test_hub_token_provider_never_retries_timeouts(exc):
+    p, calls = _hub_attempts([exc, _good()])
+    with pytest.raises(UpstreamUnavailable) as e:
+        run(p.token("rpg-rules", ["rules:read"]))
+    assert e.value.reason == "hub_unavailable" and len(calls) == 1
+
+
+@pytest.mark.parametrize("exc", [httpx.RemoteProtocolError("x"), httpx.ReadError("x"), httpx.ConnectError("x")])
+def test_hub_token_provider_retries_once_on_dropped_connection(exc):
+    p, calls = _hub_attempts([exc, _good()])
+    assert run(p.token("rpg-rules", ["rules:read"])) and len(calls) == 2
+
+
+def test_hub_token_provider_two_transport_errors_stop_without_loop():
+    p, calls = _hub_attempts([httpx.RemoteProtocolError("x"), httpx.ReadError("y"), _good()])
+    with pytest.raises(UpstreamUnavailable) as e:
+        run(p.token("rpg-rules", ["rules:read"]))
+    assert e.value.reason == "hub_unavailable" and len(calls) == 2
 
 
 # ---------- transport MCP réel (ASGI en mémoire) ----------
@@ -546,3 +604,24 @@ def test_cancel_during_call_stays_cancelled_even_if_sdk_swallows_it(monkeypatch)
             await task
 
     run(go())
+
+
+def test_codex_player_projection_flag_uses_delegation_token_and_view_argument():
+    seen = []
+    backends = {"codex": CallableBackend(lambda t, a, k: seen.append((k, dict(a))) or {"location": {"id": "location/x", "name": "X"}})}
+    tokens = StaticTokenProvider({"rpg-codex": "T-codex-gm"})
+    reg = ToolRegistry(backends, tokens, codex_player_projection=True)
+    res = run(reg.call("narrator", "get_location", {"location_id": "location/x"}, PLAYER))
+    assert res.ok and seen == [("T-codex-gm", {"universe_id": "universe/aria", "location_id": "location/x", "campaign_ref": "campaign/demo",
+                                              "lang": "fr", "view": "player"})]
+    seen.clear()
+    refused = run(reg.call("narrator", "get_location", {"location_id": "location/x", "view": "gm"}, PLAYER))
+    assert not refused.ok and refused.error_code == "validation_error" and not seen  # le modèle ne choisit pas la vue
+    seen.clear()
+    run(reg.call("narrator", "get_location", {"location_id": "location/x"}, CTX))  # vue MJ : aucun argument `view`
+    assert "view" not in seen[0][1]
+    closed = ToolRegistry(backends, tokens)  # drapeau absent : refus fermé, aucun appel
+    seen.clear()
+    with pytest.raises(UpstreamUnavailable) as e:
+        run(closed.call("narrator", "get_location", {"location_id": "location/x"}, PLAYER))
+    assert e.value.reason in ("player_view_unavailable", "token_unavailable") and not seen  # fermé : jamais de repli MJ

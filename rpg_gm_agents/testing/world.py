@@ -20,7 +20,7 @@ ENTITIES = {
                        "text": "8d6 fire damage, Dexterity save for half"},
     "spell/hold-person": {"name": {"en": "Hold Person", "fr": "Immobilisation de personne"}, "level": 2,
                           "concentration": True},
-    "spell/cure-wounds": {"name": {"en": "Cure Wounds", "fr": "Soins"}, "level": 1, "text": "1d8 + modifier HP"},
+    "spell/cure-wounds": {"name": {"en": "Cure Wounds", "fr": "Soins"}, "level": 1, "text": "2d8 + spellcasting ability modifier HP"},
     "condition/poisoned": {"name": {"en": "Poisoned", "fr": "Empoisonné"}},
     "condition/petrified": {"name": {"en": "Petrified", "fr": "Pétrifié"}},
     "monster/goblin": {"name": {"en": "Goblin", "fr": "Gobelin"}, "ac": 15, "hp": 7},
@@ -80,6 +80,8 @@ class FakeCharacters:
         sheet = self.sheets.get(ident)
         if sheet is None:
             return ToolResult(False, {"error": {"code": "not_found"}}, "not_found")
+        if tool == 'get_character_authority':
+            return {key:copy.deepcopy(sheet[key]) for key in ('id','owner_sub','campaign_ref','edition_id','universe_ref','name','version') if key in sheet}
         if tool == "get_character":
             return copy.deepcopy(sheet)
         self.ops.append((tool, dict(args)))

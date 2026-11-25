@@ -11,6 +11,7 @@ from rpg_gm_agents.llm.types import LLMProvider
 
 
 def make_provider(settings: Settings, *, http: httpx.AsyncClient | None = None) -> LLMProvider:
+    settings.validate_free_only()
     p = settings.provider
     if p == "fake":
         return ReactiveFakeProvider()  # répond seul, sans réseau ; le banc garde le FakeProvider scripté
@@ -18,9 +19,10 @@ def make_provider(settings: Settings, *, http: httpx.AsyncClient | None = None) 
     url = settings.base_urls.get(p)
     if p == "gemini":
         return GeminiProvider(key, base_url=url, timeout=settings.timeout_s, client=http)
-    return OpenAICompatProvider(p, key, base_url=url, timeout=settings.timeout_s, client=http)
+    return OpenAICompatProvider(p, key, base_url=url, timeout=settings.timeout_s, client=http, free_only=settings.free_only)
 
 
 def make_client(settings: Settings | None = None, provider: LLMProvider | None = None) -> LLMClient:
     settings = settings or Settings.from_env()
+    settings.validate_free_only()
     return LLMClient(provider or make_provider(settings), settings)

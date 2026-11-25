@@ -7,6 +7,7 @@ la narration PUBLIQUE d'un tour `ai_gm` : jamais sur du contenu réservé au MJ.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import re
 from typing import Any, Literal, Optional
 
@@ -77,11 +78,46 @@ def append_event(engine, turn_id: str, event: str, data: dict[str, Any], visibil
     raise RuntimeError("could not append event")
 
 
+JOB_STATES = ("queued", "running", "done", "failed")
+JOB_CODE = re.compile(r"[a-z0-9_.:-]{1,64}\Z")
+
+
+def settle_job(engine, row_id: int, data: dict[str, Any]) -> MediaRequest | None:
+    """Reporte l'état d'un job media (get_job) sur sa demande. À la TRANSITION vers `failed` (une seule fois, que l'observation
+    vienne du suivi en tâche de fond ou d'un GET), ajoute `media.failed` au journal du tour, réservé au MJ : un échec de
+    média (politique gratuite de rpg-media, quota, fournisseur) n'est jamais silencieux pour la table, sans bloquer le tour."""
+    status = data.get("status")
+    if status not in JOB_STATES:
+        return None
+    with Session(engine) as s:
+        row = s.get(MediaRequest, row_id)
+        if row is None:
+            return None
+        previous = row.status
+        row.status = status
+        row.asset_ids = [a for a in data.get("asset_ids", []) if isinstance(a, str)][:20]
+        code = data.get("error_code") if isinstance(data.get("error_code"), str) else None
+        row.error_code = code
+        s.add(row)
+        s.commit()
+        s.refresh(row)
+        s.expunge(row)
+    if status == "failed" and previous != "failed":
+        safe = code if code and JOB_CODE.fullmatch(code) else "job_failed"
+        try:
+            append_event(engine, row.turn_id, "media.failed", {"kind": row.kind, "code": safe, "job_id": row.job_id}, "gm")
+        except Exception:  # noqa: BLE001 - le journal ne doit jamais faire échouer le suivi
+            pass
+        log_event("media.failed", error_type="job_failed", session_id=row.session_id, turn_id=row.turn_id, error_code=safe)
+    return row
+
+
 class MediaDirector:
     def __init__(self, llm: LLMClient, registry: ToolRegistry, engine, settings: Settings, budgets=None):
         self.llm, self.registry, self.engine, self.settings = llm, registry, engine, settings
         self.budgets = budgets or SessionBudgets()
         self._locks: dict[str, asyncio.Lock] = {}
+        self._watchers: set[asyncio.Task] = set()
 
     # ---------- règles de coût (code, jamais le LLM) ----------
     def eligible(self, *, mode: str, intent: str, refused: bool, narration: str) -> bool:
@@ -138,7 +174,7 @@ class MediaDirector:
 
     def _failed(self, turn_id: str, code: str, kind: str | None = None) -> None:
         try:
-            append_event(self.engine, turn_id, "media.failed", {"kind": kind, "code": code} if kind else {"code": code})
+            append_event(self.engine, turn_id, "media.failed", {"kind": kind, "code": code} if kind else {"code": code}, "gm")
         except Exception:  # noqa: BLE001
             pass
 
@@ -189,7 +225,7 @@ class MediaDirector:
             if out.style_id and out.style_id in styles:  # un style inventé n'est jamais transmis
                 body["style_id"] = out.style_id
             job = await self.registry.call(ENGINE, "generate_image", {"body": body}, ctx)
-            self._record(row, turn_id, "image", job)
+            self._record(row, turn_id, "image", job, ctx)
         except BaseException as exc:
             self._settle(row, status="failed", error_code=getattr(exc, "reason", None) or type(exc).__name__[:40])
             raise
@@ -202,15 +238,52 @@ class MediaDirector:
                     "provider": self.settings.media_speech_provider, "campaign_ref": ctx.campaign_ref,
                     "universe_ref": ctx.universe_ref}
             job = await self.registry.call(ENGINE, "generate_speech", {"body": body}, ctx)
-            self._record(row, turn_id, "speech", job)
+            self._record(row, turn_id, "speech", job, ctx)
         except BaseException as exc:
             self._settle(row, status="failed", error_code=getattr(exc, "reason", None) or type(exc).__name__[:40])
             raise
 
-    def _record(self, row_id: int, turn_id: str, kind: str, job) -> None:
+    # ---------- suivi des jobs (échec asynchrone côté rpg-media) ----------
+    def _spawn_watch(self, row_id: int, job_id: str, ctx: CallContext) -> None:
+        """Le job est accepté puis traité en différé par rpg-media (qui peut le refuser : politique gratuite, quota) : sans suivi,
+        l'échec resterait invisible. Tâche bornée (`media_watch_delays`), jamais attendue par le tour."""
+        if not self.settings.media_watch_delays:
+            return
+        wctx = dataclasses.replace(ctx, authorize=None, read_cache=None)  # le garde du tour n'a plus de sens après lui
+        task = asyncio.create_task(self._watch(row_id, job_id, wctx))
+        self._watchers.add(task)
+        task.add_done_callback(self._watchers.discard)
+
+    async def _watch(self, row_id: int, job_id: str, ctx: CallContext) -> None:
+        try:
+            for delay in self.settings.media_watch_delays:
+                await asyncio.sleep(delay)
+                try:
+                    res = await self.registry.call(ENGINE, "get_job", {"ident": job_id.removeprefix("job/")}, ctx)
+                except GMError:
+                    continue
+                if res.ok and res.data.get("status") in JOB_STATES:
+                    row = settle_job(self.engine, row_id, res.data)
+                    if row is not None and row.status in ("done", "failed"):
+                        return
+            log_event("media.refresh_failed", code="watch_timeout", session_id=ctx.session_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log_event("media.refresh_failed", code=type(exc).__name__[:40], session_id=ctx.session_id)
+
+    async def drain_watchers(self) -> None:
+        while self._watchers:
+            await asyncio.gather(*list(self._watchers), return_exceptions=True)
+
+    def cancel_watchers(self) -> None:
+        for task in list(self._watchers):
+            task.cancel()
+
+    def _record(self, row_id: int, turn_id: str, kind: str, job, ctx: CallContext) -> None:
         if not job.ok:
             self._settle(row_id, status="failed", error_code=job.error_code or "rejected")
-            append_event(self.engine, turn_id, "media.failed", {"kind": kind, "code": job.error_code or "rejected"})
+            append_event(self.engine, turn_id, "media.failed", {"kind": kind, "code": job.error_code or "rejected"}, "gm")
             return
         job_id = job.data.get("id") or job.data.get("job_id")  # rpg-media : « job/<uuid> »
         if not isinstance(job_id, str) or not job_id:
@@ -218,3 +291,5 @@ class MediaDirector:
         status = job.data.get("status") if job.data.get("status") in ("queued", "running", "done", "failed") else "queued"
         self._settle(row_id, status=status, job_id=job_id)
         append_event(self.engine, turn_id, "media.requested", {"job_id": job_id, "kind": kind, "status": status})
+        if status in ("queued", "running"):
+            self._spawn_watch(row_id, job_id, ctx)

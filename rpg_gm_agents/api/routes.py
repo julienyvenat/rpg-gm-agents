@@ -12,6 +12,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import func
 from sqlmodel import Session, select
 
+from rpg_gm_agents.agents.director import settle_job
 from rpg_gm_agents.auth import Principal, require_member
 from rpg_gm_agents.agents.architect import WorldDraft
 from rpg_gm_agents.architect_service import ArchitectService
@@ -54,6 +55,11 @@ class SessionCreate(Strict):
     budget_tokens: Optional[int] = Field(default=None, ge=1000)
     budget_eur: Optional[float] = Field(default=None, gt=0)
     seed: Optional[str] = Field(default=None, min_length=1, max_length=64)  # mode évaluation (dev) seulement
+
+
+class CampaignModelPut(Strict):
+    model_id: Optional[str] = Field(max_length=160)
+    expected_version: StrictInt = Field(ge=0)
 
 
 class SessionOut(Strict):
@@ -180,6 +186,27 @@ def build_router(svc: Services) -> APIRouter:
         return p
 
     P = Annotated[Principal, Depends(principal)]
+
+    async def model_campaign(campaign_id: uuid.UUID, p: Principal, scope: str) -> str:
+        if not p.is_user:
+            raise Forbidden('A user identity is required')
+        p.require_scope(scope)
+        ref = 'campaign/' + str(campaign_id)
+        await require_member(p, ref, svc.membership, need_gm=True)
+        return ref
+
+    @r.get('/campaigns/{campaign_id}/model')
+    async def campaign_model(campaign_id: uuid.UUID, p: P):
+        from rpg_gm_agents.model_selection import choice_output
+        ref = await model_campaign(campaign_id, p, 'gm-agents:read')
+        with Session(svc.engine) as db:
+            return choice_output(db, svc.settings, ref)
+
+    @r.put('/campaigns/{campaign_id}/model')
+    async def campaign_model_put(campaign_id: uuid.UUID, body: CampaignModelPut, p: P):
+        from rpg_gm_agents.model_selection import set_choice
+        ref = await model_campaign(campaign_id, p, 'gm-agents:write')
+        return set_choice(svc.engine, svc.settings, ref, body.model_id, body.expected_version)
 
     def load(session_id: str) -> GameSession:
         with Session(svc.engine) as s:
@@ -438,9 +465,10 @@ def build_router(svc: Services) -> APIRouter:
         if svc.table.linked(session_id):
             authority=await delegated(g,p,body.subject_sub,actor_ref=body.actor.character_ref,mode=body.mode)
             role=authority.role
+            sheet_cache={}  # propre à ce tour : voir TableBridge.authorize
             async def guard():
                 return await delegated(g,p,body.subject_sub,actor_ref=body.actor.character_ref,mode=body.mode,
-                    expected=authority.stamp)
+                    expected=authority.stamp,sheet_cache=sheet_cache)
         else:
             if body.subject_sub is not None:
                 raise Forbidden('Delegation requires the table identity')
@@ -524,9 +552,10 @@ def build_router(svc: Services) -> APIRouter:
         prior=bridge.begin_consult(g.id,body.operation_id,values)
         if prior is not None:
             return prior
+        sheet_cache={}  # propre à cette consultation : voir TableBridge.authorize
         async def guard():
             return await delegated(g,p,body.subject_sub,need_gm=True,
-                actor_ref=body.actor_ref if kind=='arbiter' else None,expected=authority.stamp)
+                actor_ref=body.actor_ref if kind=='arbiter' else None,expected=authority.stamp,sheet_cache=sheet_cache)
         try:
             result=await operation(guard)
             await guard()
@@ -644,16 +673,7 @@ def build_router(svc: Services) -> APIRouter:
             if not res.ok:
                 log_event("media.refresh_failed", code=res.error_code or "error", session_id=session_id)
             if res.ok and res.data.get("status") in ("queued", "running", "done", "failed"):
-                with Session(svc.engine) as s:
-                    row = s.get(MediaRequest, m.id)
-                    row.status = res.data["status"]
-                    row.asset_ids = [a for a in res.data.get("asset_ids", []) if isinstance(a, str)][:20]
-                    row.error_code = res.data.get("error_code") if isinstance(res.data.get("error_code"), str) else None
-                    s.add(row)
-                    s.commit()
-                    s.refresh(row)
-                    m = row
-                    s.expunge(m)
+                m = settle_job(svc.engine, m.id, res.data) or m  # un échec observé ici est aussi journalisé (une seule fois)
         return media_out(m)
 
     return r

@@ -2,6 +2,7 @@
 est injecté par le code et écrase toute valeur fournie par le modèle ; chaque appel est tracé."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -21,6 +22,8 @@ from rpg_gm_agents.mcp_clients.tokens import VIEWS, TokenProvider
 from rpg_gm_agents.refs import codex_universe_id, foreign_universe_ids
 
 ENGINE = "engine"  # le code du service (pas un LLM) : effets, médias, publication
+CACHED_READS = frozenset({"get_character"})  # lectures dédoublonnées dans un tour (cache invalidé par toute mutation du PJ)
+CHARACTER_MUTATIONS = frozenset({"apply_damage", "heal", "spend_slot", "add_condition"})
 LLM_ROLES = ("router", "arbiter", "narrator", "director", "architect")
 MAX_RESULT_CHARS = 12_000
 MAX_ATTRIBUTION_CHARS = 1_500
@@ -126,6 +129,8 @@ class CallContext:
     user_tokens: dict[str, str] = field(default_factory=dict, repr=False)  # audience -> jeton de l'utilisateur
     request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     authorize: Any = field(default=None,repr=False)
+    # Cache LECTURE du tour (voir ToolRegistry.call) : None = pas de cache. Propre à ce contexte, donc à ce tour ou cette consultation.
+    read_cache: dict[str, Any] | None = field(default=None, repr=False)
 
     @property
     def codex_universe_id(self) -> str | None:
@@ -150,6 +155,7 @@ class ToolTrace:
     error_code: str | None
     duration_ms: int
     request_id: str
+    cached: bool = False  # lecture servie par le cache du tour (aucun appel amont)
 
 
 def _obj(props: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -180,7 +186,9 @@ CATALOG: tuple[ToolDef, ...] = (
             "Read a full rules section by id (e.g. spells/casting-spells). Cite it as rules:section/<id>.",
             _obj({"section_id": _S}, ["section_id"]), ("arbiter", "narrator", "architect"), _RULES_INJECT),
     ToolDef("get_entity", "rules", "rules:read",
-            "Read a spell, monster, item or other entity by slug or FR/EN name. Cite it as rules:<type>/<slug>.",
+            "Read a rules entity by slug or FR/EN name. `type` is one of: spell, monster, equipment (weapons, armor, gear), magic_item, "
+            "condition, class, subclass, species, background, feat, glossary_term. Slugs are English kebab-case (longsword, burning-hands). "
+            "Cite it as rules:<type>/<slug>.",
             _obj({"type": _S, "slug_or_name": _S}, ["type", "slug_or_name"]),
             ("arbiter", "narrator", "architect"), _RULES_INJECT),
     ToolDef("query_entities", "rules", "rules:read",
@@ -190,6 +198,9 @@ CATALOG: tuple[ToolDef, ...] = (
     ToolDef("get_character", "characters", "characters:read",
             "Read a character sheet by UUID (what the caller is allowed to see).",
             _obj({"ident": _S}, ["ident"]), (ENGINE, "arbiter"), {"lang": "lang"}, character_arg="ident"),
+    ToolDef('get_character_authority', 'characters', 'characters:read',
+            'Read fresh character authority metadata without gameplay state.',
+            _obj({'ident': _S}, ['ident']), (ENGINE,), {}, character_arg='ident'),
     ToolDef("search_lore", "codex", "codex:read",
             "Search the world lore (locations, NPCs, factions, scenes) visible to the current audience.",
             _obj({"q": _S, "types": {"type": "array", "items": _S, "maxItems": 10}, **_PAGE}, ["q"]),
@@ -240,13 +251,17 @@ LocalHandler = Callable[[dict[str, Any], CallContext], Awaitable[dict[str, Any]]
 
 class ToolRegistry:
     def __init__(self, backends: Mapping[str, ToolBackend], tokens: TokenProvider, *,
-                 trace_sink: Callable[[ToolTrace], None] | None = None, enable_planned: bool = False):
+                 trace_sink: Callable[[ToolTrace], None] | None = None, enable_planned: bool = False,
+                 codex_player_projection: bool = False):
         self._backends = dict(backends)
         self._tokens = tokens
         self._sink = trace_sink
         self._local: dict[str, tuple[ToolDef, LocalHandler]] = {}
         self.traces: deque[ToolTrace] = deque(maxlen=MAX_TRACES)
         self.enable_planned = enable_planned
+        # Le codex sait servir la vue joueur d'une campagne à un service délégué MJ (argument `view="player"`, qui ne fait que
+        # réduire les droits). Sans ce drapeau (codex ancien), la vue joueur reste refusée : fermé par défaut.
+        self.codex_player_projection = codex_player_projection
 
     def backend(self, service: str) -> ToolBackend | None:
         return self._backends.get(service)
@@ -275,15 +290,48 @@ class ToolRegistry:
         try:
             res = await self.call(role, name, arguments, ctx)
         except GMError as e:
-            return json.dumps({"error": {"code": e.code, "reason": e.reason}})
+            return self.error_for_llm(e)
         except Exception:  # noqa: BLE001 - un handler local ne doit jamais faire fuiter son message
             return json.dumps({"error": {"code": "internal_error", "reason": None}})
+        return self.render_for_llm(role, name, res)
+
+    def error_for_llm(self, e: GMError) -> str:
+        """Erreur sûre rendue au modèle. Seul le message d'une erreur de validation (jamais secret : GMError) est joint,
+        pour que le modèle corrige son appel ; les erreurs amont restent réduites à code/raison."""
+        out: dict[str, Any] = {"code": e.code, "reason": e.reason}
+        if e.code == "validation_error":
+            out["message"] = e.message[:200]
+            out["hint"] = "Fix the arguments and call again, or continue without this call."
+        return json.dumps({"error": out})
+
+    def render_for_llm(self, role: str, name: str, res: ToolResult) -> str:
+        """Résultat d'un outil pour le modèle. Une erreur d'outil inconnu/interdit ou d'arguments invalides est guidée
+        (outils permis, forme attendue) : le modèle se corrige dans la boucle au lieu de faire échouer le tour."""
+        if res.ok:
+            return compact_result(res)
+        if res.error_code == "tool_not_allowed":
+            safe = re.sub(r"[^A-Za-z0-9_.-]", "", str(name))[:48]
+            allowed = sorted(d.name for d in self.tools_for(role))
+            return json.dumps({"error": {"code": "tool_not_allowed",
+                                         "message": f"Unknown or forbidden tool '{safe}'. You may only call: {', '.join(allowed)}."}})
+        d = self._def(name)
+        if res.error_code == "validation_error" and d is not None and role in d.roles:
+            props = {k: v.get("type", "any") if isinstance(v, dict) else "any"
+                     for k, v in (d.parameters.get("properties") or {}).items() if k not in d.inject}
+            return json.dumps({"error": {"code": "validation_error",
+                                         "message": "Invalid arguments. " + json.dumps(
+                                             {"arguments": props, "required": d.parameters.get("required", [])}),
+                                         "hint": "Fix the arguments and call again, or continue without this call."}})
         return compact_result(res)
 
-    async def call(self, role: str, name: str, arguments: dict[str, Any], ctx: CallContext) -> ToolResult:
+    async def call(self, role: str, name: str, arguments: dict[str, Any], ctx: CallContext, *, fresh: bool = False
+                   ) -> ToolResult:
+        """`fresh=True` : lecture jamais servie par le cache du tour (relecture avant mutation) ; le résultat le rafraîchit."""
         d = self._def(name)
         t0 = time.monotonic()
         ok, error_code, service = False, None, d.service if d else "unknown"
+        cached = False
+        invalidate: str | None = None  # clé du cache à vider quoi qu'il arrive (mutation tentée, même échouée ou incertaine)
         try:
             if ctx.view not in VIEWS:
                 raise ConfigError("Invalid call context", reason="bad_view")
@@ -309,6 +357,19 @@ class ToolRegistry:
                 value = getattr(ctx, attr)
                 if value is not None:
                     args[arg] = value
+            cache = ctx.read_cache
+            if cache is not None and d.character_arg:
+                key = f"get_character:{args[d.character_arg]}"
+                if d.name in CHARACTER_MUTATIONS:
+                    cache.pop(key, None)  # une mutation, même en échec ou incertaine, rend la lecture suspecte
+                    invalidate = key
+                elif d.name in CACHED_READS and not fresh and key in cache:
+                    if ctx.authorize:
+                        await ctx.authorize()
+                    cached = True
+                    res = ToolResult(True, copy.deepcopy(cache[key]))
+                    ok, error_code = True, None
+                    return res
             if ctx.authorize:
                 await ctx.authorize()
             if d.name in self._local:
@@ -319,6 +380,10 @@ class ToolRegistry:
                 if backend is None:
                     raise UpstreamUnavailable(f"{d.service} is not configured", reason="upstream_not_configured")
                 view = ctx.view if d.audience_view else "gm"
+                projected = d.service == "codex" and d.audience_view and view == "player" and self.codex_player_projection
+                if projected:
+                    args["view"] = "player"  # projection côté codex ; le jeton reste celui de la délégation du service
+                    view = "gm"
                 if d.user_token:
                     token = ctx.user_tokens.get(d.audience)
                     if not token:
@@ -336,22 +401,26 @@ class ToolRegistry:
                         and foreign_universe_ids(res.data, args["universe_id"])):
                     error_code = "codex_universe_mismatch"  # le codex doit répondre pour l'univers demandé
                     return ToolResult(False, {"error": {"code": error_code}}, error_code)
-                if d.audience_view and view == "player" and res.ok:
+                if d.audience_view and (view == "player" or projected) and res.ok:
                     res = ToolResult(True, scrub_for_players(res.data) or {})
+            if cache is not None and d.name in CACHED_READS and res.ok and d.character_arg:
+                cache[f"get_character:{args[d.character_arg]}"] = copy.deepcopy(res.data)
             ok, error_code = res.ok, res.error_code
             return res
         except GMError as e:
             error_code = e.reason or e.code
             raise
         finally:
+            if invalidate is not None and ctx.read_cache is not None:
+                ctx.read_cache.pop(invalidate, None)
             tr = ToolTrace(role, name if d is not None else "<unknown>", service, ctx.session_id, ctx.turn_id,
                            hashlib.sha256(json.dumps(arguments, sort_keys=True, default=str).encode()).hexdigest()[:16],
-                           ok, error_code, int((time.monotonic() - t0) * 1000), ctx.request_id)
+                           ok, error_code, int((time.monotonic() - t0) * 1000), ctx.request_id, cached)
             self.traces.append(tr)
             if self._sink:
                 self._sink(tr)
             log_event("tool.call", tool=tr.tool, upstream=service, role=role, ok=ok, error_code=error_code,
-                      duration_ms=tr.duration_ms, request_id=ctx.request_id, session_id=ctx.session_id,
+                      duration_ms=tr.duration_ms, request_id=ctx.request_id, cached=cached, session_id=ctx.session_id,
                       turn_id=ctx.turn_id)
 
 

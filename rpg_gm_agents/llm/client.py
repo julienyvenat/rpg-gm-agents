@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional, Type, TypeVar
@@ -10,8 +11,9 @@ from typing import Awaitable, Callable, Optional, Type, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from rpg_gm_agents.config import Price, Settings
-from rpg_gm_agents.errors import BudgetExceeded, ConfigError, InvalidModelOutput
+from rpg_gm_agents.errors import BudgetExceeded, ConfigError, InvalidModelOutput, LLMUnavailable
 from rpg_gm_agents.llm.budget import TurnBudget
+from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.llm.types import LLMProvider, LLMRequest, LLMResponse, Message, ToolSpec, Usage
 
 T = TypeVar("T", bound=BaseModel)
@@ -46,6 +48,8 @@ class LLMClient:
     settings: Settings
     calls: list[CallRecord] = field(default_factory=list)
     failures: list[tuple[str, int]] = field(default_factory=list)  # (rôle, durée ms) des appels échoués ou annulés
+    _free_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
+    _free_next: float = field(default=0.0, init=False, repr=False)
 
     def _price(self, model: str) -> Optional[Price]:
         if self.provider.name == "fake":
@@ -55,9 +59,40 @@ class LLMClient:
     async def complete(self, role: str, messages: list[Message], budget: TurnBudget, *,
                        tools: list[ToolSpec] | None = None, response_model: Type[BaseModel] | None = None,
                        max_tokens: int = 1024, temperature: float = 0.2) -> LLMResponse:
+        if self.settings.free_only:
+            # Free OpenRouter variants share a 20 requests/minute account quota.
+            # Serialize this process and space starts; reauthorize AFTER waiting
+            # inside _complete, so a revoked user cannot use a queued request.
+            async with self._free_lock:
+                for attempt in range(2):
+                    await asyncio.sleep(max(0.0, self._free_next-time.monotonic()))
+                    try:
+                        return await self._complete(role, messages, budget, tools=tools, response_model=response_model,
+                                                    max_tokens=max_tokens, temperature=temperature)
+                    except LLMUnavailable as error:
+                        if attempt or error.retry_after is None:
+                            raise
+                        # Only explicit HTTP rejection is retryable. _complete
+                        # reauthorizes and reserves again AFTER this wait.
+                        await asyncio.sleep(error.retry_after)
+                    finally:
+                        # Authorization may take longer than the pacing window.
+                        # Space from completion so slow auth cannot bunch HTTP starts.
+                        self._free_next = time.monotonic()+3.1
+        return await self._complete(role, messages, budget, tools=tools, response_model=response_model,
+                                    max_tokens=max_tokens, temperature=temperature)
+
+    async def _complete(self, role: str, messages: list[Message], budget: TurnBudget, *,
+                        tools: list[ToolSpec] | None = None, response_model: Type[BaseModel] | None = None,
+                        max_tokens: int = 1024, temperature: float = 0.2) -> LLMResponse:
+        self.settings.validate_free_only()
         if budget.authorize:
             await budget.authorize()
-        model = self.settings.model_for(role)
+        model = budget.models[role] if budget.models is not None else self.settings.model_for(role)
+        if budget.models is not None and model != self.settings.model_for(role):
+            # The selection may have been withdrawn since this operation started. Fail closed; never fallback.
+            from rpg_gm_agents.model_selection import validate_selection
+            validate_selection(self.settings, model)
         price = self._price(model)
         schema = response_model.model_json_schema() if response_model else None
         est_input = estimate_input_tokens(messages, tools or [], schema)
@@ -71,12 +106,21 @@ class LLMClient:
             budget.record_cancelled(res)  # la requête est partie : le fournisseur a pu facturer l'entrée
             self.failures.append((role, int((time.monotonic() - t0) * 1000)))
             raise
-        except BaseException:
-            budget.cancel(res)
+        except BaseException as error:
             self.failures.append((role, int((time.monotonic() - t0) * 1000)))
+            if getattr(error, 'response_received', False):
+                usage = getattr(error, 'response_usage', None)
+                if not isinstance(usage, Usage) or not usage.valid():
+                    usage = Usage(res.est_input, res.max_tokens)
+                log_event('llm.response.failed', role=role, model=model,
+                          reason=getattr(error, 'response_stage', 'unknown'),
+                          tokens_in=usage.input_tokens, tokens_out=usage.output_tokens)
+                budget.record(res, usage)
+            else:
+                budget.cancel(res)
             raise
         usage = resp.usage
-        if usage is None or usage.total <= 0:
+        if not isinstance(usage, Usage) or not usage.valid():
             # Fournisseur muet sur la consommation : on impute le pire cas réservé (jamais zéro).
             usage = Usage(res.est_input, res.max_tokens)
         cost = budget.record(res, usage)
@@ -107,17 +151,45 @@ class LLMClient:
         """Boucle appel de modèle ↔ outils. `execute` ne doit lever que des erreurs sûres ; une exception
         d'outil est renvoyée au modèle sous forme de message générique, sans trace."""
         msgs = list(messages)
+        seen: set[str] = set()
+        allowed = {t.name for t in tools}
+        stalled = 0
         for _ in range(max_rounds):
+            progress = False
             resp = await self.complete(role, msgs, budget, tools=tools, max_tokens=max_tokens)
             if not resp.tool_calls:
                 return resp, msgs
             msgs.append(Message("assistant", resp.content, tool_calls=resp.tool_calls))
             for call in resp.tool_calls:
+                if call.name not in allowed:
+                    # Outil inventé ou d'un autre rôle : jamais exécuté ; le modèle est renseigné et le tour continue
+                    # (la boucle reste bornée par max_rounds). Le nom fourni n'est répété qu'assaini et tronqué.
+                    safe = re.sub(r"[^A-Za-z0-9_.-]", "", str(call.name))[:48]
+                    msgs.append(Message("tool", json.dumps({"error": {"code": "tool_not_allowed", "message":
+                                        f"Unknown or forbidden tool '{safe}'. You may only call: {', '.join(sorted(allowed)) or 'none'}."}}),
+                                        tool_call_id=call.id, name=safe or "unknown"))
+                    continue
+                key = call.name + json.dumps(call.arguments, sort_keys=True, default=str)
+                if key in seen:  # un modèle faible rejoue le même appel jusqu'au plafond de tours : on le lui dit, sans exécuter
+                    msgs.append(Message("tool", '{"error": "repeated_call", "message": "Identical call already made this turn: '
+                                                'reuse its earlier result or give your final answer now."}',
+                                        tool_call_id=call.id, name=call.name))
+                    continue
+                seen.add(key)
                 try:
                     out = await execute(call.name, call.arguments)
                 except BudgetExceeded:
                     raise
                 except Exception:  # noqa: BLE001 - le modèle ne voit jamais le détail de l'exception
                     out = '{"error": "tool_failed"}'
+                try:
+                    decoded = json.loads(out)
+                    failed = isinstance(decoded, dict) and 'error' in decoded
+                except (ValueError, TypeError):
+                    failed = False
+                progress = progress or not failed
                 msgs.append(Message("tool", out, tool_call_id=call.id, name=call.name))
+            stalled = 0 if progress else stalled + 1
+            if stalled >= 2:
+                raise InvalidModelOutput('Tool arguments did not make progress', reason='tool_no_progress')
         raise InvalidModelOutput("Too many tool rounds", reason="tool_loop_exceeded")

@@ -103,7 +103,7 @@ garanti :
 | `resolution.refused` | `code` (`insufficient_data`, `rule_citation_missing`…), sans effet ni jet supplémentaire |
 | `effect.applied` / `effect.rejected` | `effect_id`, `receipt` du MCP characters (+ `at_zero_hp` et `concentration_dc` pour des dégâts) ou `code` (`version_conflict`, `slot_unavailable`, `prerequisite_failed`, `state_not_initialized`…) |
 | `narration` | `text` (un seul événement final en v1 ; le flux `narration.delta` est reporté), `lang`, `visibility` |
-| `media.requested` (journal du tour, ajouté APRÈS `turn.completed`) | `job_id`, `kind` (`image`/`speech`), `status`. Le directeur de scène tourne en tâche de fond une fois le tour terminé : il n'est jamais attendu et n'apparaît donc pas dans le flux SSE ; il se relit par `GET /sessions/{id}/turns/{turn_id}` et `GET /sessions/{id}/media[/{job_id}]` (relai de `get_job`, état final mémorisé, fichier chez rpg-media). `media.failed` (`code`) sinon |
+| `media.requested` (journal du tour, ajouté APRÈS `turn.completed`) | `job_id`, `kind` (`image`/`speech`), `status`. Le directeur de scène tourne en tâche de fond une fois le tour terminé : il n'est jamais attendu et n'apparaît donc pas dans le flux SSE ; il se relit par `GET /sessions/{id}/turns/{turn_id}` et `GET /sessions/{id}/media[/{job_id}]` (relai de `get_job`, état final mémorisé, fichier chez rpg-media). `media.failed` (`kind`, `code`, `job_id` si le job a été créé ; visibilité `gm`) sinon, y compris quand rpg-media refuse le job EN DIFFÉRÉ (suivi en tâche de fond, voir `docs/media-policy.md`) |
 | `turn.completed` | `turn_id`, `usage` (jetons, coût estimé), `duration_ms` |
 | `error` | enveloppe d'erreur commune (§6) ; le flux se termine |
 
@@ -302,12 +302,12 @@ au MJ, jamais appliquée automatiquement en v1.
 
 Variables : `LLM_PROVIDER` (`openrouter|openai|gemini|fake`),
 `<PROVIDER>_API_KEY`, `MODEL_ROUTER`, `MODEL_ARBITER`, `MODEL_NARRATOR`,
-`MODEL_DIRECTOR`, `MODEL_ARCHITECT`, `MAX_TOKENS_PER_TURN` (défaut 8000),
-`MAX_TOKENS_PER_SESSION` (200000), `MAX_COST_EUR_PER_TURN` (0,10),
+`MODEL_DIRECTOR`, `MODEL_ARCHITECT`, `MAX_TOKENS_PER_TURN` (défaut 60000),
+`MAX_TOKENS_PER_SESSION` (1500000, voir `docs/budget.md`), `MAX_COST_EUR_PER_TURN` (0,10),
 `MAX_COST_EUR_PER_SESSION` (5,00), `RULES_MCP_URL`, `CHARACTERS_MCP_URL`,
 `CODEX_MCP_URL`, `MEDIA_MCP_URL`, `GM_AGENTS_DATABASE_URL`,
 `GM_AGENTS_ENV` (`dev|production`). Les plafonds sont vérifiés avant chaque
-appel LLM ; dépassement → `budget_exceeded`, tour interrompu proprement.
+appel LLM ; dépassement → `budget_exceeded` (+ `scope` turn|session et `unit` tokens|eur dans `details[0]`), tour interrompu proprement.
 
 `LLM_PROVIDER=fake` (dev seulement) branche le **faux fournisseur réactif** (`llm/reactive.py`) : sans clé ni réseau, il
 répond seul et de façon déterministe à chaque agent d'un tour (routeur → `roleplay`/`dialogue`, ou `system`/`question` si le

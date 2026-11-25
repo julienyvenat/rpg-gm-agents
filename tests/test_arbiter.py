@@ -205,13 +205,14 @@ def test_invented_roll_ids_dropped_and_uncited_rolls_still_emitted():
 
 
 def test_no_reroll_shopping_the_tool_refuses_a_second_roll_with_same_reason():
-    s = Setup([read("equipment", "longsword"), roll("1d20+5", "attack"), roll("1d20+5", "attack"),
+    s = Setup([read("equipment", "longsword"), roll("1d20+5", "attack"), roll("1d20+6", "attack"),
                roll("1d20+5", "attack again")],
               out(roll_ids=["r1"], rule_refs=["rules:equipment/longsword"]))
     res, _ = s.go()
     assert [r.reason for r in res.rolls] == ["attack", "attack again"]
     errs = [json.loads(m.content) for m in s.provider.requests[1].messages if m.role == "tool"]
     assert "error" in errs[2] and errs[2]["error"]["reason"] == "duplicate_roll_reason"
+    assert errs[2]["previous_roll"]["roll_id"] == "r0"  # le modèle reçoit le jet déjà fait, pas une erreur muette
 
 
 def test_effect_validation_amount_must_come_from_real_rolls():
@@ -274,6 +275,63 @@ def test_arbiter_cannot_use_other_roles_tools_or_pick_edition():
     assert errs[:2] == ["tool_not_allowed", "tool_not_allowed"] and errs[2] is None
     assert s.world.rules.calls[0]["arguments"]["edition"] == "dnd5e-srd-5.2.1"
     assert not s.world.codex.calls and all(c["tool"] == "get_character" for c in s.world.chars.calls)
+
+
+def _tool_msgs(s):
+    return [json.loads(m.content) for m in s.provider.requests[1].messages if m.role == "tool"]
+
+
+def test_invented_tool_name_is_an_error_for_the_model_and_the_turn_goes_on():
+    """10a : un outil inventé ne fait pas échouer le tour ; le modèle reçoit la liste des outils permis."""
+    s = Setup([("check_inventory", {"who": "x"}), read("equipment", "longsword"), roll("1d20+5", "attack")],
+              out(roll_ids=["r0"], rule_refs=["rules:equipment/longsword"]))
+    res, _ = s.go()
+    first = _tool_msgs(s)[0]["error"]
+    assert first["code"] == "tool_not_allowed" and "roll_dice" in first["message"] and "get_entity" in first["message"]
+    assert "apply_damage" not in first["message"] and "check_inventory" in first["message"]
+    assert res.refused is None and len(res.rolls) == 1  # le tour a continué et abouti
+    assert not s.world.codex.calls and all(c["tool"] == "get_character" for c in s.world.chars.calls)
+
+
+def test_invented_tool_name_is_sanitized_and_never_executed_even_if_it_names_an_engine_tool():
+    evil = "apply_damage<script>" + "x" * 200
+    s = Setup([(evil, {"ident": "x"}), ("create_entity", {"entity": {}})], out(mechanical=False, success=None))
+    s.go()
+    msgs = _tool_msgs(s)
+    assert all(m["error"]["code"] == "tool_not_allowed" for m in msgs[:2])
+    assert "<script>" not in msgs[0]["error"]["message"] and len(msgs[0]["error"]["message"]) < 400
+    assert all(c["tool"] == "get_character" for c in s.world.chars.calls) and not s.world.codex.calls
+    assert not any(t.tool in ("apply_damage", "create_entity") and t.ok for t in s.world.registry.traces)
+
+
+def test_registry_level_unknown_tool_error_lists_allowed_tools_and_is_traced_without_secrets():
+    s = Setup([], out(mechanical=False, success=None))
+    text = run(s.world.registry.call_for_llm("arbiter", "nope_" + "z" * 100, {"token": "sk-SECRET"}, s.ctx))
+    err = json.loads(text)["error"]
+    assert err["code"] == "tool_not_allowed" and "roll_dice" in err["message"] and "sk-SECRET" not in text
+    tr = s.world.registry.traces[-1]
+    assert tr.tool == "<unknown>" and not tr.ok and tr.error_code == "tool_not_allowed" and "SECRET" not in repr(tr)
+
+
+def test_invalid_roll_dice_returns_the_error_to_the_model_which_corrects_it():
+    """10a : roll_dice en validation_error (expression ou arguments) : erreur rendue, pas d'échec du tour."""
+    s = Setup([roll("d20+5", "attaque"), ("roll_dice", {"expression": "1d20"}), roll("1d20+5", "attaque")],
+              out(roll_ids=["r0"], rule_refs=["rules:equipment/longsword"]))
+    res, _ = s.go()
+    errs = [m for m in _tool_msgs(s) if "error" in m]
+    assert errs[0]["error"]["code"] == "validation_error" and "dice expression" in errs[0]["error"]["message"]
+    assert errs[1]["error"]["code"] == "validation_error" and "reason" in errs[1]["error"]["message"]  # forme attendue
+    assert [r.expression for r in res.rolls] == ["1d20+5"] and res.refused != "insufficient_data"
+
+
+def test_endless_unknown_tools_are_bounded_by_max_rounds():
+    s = Setup([("ghost", {})] * 30, out())
+    s.arbiter = Arbiter(s.llm, s.world.registry, max_rounds=3)
+    s.provider.script = [calls(("ghost", {}), ("ghost", {"a": 1})) for _ in range(5)]
+    resolution, events = s.go()
+    assert resolution.refused == 'tool_arguments_invalid'
+    assert resolution.effects == [] and resolution.rolls == []
+    assert len(s.provider.requests) == 2
 
 
 # ---------- application des effets ----------
@@ -383,3 +441,69 @@ def test_real_sized_sheet_keeps_abilities_and_drops_creation_noise():
     assert '"abilities": {"strength": 15, "intelligence": 13}' in prompt and "class/wizard" in prompt and "spell/alarm" in prompt
     assert "PPPP" not in prompt and "SSSS" not in prompt and len(prompt) < 2000
     assert Arbiter._user_prompt(ArbiterRequest("x", "y"), {**sheet, "derived": {"x": "D" * 7000}}) is None  # trop gros : refus
+
+
+def test_citation_without_rules_prefix_is_normalized_but_still_must_have_been_read():
+    s = Setup([read("equipment", "longsword"), roll("1d20", "a")],
+              out(roll_ids=["r0"], rule_refs=["equipment/longsword", "spell/wish"]))
+    res, _ = s.go()
+    assert [c["ref"] for c in res.citations] == ["rules:equipment/longsword"]  # `spell/wish` normalisé mais jamais lu : écarté
+    assert set(res.dropped) == {"ref:rules:spell/wish"}
+
+
+def test_stalled_tools_do_not_hide_an_uncertain_authoritative_roll():
+    from rpg_gm_agents.errors import UpstreamUnavailable
+    class BrokenRoller:
+        rolls=[]
+        failed=False
+        async def roll(self,*args,**kwargs):
+            self.failed=True
+            raise UpstreamUnavailable('Authoritative dice unavailable',reason='table_roll_uncertain')
+    setup=Setup([],out())
+    setup.provider.script=[calls(('roll_dice',{'expression':'1d20','reason':'attack'})),calls(('ghost',{}))]
+    with pytest.raises(UpstreamUnavailable) as error:
+        run(setup.arbiter.resolve(ArbiterRequest(setup.pc,'I attack'),setup.ctx,setup.budget,BrokenRoller()))
+    assert error.value.reason=='table_roll_uncertain'
+
+
+def test_existing_final_json_is_reused_without_repeating_the_model_call():
+    steps=[read("equipment","longsword"),roll("1d20+5","attack"),roll("1d8+3","damage")]
+    final=out(roll_ids=["r0","r1"],rule_refs=["rules:equipment/longsword"],
+              effects=[effect("damage","Gobelin","npc",roll_ids=["r1"],damage_type="slashing")])
+    s=Setup(steps,final)
+    # The model's tool-free response is already valid JSON, no conversion call.
+    s.provider.script=[calls(*steps),final]
+    res,events=s.go()
+    assert len(s.provider.requests)==2
+    assert len(res.rolls)==2 and len(res.effects)==1
+    assert res.effects[0].params['amount']==res.rolls[1].total
+    assert [c['ref'] for c in res.citations]==['rules:equipment/longsword']
+
+
+def test_reused_final_json_cannot_bypass_evidence_validation():
+    final=out(roll_ids=['invented-roll'],rule_refs=['rules:spell/fabricated'],
+              effects=[effect('damage','Gobelin','npc',roll_ids=['invented-roll'])])
+    s=Setup([],final)
+    s.provider.script=[final]
+    res,_=s.go()
+    assert len(s.provider.requests)==1
+    assert not res.effects and not res.citations and not res.rolls
+    assert res.dropped
+
+
+def test_reused_final_json_does_not_bypass_post_response_authorization():
+    final=out(mechanical=False,success=None)
+    s=Setup([],final)
+    revoked=[]
+    async def authorize():
+        if revoked:
+            raise GMError('revoked')
+    def response(request):
+        revoked.append(True)
+        return final
+    s.budget.authorize=authorize
+    s.provider.script=[response]
+    with pytest.raises(GMError,match='revoked'):
+        s.go()
+    assert len(s.provider.requests)==1
+    assert not s.roller.rolls
