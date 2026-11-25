@@ -23,7 +23,8 @@ from rpg_gm_agents.agents.models import Event
 from rpg_gm_agents.agents.narrator import Narrator, NarrationRequest
 from rpg_gm_agents.agents.router import classify
 from rpg_gm_agents.config import Limits, Settings
-from rpg_gm_agents.db import GameSession, Turn, TurnEvent, utcnow
+from rpg_gm_agents.db import GameSession, Turn, TurnEvent, TurnModelSnapshot, utcnow
+from rpg_gm_agents.model_selection import resolve_models
 from rpg_gm_agents.dice import DiceRoller
 from rpg_gm_agents.errors import BudgetExceeded, Conflict, GMError, NotFound
 from rpg_gm_agents.llm.budget import SessionBudget, SessionBudgets
@@ -78,10 +79,11 @@ def visible_to(ev: StoredEvent, viewer_role: str) -> bool:
 
 class TurnService:
     def __init__(self, *, engine, settings: Settings, llm: LLMClient, registry: ToolRegistry, memory: SessionMemory,
-                 arbiter: Arbiter, narrator: Narrator, media=None, budgets: SessionBudgets | None = None, dice_factory=None):
+                 arbiter: Arbiter, narrator: Narrator, media=None, budgets: SessionBudgets | None = None, dice_factory=None, combat=None):
         self.engine, self.settings, self.llm, self.registry = engine, settings, llm, registry
         self.memory, self.arbiter, self.narrator = memory, arbiter, narrator
         self.dice_factory = dice_factory
+        self.combat = combat  # TableCombat | None : démarrage de combat côté table, par le moteur seulement
         self.media = media  # MediaDirector | None : jamais attendu par le tour
         self.budgets = budgets or SessionBudgets()
         self._locks: dict[str, asyncio.Lock] = {}
@@ -262,6 +264,8 @@ class TurnService:
                              input_hash=_hash(req.text))
                     s.add(t)
                     s.flush()
+                    models, choice_version = resolve_models(s, self.settings, game.campaign_ref)
+                    s.add(TurnModelSnapshot(turn_id=t.id, models=models, choice_version=choice_version))
                     if req.command_hash:
                         from rpg_gm_agents.table_bridge import BridgeTurn
                         s.add(BridgeTurn(turn_id=t.id,subject_sub=req.subject_sub,
@@ -309,20 +313,24 @@ class TurnService:
                 sb = self.budgets.get(req.session_id, limits, sess.spent_tokens, sess.spent_eur)
                 data = dict(campaign=sess.campaign_ref, universe=sess.universe_ref, edition=sess.edition_id,
                             seed=sess.seed, pcs=list(sess.character_ids), names=dict(sess.character_names))
+                model_snapshot = s.get(TurnModelSnapshot, turn_id)
             limits_holder["limits"] = limits
             budget = sb.open_turn()
+            budget.models = dict(model_snapshot.models) if model_snapshot else None
             if req.authorize:
                 budget.authorize=lambda:self._authority(req,turn_id)
             state["sb"], state["budget"] = sb, budget
             ctx = CallContext(view="gm" if human else "player", session_id=req.session_id, turn_id=turn_id,
                               campaign_ref=data["campaign"], universe_ref=data["universe"], edition_id=data["edition"],
-                              lang=req.lang, character_ids=frozenset(data["pcs"]), request_id=req.request_id)
+                              lang=req.lang, character_ids=frozenset(data["pcs"]), request_id=req.request_id, read_cache={})
             ctx_holder["ctx"] = ctx
             ctx.authorize=budget.authorize
             roller = self.dice_factory(req.session_id, data["seed"], seq, turn_id, "gm" if human else "public", req.lang) if self.dice_factory else DiceRoller(data["seed"], seq)
             if req.authorize:
                 roller.authorize=lambda:self._authority(req,turn_id)
-            emit(Event("turn.started", {"turn_id": turn_id, "session_id": req.session_id, "mode": req.mode}))
+            emit(Event("turn.started", {"turn_id": turn_id, "session_id": req.session_id, "mode": req.mode,
+                                       "models": budget.models,
+                                       "model_choice_version": model_snapshot.choice_version if model_snapshot else None}))
             actor = character_id(req.actor_ref)
             hist = self.memory.context(req.session_id, ctx.view).lines
             player_intent = await classify(self.llm, req.text, budget, context_lines=hist)
@@ -337,6 +345,8 @@ class TurnService:
             emit(Event("turn.completed", {"turn_id": turn_id, "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)},
                                           "duration_ms": int((time.monotonic() - t0) * 1000)}))
         except GMError as e:
+            if isinstance(e, BudgetExceeded) and e.scope:
+                self._safe(self._budget_detail, emit, e, req)
             self._safe(self._fail, emit, e.code, e.message, e.details, req, type(e).__name__)
         except asyncio.CancelledError:
             state['status']='cancelled'
@@ -397,9 +407,19 @@ class TurnService:
         except GMError as e:
             log_event("memory.compaction_failed", code=e.code, session_id=req.session_id, request_id=req.request_id)
 
+    @staticmethod
+    def _budget_detail(emit, e: BudgetExceeded, req) -> None:
+        """Montants du plafond franchi : jamais côté joueur (le message d'erreur ne nomme que le plafond) ; événement
+        réservé au MJ et ligne de log. Nom d'événement `resolution.warning` (liste blanche du client SSE de rpg-table :
+        un nom inconnu y ferait échouer la lecture du tour)."""
+        data = {"scope": e.scope, "unit": e.unit, "limit": e.limit, "spent": e.spent}
+        emit(Event("resolution.warning", {"code": "budget_exceeded", **data}, "gm"))
+        log_event("budget.exceeded", request_id=req.request_id, session_id=req.session_id, **data)
+
     def _fail(self, emit, code, message, details, req, error_type: str = "") -> None:
         emit(Event("error", {"error": {"code": code, "message": message, "details": details}, "request_id": req.request_id}))
-        log_event("turn.failed", code=code, request_id=req.request_id, session_id=req.session_id, error_type=error_type)
+        log_event("turn.failed", code=code, reason=(details[0].get("code") if details else None), request_id=req.request_id,
+                  session_id=req.session_id, error_type=error_type)
 
     def _finish(self, session_id, turn_id, status, intent, sb, budget) -> None:
         with Session(self.engine) as s:
@@ -413,15 +433,24 @@ class TurnService:
         if sb is not None:
             add_spend(self.engine, session_id, sb)
 
+    async def _scene_context(self, req) -> str:
+        if self.combat is None or req.mode != 'ai_gm':
+            return ""
+        from rpg_gm_agents.table_combat import scene_facts
+        # Projection retains only public names and the combat round, never the
+        # raw GM snapshot, hidden combatants, identifiers or arbitrary metadata.
+        return scene_facts(await self.combat.snapshot(req.session_id), req.lang)
+
     async def _play(self, req, ctx: CallContext, budget, roller, emit, actor: str, names: dict[str, str], intent, sb,
                     state: dict[str, Any]) -> None:
         human = req.mode == "human_gm"
-        scene = ""  # scene_context : fourni par l'intégrateur (hub/table) ; vide tant que ces services n'existent pas
+        scene = await self._scene_context(req) if intent.intent in ('action', 'roleplay') else ""
         nreq = NarrationRequest(actor_name=req.actor_name, player_text=req.text, intent=intent.intent, lang=req.lang,
-                                view=ctx.view, pc_names=names, scene_context=scene)
+                                view=ctx.view, pc_names=names, scene_context=scene, lore_query=intent.target or '')
         if intent.intent == "action":
             res, events = await self.arbiter.resolve(
-                ArbiterRequest(actor, req.text, intent.summary, intent.target, req.lang, scene_context=scene), ctx, budget, roller)
+                ArbiterRequest(actor, req.text, intent.summary, intent.target, req.lang, scene_context=scene),
+                ctx, budget, roller)
             self._checkpoint(req.session_id, sb)
             for ev in events:
                 emit(ev)
@@ -429,11 +458,24 @@ class TurnService:
             applied = await apply_effects(res.effects, self.registry, ctx, mode="human_gm" if human else req.mode,
                 authorize=(lambda:self._authority(req,ctx.turn_id)) if req.authorize else None,on_event=emit)
             nreq.resolution, nreq.effect_events = res, applied
+            if self.combat is not None and req.mode == "ai_gm" and res.starts_combat and not res.refused:
+                # Seul le moteur démarre un combat, en mode MJ IA, sur la déclaration validée de l'arbitre (jamais sur un
+                # ordre de joueur ni en mode MJ humain) ; refus de la table = avertissement MJ, jamais un échec du tour.
+                res.combat = await self.combat.start(
+                    session_id=req.session_id, turn_id=ctx.turn_id, actor_id=actor, pc_ids=ctx.character_ids,
+                    wanted=res.combatants, lang=req.lang, authorize=(lambda: self._authority(req, ctx.turn_id)) if req.authorize else None)
+                if not res.combat["started"]:
+                    emit(Event("resolution.warning", {"code": "combat_not_started", "reason": res.combat["reason"],
+                                                      "unresolved": res.combat["unresolved"]}, "gm"))
         elif intent.intent == "system":
             sheet = await self.registry.call(ENGINE, "get_character", {"ident": actor}, ctx)
             if sheet.ok:
                 nreq.pc_state = {"name": sheet.data.get("name"), "derived": sheet.data.get("derived"),
                                  "state": sheet.data.get("state")}
+        if intent.intent == 'action':
+            # Effects and combat start may have changed the table. Never narrate
+            # the pre-resolution snapshot as if it were still current.
+            nreq.scene_context = await self._scene_context(req)
         narration = await self.narrator.narrate(nreq, ctx, budget)
         await self._authority(req,ctx.turn_id)
         self._checkpoint(req.session_id, sb)
@@ -463,6 +505,8 @@ class TurnService:
         except asyncio.TimeoutError:
             for task in list(self._tasks):
                 task.cancel()
+        if self.media is not None:
+            self.media.cancel_watchers()  # suivi de jobs media : jamais attendu à l'arrêt
 
     async def drain(self) -> None:
         """Attend les tâches de fond (tests, arrêt propre)."""

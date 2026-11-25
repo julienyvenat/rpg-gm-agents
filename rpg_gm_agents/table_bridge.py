@@ -77,6 +77,9 @@ class Authority:
     name: str = ''
 
 
+AUTHORITY_SHEET_FIELDS=('id','owner_sub','campaign_ref','edition_id','universe_ref','name')
+
+
 class TableBridge:
     def __init__(self, services):
         self.s = services
@@ -171,7 +174,11 @@ class TableBridge:
             raise UpstreamUnavailable(reason='hub_unavailable') from None
 
     async def authorize(self, principal, table_id, subject_sub=None, *, need_gm=False,
-                        actor_ref=None, mode=None, expected=None):
+                        actor_ref=None, mode=None, expected=None, sheet_cache=None):
+        """`sheet_cache` (dict propre à UN tour/UNE consultation) dédoublonne la relecture de la fiche du PJ par les gardes
+        d'autorité répétées : seuls les champs d'autorité (propriétaire, campagne, édition, univers, nom) sont gardés, jamais
+        l'état (PV, emplacements), et au plus `auth_sheet_ttl_s` secondes. Le hub (contexte, appartenance, rôle) est relu à
+        chaque garde, sans cache."""
         machine=self.credentials(principal)
         subject=subject_sub if machine else principal.sub
         if not machine and subject_sub is not None:
@@ -200,9 +207,17 @@ class TableBridge:
                 raise NotFound('Not found')
             ctx=CallContext(view='gm',campaign_ref=campaign,universe_ref=data['universe_ref'],
                 edition_id=data['edition_id'],character_ids=frozenset([actor_ref.split('/')[-1]]))
-            result=await self.s.registry.call(ENGINE,'get_character',{'ident':actor_ref.split('/')[-1]},ctx)
+            ttl=self.s.settings.auth_sheet_ttl_s if sheet_cache is not None else 0.0  # settings lus seulement si un cache est fourni
+            hit=sheet_cache.get(actor_ref) if sheet_cache is not None and ttl>0 else None
+            if hit is not None and time.monotonic()-hit[0]<=ttl:
+                sheet=hit[1]
+            else:
+                result=await self.s.registry.call(ENGINE,'get_character_authority',{'ident':actor_ref.split('/')[-1]},ctx)
+                self.credentials(principal)
+                sheet=result.data if result.ok else {}
+                if sheet_cache is not None and ttl>0 and result.ok:
+                    sheet_cache[actor_ref]=(time.monotonic(),{k:sheet[k] for k in AUTHORITY_SHEET_FIELDS if k in sheet})
             self.credentials(principal)
-            sheet=result.data if result.ok else {}
             if (sheet.get('id')!=actor_ref.removeprefix('characters:') or sheet.get('owner_sub')!=owners[actor_ref]
                     or sheet.get('campaign_ref')!=campaign or sheet.get('edition_id')!=data['edition_id']
                     or normalize_universe_ref(sheet.get('universe_ref',''))!=normalize_universe_ref(data['universe_ref'])):

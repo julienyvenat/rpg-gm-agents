@@ -41,3 +41,23 @@ PV/emplacements/états après application, refus propre sans issue inventée, mo
 (narration **et** prompts), aucun code interne cité, intentions du routeur, rappel d'un PNJ après résumé glissant, mêmes jets à graine
 égale, brouillon d'architecte (ids uniques, schéma EntityCreate du codex, contenu actif, indices pour chaque secret, issues reliées).
 Situations suggérées par les revues game-design (concentration, mort à 0 PV, résistances, multi-cibles…) : notes de la tâche 10.
+
+## Validation live
+Première campagne réelle (OpenRouter) : voir [bench-live-validation.md](bench-live-validation.md) (variants : `bench-variants.live.json`).
+
+
+Diagnostic complémentaire : [campagne bornée du 21 octobre](bench-live-validation-2026-10-21.md), interrompue au budget ; ce résultat reste distinct de la mesure historique.
+
+## Campagne live avec budget global
+
+`Variant.limits.max_eur` est une vérification **après** essai. Pour borner la campagne entière, architecte compris :
+
+```bash
+GM_AGENTS_ENV=dev GM_AGENTS_MEDIA=off .venv/bin/python -m rpg_gm_agents.bench.bounded --repeats 5 --max-eur 0.12 --report /chemin/prive/rapport
+```
+
+Les identifiants et tarifs proviennent uniquement de l'environnement existant. Ce banc utilise des MCP en mémoire et un vrai LLM ; il ne remplace pas une partie contre les services réels. Il ne modifie aucune configuration de production. Les rapports enregistrent modèles, tarifs, essais attendus/exécutés, état d'arrêt et coût conservateur sans clé.
+
+Une réservation partagée précède chaque requête : taille UTF8 du payload complet, schéma strict inclus, plus 4096 jetons de marge de protocole et sortie maximale. Cela sur-réserve aux tarifs configurés ; ce compteur ne constitue pas un relevé de facturation indépendant. Les requêtes à tarif inconnu ou sans place suffisante sont refusées. La sortie n'est pas raccourcie à l'approche du plafond pour préserver la comparaison. Une erreur ou annulation en vol consomme le pire cas réservé.
+
+Les répétitions sont alternées entre situations. Codes de sortie : 0 tous les essais PASS ; 1 critères en échec ; 3 campagne interrompue au budget (**INCOMPLET**, aucun PASS global). Les fichiers partiels sont conservés après chaque essai. Ne pas déduire de la réussite d'une partie que les critères qualitatifs de toutes les situations sont validés.

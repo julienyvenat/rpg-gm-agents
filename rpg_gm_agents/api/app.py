@@ -34,11 +34,13 @@ def create_app(services=None) -> FastAPI:
                   openapi_url="/api/openapi.json", lifespan=lifespan)
     holder["app"] = app
     app.state.mcp = mcp
-    install_errors(app)
     from rpg_gm_agents.api.routes import build_router
     from rpg_gm_agents.services import build_services
     app.state.services = services or build_services()
     app.include_router(build_router(app.state.services))
+    from rpg_gm_agents.character_proposals import register_character_proposals
+    register_character_proposals(app, app.state.services)
+    install_errors(app)
 
     @app.get("/healthz", include_in_schema=False)
     def healthz():

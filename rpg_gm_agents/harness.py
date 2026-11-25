@@ -32,7 +32,9 @@ async def play_script(script: dict[str, Any], services, character_ids: list[str]
         g = GameSession(campaign_ref=script.get("campaign_ref", "campaign/harness"),
                         universe_ref=universe_ref,
                         edition_id=script.get("edition_id", "dnd5e-srd-5.2.1"), owner_sub="user/harness",
-                        lang=script.get("lang", "en"), character_ids=character_ids,
+                        lang=script.get("lang", "en"),
+                        budget_tokens=services.settings.limits.max_tokens_per_session,
+                        budget_eur=services.settings.limits.max_eur_per_session, character_ids=character_ids,
                         character_names=dict(zip(character_ids, names)))
         if script.get("seed"):
             g.seed = str(script["seed"])

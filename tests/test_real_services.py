@@ -145,6 +145,13 @@ def test_full_ai_turn_against_real_mcp_servers(stack, tmp_path, monkeypatch):
                 if job.ok and job.data.get("status") in ("done", "failed"):
                     break
             await asyncio.sleep(0.25)
+        # le suivi de fond règle la ligne : on attend sa fin (condition, pas durée) puis l'état final, borné
+        for _ in range(40):
+            await svc.turns.media.drain_watchers()
+            with Session(svc.engine) as ses:
+                if ses.exec(select(MediaRequest).order_by(MediaRequest.id)).first().status != "queued":
+                    break
+            await asyncio.sleep(0.25)
         return before, transcript, after, media, job
 
     before, transcript, after, media, job = asyncio.run(scenario())
@@ -203,7 +210,7 @@ def test_full_ai_turn_against_real_mcp_servers(stack, tmp_path, monkeypatch):
     assert media and media[0]["kind"] == "image" and media[0]["job_id"].startswith("job/")
     assert job.ok and job.data["status"] == "done" and job.data["asset_ids"], job
     with Session(svc.engine) as ses:
-        assert [m.status for m in ses.exec(select(MediaRequest).order_by(MediaRequest.id))] == ["queued", "skipped"]
+        assert [m.status for m in ses.exec(select(MediaRequest).order_by(MediaRequest.id))] == ["done", "skipped"]  # job réel terminé -> ligne réglée par le suivi (point 12)
 
     # traces : chaque service réel a été appelé avec succès (jeton du hub par audience) ; échecs attendus = vue joueur codex
     seen = {(t.service, t.tool) for t in svc.registry.traces if t.ok}
@@ -256,3 +263,151 @@ def test_cli_play_runs_against_real_servers(stack, tmp_path):
     events = json.loads(r.stdout)[0]["events"]
     assert [e["event"] for e in events] == ["turn.started", "intent", "narration", "turn.completed"]
     assert events[2]["data"]["text"] == "Noted."
+
+
+def _codex_serves_player_projection(s: Stack, svc) -> bool:
+    """Le vrai codex accepte-t-il l'argument `view` (proposition « vue joueur » de docs/player-view-codex.md) ?"""
+    async def probe():
+        tok = await svc.tokens.token("rpg-codex", ["codex:read"])
+        return await HttpMcpBackend(s.urls["codex"] + "/mcp").call(
+            "get_location", {"universe_id": "universe/aria", "location_id": "location/rusty-flagon", "view": "player",
+                             "campaign_ref": s.hub["campaign_id"]}, token=tok, request_id=str(uuid.uuid4()))
+    r = asyncio.run(probe())
+    return r.ok
+
+
+def test_player_turn_reads_lore_through_codex_player_projection(stack, tmp_path, monkeypatch):
+    """Tour joueur (vue `player`) avec lecture du VRAI lore : le codex projette lui-même la vue joueur de la campagne.
+
+    Nécessite la proposition codex (argument `view="player"`, voir docs/player-view-codex.md) : ignoré tant que le codex
+    déployé ne la porte pas (le test 1 prouve alors le refus fermé `player_view_unavailable`)."""
+    s = stack
+    monkeypatch.setenv("GM_AGENTS_DATABASE_URL", "sqlite:///" + str(tmp_path / "gm.sqlite"))
+    env = real_env(s, tmp_path / "gm.sqlite") | {"GM_AGENTS_CODEX_PLAYER_VIEW": "projection", "GM_AGENTS_MEDIA": "off"}
+    script = script_for(s)
+    script["turns"] = [{"actor": 0, "text": "I look around the tavern and ask about the cellar."}]
+    script["llm"] = [
+        {"intent": "roleplay", "summary": "looks around", "target": None, "action_type": "dialogue"},
+        calls(("get_location", {"location_id": "location/rusty-flagon"}),
+              ("get_location", {"location_id": "location/hidden-vault"}), ("search_lore", {"q": "tavern"})),
+        "Smoke hangs over the Rusty Flagon and sailors drink ale.",
+    ]
+    svc, ids, names = harness.real_services(script, env)
+    if not _codex_serves_player_projection(s, svc):
+        pytest.skip("le codex déployé ne sert pas la projection joueur (proposition non appliquée)")
+    transcript = asyncio.run(harness.play_script(script, svc, ids, names))
+    events = [e for t in transcript for e in t["events"]]
+    assert [e["event"] for e in events][-1] == "turn.completed"
+    assert all(e["data"]["visibility"] == "all" for e in events if e["event"] == "narration")
+    provider = svc.llm.provider
+    lore = tool_messages(provider, "get_location")
+    assert any("Rusty Flagon" in m and "error" not in m[:40] for m in lore), lore  # le lore public révélé atteint le narrateur
+    assert any("not_found" in m for m in lore if "Rusty Flagon" not in m)  # le lieu MJ n'existe pas pour les joueurs
+    assert any("Rusty" in m for m in tool_messages(provider, "search_lore"))
+    everything = json.dumps([[m.content for m in r.messages] for r in provider.requests])
+    assert SECRET not in everything and "stolen crown" not in everything and "field_visibility" not in everything
+    assert not [t for t in svc.registry.traces if t.tool in ("get_location", "search_lore") and t.error_code == "player_view_unavailable"]
+
+
+def test_architect_publishes_draft_into_real_codex_with_user_token(stack, tmp_path, monkeypatch):
+    """Architecte (fournisseur factice, brouillon de référence) -> brouillon relu -> publication dans le VRAI codex avec le jeton
+    UTILISATEUR (create_entity puis update_entity des liens de scènes) ; tout est `gm` (brouillon), invisible des joueurs."""
+    from rpg_gm_agents.architect_service import ArchitectService
+    from rpg_gm_agents.bench.architect_gold import gold
+
+    s = stack
+    monkeypatch.setenv("GM_AGENTS_DATABASE_URL", "sqlite:///" + str(tmp_path / "gm.sqlite"))
+    env = real_env(s, tmp_path / "gm.sqlite") | {"GM_AGENTS_MEDIA": "off"}
+    script = script_for(s)
+    script["llm"] = [gold()]
+    svc, _, _ = harness.real_services(script, env)
+    architect = ArchitectService(svc)
+    admin, cid = s.hub["admin"], s.hub["campaign_id"]
+
+    async def go():
+        job = architect.start(sub=admin, campaign_ref=cid, universe_ref=s.seed["universe"], edition_id=EDITION, lang="en",
+                              size="medium", instruction="Une côte brumeuse")
+        await architect.drain()
+        ready = architect.load(job.id, admin)
+        assert ready.status == "ready", (ready.status, ready.error_code)
+        service_token = await svc.tokens.token("rpg-codex", ["codex:read"])
+        refused = await HttpMcpBackend(s.urls["codex"] + "/mcp").call(  # le jeton de SERVICE n'a pas codex:write
+            "create_entity", {"universe_id": "universe/aria", "campaign_ref": cid, "entity": {}}, token=service_token,
+            request_id=str(uuid.uuid4()))
+        out = await architect.publish(job.id, admin, s.user_token("admin", "codex"), architect.draft_hash(ready.draft))
+        return job.id, out, refused
+
+    jid, out, refused = asyncio.run(go())
+    assert not refused.ok
+    assert out["status"] == "published" and len(out["created"]) >= 12
+    tok = s.user_token("admin", "codex")
+    page = s.api("codex", "GET", "/api/v1/universes/aria/entities", tok, params={"campaign_ref": cid, "limit": 200, "tags": "ai-draft"}).json()
+    items = page["items"]
+    assert page["total"] == len(out["created"]) and {i["id"] for i in items} == set(out["created"])
+    assert all(i["visibility"] == "gm" and "ai-draft" in i["tags"] for i in items)
+    types = {i["type"] for i in items}
+    assert {"lore", "location", "faction", "npc", "scenario", "act", "scene", "encounter", "clue"} <= types
+    scenes = [i for i in items if i["type"] == "scene"]
+    assert any(issue.get("next_scene_id") for sc in scenes for issue in sc["data"].get("issues", []))  # liens posés par update_entity
+    npc = next(i for i in items if i["type"] == "npc" and i["data"].get("stat_block"))
+    assert npc["data"]["stat_block"]["base"]["ref"].startswith("rules:monster/")  # base_monster validé chez le vrai rules
+    secrets = [i for i in items if "gm-secret" in i["tags"]]
+    assert secrets and all(i["type"] == "lore" for i in secrets)
+    # aucune entité de brouillon n'est visible d'un joueur de la campagne
+    preview = s.api("codex", "GET", "/api/v1/universes/aria/preview-player", tok, params={"campaign_ref": cid}).json()
+    assert not {e["id"] for e in preview["entities"]} & set(out["created"])
+    with Session(svc.engine) as ses:
+        from rpg_gm_agents.db import GenerationJob
+        assert ses.get(GenerationJob, jid).status == "published"
+
+
+def _sse(text: str) -> list[dict]:
+    out = []
+    for block in text.strip().split("\n\n"):
+        if block.strip():
+            fields = dict(line.split(": ", 1) for line in block.split("\n"))
+            out.append({"event": fields["event"], "data": json.loads(fields["data"])})
+    return out
+
+
+def test_api_layer_with_real_hub_user_jwt_membership_and_characters(stack, tmp_path, monkeypatch):
+    """Couche API complète : JWT UTILISATEUR émis par le vrai hub (JWKS du hub), appartenance COURANTE via `identity/check` avec le
+    grant `rpg-hub:hub:membership` du client gm-agents, propriété du PJ vérifiée chez le vrai characters."""
+    from fastapi.testclient import TestClient
+
+    from rpg_gm_agents.api.app import create_app
+    from rpg_gm_agents.mcp_clients.tokens import unverified_claims
+
+    s = stack
+    monkeypatch.setenv("GM_AGENTS_DATABASE_URL", "sqlite:///" + str(tmp_path / "gm.sqlite"))
+    env = real_env(s, tmp_path / "gm.sqlite") | {"GM_AGENTS_MEDIA": "off"}
+    script = script_for(s)
+    script["llm"] = [{"intent": "roleplay", "summary": "greets", "target": None, "action_type": "dialogue"},
+                     "The innkeeper nods at Elarion."]
+    svc, ids, _ = harness.real_services(script, env)
+    cid, ref = s.hub["campaign_id"], "characters:character/" + s.seed["character_id"]
+    gm_jwt, alice_jwt = s.user_token("admin", "gm-agents"), s.user_token("alice", "gm-agents")
+    scopes = set(unverified_claims(gm_jwt)["scope"])
+    assert scopes and all(x.startswith("gm-agents:") for x in scopes), scopes  # vocabulaire réellement émis par le hub
+    H = lambda t: {"Authorization": "Bearer " + t}  # noqa: E731
+    with TestClient(create_app(svc)) as client:
+        body = {"campaign_ref": cid, "universe_ref": s.seed["universe"], "edition_id": EDITION, "character_refs": [ref], "lang": "en"}
+        assert client.post("/api/v1/sessions", json=body).status_code == 401  # sans jeton
+        assert client.post("/api/v1/sessions", json=body, headers=H(s.user_token("alice", "rules"))).status_code == 401  # mauvaise audience
+        assert client.post("/api/v1/sessions", json=body, headers=H(alice_jwt)).status_code == 403  # joueur : pas de session
+        created = client.post("/api/v1/sessions", json=body, headers=H(gm_jwt))
+        assert created.status_code == 201, created.text  # MJ : appartenance courante confirmée par le vrai hub
+        sid = created.json()["id"]
+        turn = {"actor": {"character_ref": ref, "name": "Elarion"}, "text": "I greet the innkeeper.", "operation_id": str(uuid.uuid4())}
+        no_tok = client.post(f"/api/v1/sessions/{sid}/turns", json=turn, headers=H(alice_jwt))
+        assert no_tok.status_code == 404  # le PJ n'est prouvé ni par le JWT ni par un jeton characters : on ne confirme rien
+        ok = client.post(f"/api/v1/sessions/{sid}/turns", json=turn,
+                         headers=H(alice_jwt) | {"X-Characters-Token": s.user_token("alice", "characters")})
+        assert ok.status_code == 200, ok.text
+        events = _sse(ok.text)
+        assert [e["event"] for e in events][-1] == "turn.completed" and any(e["event"] == "narration" for e in events)
+        # le joueur exclu de la campagne perd l'accès immédiatement (hub = source de vérité, pas les claims du jeton)
+        assert s.hub_cmd(op="exclude_alice") == {"ok": True}
+        again = client.post(f"/api/v1/sessions/{sid}/turns", json=turn | {"operation_id": str(uuid.uuid4())},
+                            headers=H(alice_jwt) | {"X-Characters-Token": s.user_token("alice", "characters")})
+        assert again.status_code in (403, 404), again.status_code

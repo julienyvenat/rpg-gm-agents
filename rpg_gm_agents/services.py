@@ -9,6 +9,7 @@ from sqlmodel import Session
 
 from rpg_gm_agents.agents.arbiter import Arbiter, register_dice_tool
 from rpg_gm_agents.agents.director import MediaDirector
+from rpg_gm_agents.table_combat import TableCombat
 from rpg_gm_agents.agents.narrator import Narrator
 from rpg_gm_agents.auth import Authenticator, HubMembership, StaticMembership, make_jwks_cache
 from rpg_gm_agents.config import Settings
@@ -91,7 +92,8 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
             s.commit()
 
     registry = ToolRegistry(backends, tokens, trace_sink=sink,
-                            enable_planned=bool(e.get("GM_AGENTS_ENABLE_PLANNED_TOOLS")) if enable_planned is None else enable_planned)
+                            enable_planned=bool(e.get("GM_AGENTS_ENABLE_PLANNED_TOOLS")) if enable_planned is None else enable_planned,
+                            codex_player_projection=e.get("GM_AGENTS_CODEX_PLAYER_VIEW", "") == "projection")
     register_dice_tool(registry)
     memory = SessionMemory(engine)
     arbiter, narrator = Arbiter(llm, registry), Narrator(llm, registry, memory)
@@ -101,7 +103,8 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     register_mode_tool(registry, table)
     register_private_tools(registry, table)
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
-                        arbiter=arbiter, narrator=narrator, media=media, budgets=budgets, dice_factory=table.roller)
+                        arbiter=arbiter, narrator=narrator, media=media, budgets=budgets, dice_factory=table.roller,
+                        combat=TableCombat(table))
     turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
     _recover_jobs(engine)
     return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets, table)

@@ -4,6 +4,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional, Protocol
 
+# Provider token counts must fit a bounded integer, including before cost math.
+MAX_REPORTED_TOKENS = 2**31 - 1
+
+
+def valid_token_count(value: Any) -> bool:
+    return type(value) is int and 0 <= value <= MAX_REPORTED_TOKENS
+
 
 @dataclass
 class ToolCall:
@@ -36,6 +43,10 @@ class Usage:
     @property
     def total(self) -> int:
         return self.input_tokens + self.output_tokens
+
+    def valid(self) -> bool:
+        return (valid_token_count(self.input_tokens) and valid_token_count(self.output_tokens)
+                and self.total > 0)
 
     def __iadd__(self, other: "Usage") -> "Usage":
         self.input_tokens += other.input_tokens

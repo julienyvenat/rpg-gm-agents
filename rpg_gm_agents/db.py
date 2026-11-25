@@ -11,6 +11,7 @@ from sqlalchemy import JSON, Column, UniqueConstraint, event, update
 from sqlmodel import Field, SQLModel, create_engine
 
 from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.config import Limits
 
 
 def utcnow() -> datetime:
@@ -33,8 +34,8 @@ class GameSession(SQLModel, table=True):
     character_ids: list[str] = Field(default_factory=list, sa_column=Column(JSON))  # PJ de la session (UUID)
     character_names: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))
     lang: str = "en"
-    budget_tokens: int = 200_000
-    budget_eur: float = 5.0
+    budget_tokens: int = Limits().max_tokens_per_session  # = Limits.max_tokens_per_session (docs/budget.md) ; la session le fixe à la création
+    budget_eur: float = Limits().max_eur_per_session
     spent_tokens: int = 0
     spent_eur: float = 0.0
     consult_seq: int = 0  # compteur atomique des consultations (espace de jets et identifiants)
@@ -54,6 +55,20 @@ class Turn(SQLModel, table=True):
     status: str = "running"  # running | completed | failed
     usage: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class CampaignModelChoice(SQLModel, table=True):
+    __tablename__ = 'campaign_model_choice'
+    campaign_ref: str = Field(primary_key=True)
+    model_id: Optional[str] = None
+    version: int = 0
+
+
+class TurnModelSnapshot(SQLModel, table=True):
+    __tablename__ = 'turn_model_snapshot'
+    turn_id: str = Field(primary_key=True, foreign_key='turn.id')
+    models: dict[str, str] = Field(sa_column=Column(JSON, nullable=False))
+    choice_version: int = 0
 
 
 class TurnEvent(SQLModel, table=True):

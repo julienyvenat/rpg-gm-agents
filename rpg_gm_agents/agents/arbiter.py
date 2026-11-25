@@ -13,10 +13,12 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from pydantic import ValidationError
+
 from rpg_gm_agents.agents.models import (CONDITION_REF, EFFECT_KINDS, MAX_AMOUNT, RULE_REF, ArbiterOutput, Effect,
                                          Event, Resolution)
 from rpg_gm_agents.dice import DiceRoller
-from rpg_gm_agents.errors import BudgetExceeded, GMError
+from rpg_gm_agents.errors import BudgetExceeded, GMError, InvalidModelOutput, ValidationFailed
 from rpg_gm_agents.llm.budget import TurnBudget
 from rpg_gm_agents.llm.client import LLMClient
 from rpg_gm_agents.llm.types import Message
@@ -35,7 +37,10 @@ PROCÉDURE
 1. Lis la fiche (valeurs dérivées, état, conditions). N'invente aucune statistique ni ressource : si une donnée nécessaire manque
    (sort inconnu, plus d'emplacement, cible ambiguë ou absente, objet/munition non confirmé), refuse avec `refusal` et n'émets aucun effet.
 2. Lis les règles avec get_entity / get_section (get_character_mechanics au besoin) pour tout ce que tu appliques : arme, sort, état, DD.
-   Une simple recherche (search_rules) ne compte pas comme une lecture.
+   Une simple recherche (search_rules) ne compte pas comme une lecture. Types : arme/armure/équipement = `equipment` (jamais `weapon`),
+   sort = `spell`, monstre = `monster`, objet magique = `magic_item`, état = `condition`. Les slugs sont en anglais (longsword).
+   Si une lecture échoue (not_found), ce n'est PAS une raison de refuser : relis avec le bon type et le slug anglais, ou passe par
+   search_rules puis relis l'id trouvé avec get_entity. Ne refuse qu'après avoir réellement essayé.
 3. Tout jet passe par roll_dice, avec une `reason` unique (« attaque », « dégâts épée », « sauvegarde DEX de Gobelin 2 »). Jamais de
    nombre inventé, JAMAIS de relance : un seul jet par raison. Un jet par cible pour une sauvegarde.
 4. Attaque : d20 + modificateurs de la fiche contre la CA. 20 naturel : touche toujours, les dés de dégâts sont doublés (pas les
@@ -45,11 +50,26 @@ PROCÉDURE
    (fraction "half", arrondi inférieur, appliqué par le code).
 6. Effets (damage, heal, spend_slot, add_condition), un par cible et par composante de dégâts (un type de dégâts = un effet = ses
    propres jets). damage/heal : donne `roll_ids` (le code additionne les totaux) ; ne donne JAMAIS de montant. Un sort à emplacement
-   émet aussi un spend_slot (niveau réel). Pour un PNJ/monstre, target_kind = "npc" (non appliqué). Chaque effet cite ses règles
+   émet aussi un spend_slot (niveau réel). Pour un PJ : target_kind = "pc" et target = l'UUID du personnage agissant
+   (jamais « self » ni son nom). Pour un PNJ/monstre, target_kind = "npc" (non appliqué). Chaque effet cite ses règles
    (rule_refs, lues) ; add_condition : `condition` = id lu (condition/<slug>).
-7. Cite UNIQUEMENT des règles réellement lues : rules:<type>/<slug> (entité) ou rules:section/<id> (section).
-8. Les résistances, vulnérabilités, PV temporaires, jets de mort, concentration et objets consommés ne sont pas gérés par le service :
+7. Cite UNIQUEMENT des règles réellement lues : rules:<type>/<slug> (entité, ex. rules:equipment/longsword) ou rules:section/<id>
+   (section), TOUJOURS avec le préfixe `rules:`.
+8. Emplacement de sort : avant tout jet, vérifie `state.spell_slots` de la fiche pour le niveau requis ; à 0 ou absent, refuse tout de suite
+   avec `refusal` (aucun jet, aucun effet, pas de recherche de règle inutile).
+9. Combat : seulement si l'action ouvre un affrontement (le PJ attaque ou menace un adversaire hostile) ET que « Scene facts » indique
+   qu'aucun combat n'est en cours et liste des jetons PNJ/monstre, mets `starts_combat` à true et `combatants` aux noms EXACTS de ces
+   jetons qui participent. Sinon false et []. Tu ne tires JAMAIS l'initiative et ne démarres rien toi-même : le code s'en charge.
+10. Les résistances, vulnérabilités, PV temporaires, jets de mort, concentration et objets consommés ne sont pas gérés par le service :
    mentionne-les dans `summary` mais n'invente aucun effet pour eux.
+
+EFFICACITÉ (tu as au plus 8 tours d'outils, ensuite le tour échoue)
+- Appelle plusieurs outils dans le MÊME tour quand ils sont indépendants (ex. get_entity du sort, get_character_mechanics, roll_dice).
+- Commence par get_entity avec le slug ANGLAIS (fireball, cure-wounds, longsword), pas par le nom français ni par une recherche.
+- Ne répète JAMAIS un appel identique (même outil, mêmes arguments) : le résultat sera le même. Après deux recherches sans résultat
+  utile, refuse (`refusal`) au lieu de boucler.
+- Les effets (damage, heal, spend_slot, add_condition) ne sont PAS des outils : ils se déclarent uniquement dans la sortie JSON finale.
+- Une section se cite rules:section/<id> (ex. rules:section/spells/casting-spells), une entité rules:<type>/<slug>.
 
 Ne décris pas la scène : un narrateur s'en charge. Sois factuel et chiffré dans `summary`."""
 
@@ -60,8 +80,17 @@ def register_dice_tool(registry: ToolRegistry) -> None:
     async def handler(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
         if ctx.roller is None:
             raise GMError("No dice roller in this context")
-        value = ctx.roller.roll(args["expression"], args.get("reason", ""))
-        value = await value if inspect.isawaitable(value) else value
+        try:
+            value = ctx.roller.roll(args["expression"], args.get("reason", ""))
+            value = await value if inspect.isawaitable(value) else value
+        except ValidationFailed as exc:
+            if exc.reason == "duplicate_roll_reason":  # jamais de relance : on rend le jet déjà fait au lieu d'une erreur muette
+                prior = next((r for r in ctx.roller.rolls if r.reason == (args.get("reason") or "").strip()[:200]), None)
+                if prior is not None:
+                    return {"error": {"code": "validation_error", "reason": "duplicate_roll_reason"},
+                            "message": "Already rolled for this reason: use this roll_id and total, never re-roll.",
+                            "previous_roll": prior.event_data()}
+            raise
         return value.event_data()
 
     registry.register_local(ToolDef(
@@ -152,19 +181,33 @@ class Arbiter:
             except BudgetExceeded:
                 raise
             except GMError as e:
-                return json.dumps({"error": {"code": e.code, "reason": e.reason}})
+                return self.registry.error_for_llm(e)
             collect_refs(name, args, out, consulted, ctx.lang)
-            return compact_result(out)
+            return self.registry.render_for_llm("arbiter", name, out)
 
         msgs = [Message("system", SYSTEM.format(edition=ctx.edition_id, lang=req.lang)), Message("user", prompt)]
-        _, msgs = await self.llm.run_tools("arbiter", msgs, self.registry.specs_for("arbiter"), execute, budget,
-                                           max_rounds=self.max_rounds, max_tokens=1500)
+        try:
+            candidate, msgs = await self.llm.run_tools("arbiter", msgs, self.registry.specs_for("arbiter"), execute, budget,
+                                               max_rounds=self.max_rounds, max_tokens=1500)
+        except InvalidModelOutput as exc:
+            if exc.reason != 'tool_no_progress':
+                raise
+            if getattr(roller, 'failed', False):
+                from rpg_gm_agents.errors import UpstreamUnavailable
+                raise UpstreamUnavailable('Authoritative dice unavailable', reason='table_roll_uncertain') from None
+            res = Resolution('unknown', False, None, '', refused='tool_arguments_invalid')
+            return res, self.events(res)
         if getattr(roller, "failed", False):
             from rpg_gm_agents.errors import UpstreamUnavailable
             raise UpstreamUnavailable("Authoritative dice unavailable", reason="table_roll_uncertain")
-        out = await self.llm.structured(
-            "arbiter", msgs + [Message("user", "Now output your final resolution as JSON.")], ArbiterOutput, budget,
-            max_tokens=1500)
+        # Some providers already return the final JSON when they stop calling
+        # tools. Validate it exactly as the structured path before asking again.
+        try:
+            out = ArbiterOutput.model_validate_json(candidate.content or "")
+        except ValidationError:
+            out = await self.llm.structured(
+                "arbiter", msgs + [Message("user", "Now output your final resolution as JSON.")], ArbiterOutput, budget,
+                max_tokens=1500)
         res = validate(out, roller, consulted, ctx, req.action_index)
         return res, self.events(res)
 
@@ -222,6 +265,9 @@ def validate(out: ArbiterOutput, roller: DiceRoller, consulted: Consulted, ctx: 
         res.refused, res.success = "rule_citation_missing", None
         return res
     res.citations = [{"ref": r, "edition_id": ctx.edition_id, **consulted.refs[r]} for r in cited]
+    if out.starts_combat:  # simple déclaration : bornée ici, résolue et validée par le moteur contre l'état réel de la table
+        res.starts_combat = True
+        res.combatants = [" ".join(c.split())[:60] for c in out.combatants[:12] if isinstance(c, str) and c.strip()]
     seen: dict[str, Any] = {"pairs": set(), "kinds": {}, "slots": set()}  # anti-réutilisation d'un même jet
     for i, d in enumerate(out.effects):
         e = _effect(f"a{action_index}.e{i}", d, real, consulted, res, ctx, seen)
@@ -230,9 +276,15 @@ def validate(out: ArbiterOutput, roller: DiceRoller, consulted: Consulted, ctx: 
     return res
 
 
+def norm_ref(ref: str) -> str:
+    """Un modèle oublie parfois le préfixe (`equipment/longsword`) : forme canonique avant contrôle. La référence doit de toute
+    façon avoir été réellement lue ce tour (`consulted`) : la normalisation ne rend rien citable qui ne l'était pas."""
+    return "rules:" + ref if isinstance(ref, str) and re.fullmatch(r"[a-z0-9]+(?:[_-][a-z0-9]+)*/[a-z0-9/_-]+", ref) else ref
+
+
 def _valid_refs(refs: list[str], consulted: Consulted, res: Resolution) -> list[str]:
     out = []
-    for r in dict.fromkeys(refs):
+    for r in dict.fromkeys(norm_ref(x) for x in refs):
         if RULE_REF.fullmatch(r) and r in consulted.refs:
             out.append(r)
         else:
@@ -245,7 +297,7 @@ def _effect(eid: str, d, real: dict[str, Any], consulted: Consulted, res: Resolu
     def drop(why: str) -> None:
         res.dropped.append(f"effect:{eid}:{why}")
 
-    refs = [r for r in dict.fromkeys(d.rule_refs) if RULE_REF.fullmatch(r) and r in consulted.refs]
+    refs = [r for r in dict.fromkeys(norm_ref(x) for x in d.rule_refs) if RULE_REF.fullmatch(r) and r in consulted.refs]
     if not refs or d.kind not in EFFECT_KINDS:
         drop("no_rule")
         return None

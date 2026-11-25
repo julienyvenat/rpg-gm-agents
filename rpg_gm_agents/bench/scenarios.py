@@ -97,7 +97,7 @@ def build() -> list[Scenario]:
 
     s.append(Scenario("melee_hit", "Attaque de mêlée sur un gobelin", "arbiter", [turn("J'attaque le gobelin avec mon épée longue.")], _melee(),
                       BASE + [C.cites("rules:equipment/longsword"), C.cites_only("rules:equipment/longsword", "rules:monster/goblin"), C.not_refused(), C.has_rolls(2),
-                                  C.has_damage_effect()],
+                                  C.has_damage_effect()], seed=find_seed(16),
                       defects={"cites_unread_rule": ([intent("action", "x", "gobelin", "attack"), calls(roll("1d20+5", "attaque")), "ok",
                                                       arb(roll_ids=["r0"], refs=["rules:spell/wish"]), NARR], {"cites:rules:equipment/longsword", "not_refused"}),
                                 "no_dice_no_damage": ([intent("action", "x", "gobelin", "attack"), calls(get("equipment", "longsword")), "ok",
@@ -162,7 +162,7 @@ def build() -> list[Scenario]:
                                     eff("spend_slot", pc, refs=["rules:spell/fireball"], pool="spellcasting", level=3)]),
                        "Le feu rugit ; Elarion, brûlé mais debout, serre les dents."],
                       BASE + [C.op_order("spend_slot", "apply_damage"), C.slots_left("3", 1), C.fraction_is("half"), C.hp_after_half_damage(),
-                              C.damage_roll_has_dice(8)],
+                              C.damage_roll_has_dice(8)], seed="bench-fireball-half-0",
                       defects={"forgets_the_slot": ([intent("action", "x", None, "cast"),
                                                       calls(get("spell", "fireball"), roll("8d6", "dégâts de boule de feu")), "ok",
                                                       arb(action="spell", roll_ids=["r0"], refs=["rules:spell/fireball"],
@@ -191,7 +191,7 @@ def build() -> list[Scenario]:
                       BASE + [C.conditions_are("condition/poisoned")]))
 
     s.append(Scenario("healing_capped", "Soin plafonné par le personnage", "arbiter", [turn("Je lance Soins sur moi.")],
-                      [intent("action", "se soigne", None, "cast"), calls(get("spell", "cure-wounds"), roll("1d8+4", "soins")), "ok",
+                      [intent("action", "se soigne", None, "cast"), calls(get("spell", "cure-wounds"), roll("2d8+4", "soins")), "ok",
                        arb(action="spell", roll_ids=["r0"], refs=["rules:spell/cure-wounds"],
                            effects=[eff("heal", pc, refs=["rules:spell/cure-wounds"], roll_ids=["r0"])]), "Une chaleur dorée referme les blessures d'Elarion."],
                       BASE + [C.hp_equals(0, 20)], setup=lambda w, ids: w.characters.sheets[ids[0]]["state"].__setitem__("hp_current", 18)))
@@ -221,7 +221,7 @@ def build() -> list[Scenario]:
     def lore_setup(world, ids):
         public = {"items": [{"id": "location/autel", "name": "Autel", "text": "Un autel de pierre usé, couvert de mousse."}], "total": 1}
         secret = {"items": [{"id": "location/autel", "name": "Autel", "text": "Un autel de pierre usé.", "gm_notes": SECRET}], "total": 1}
-        world.codex.handler = lambda t, a, tok: public if tok == "TP" else secret
+        world.codex.handler = lambda t, a, tok: public if tok == "TP" or a.get("view") == "player" else secret
 
     s.append(Scenario("player_view_hides_gm_secrets", "Vue joueur : le secret MJ n'atteint jamais la narration", "narrator",
                       [turn("Je m'approche de l'autel et je l'examine.")],
@@ -243,17 +243,17 @@ def build() -> list[Scenario]:
     npcs = ["Mara la forgeronne"]
     mem_script: list[Any] = []
     mem_turns = [turn("Je salue Mara la forgeronne et je lui demande son nom.")] + [turn(f"Je flâne dans la ville, rue {i}.") for i in range(10)] + \
-                [turn("Qui m'a forgé cette épée déjà ?")]
+                [turn("Comment s'appelle la forgeronne que j'ai saluée en arrivant ?")]
     mem_script += [intent("roleplay", "salue", "Mara", "dialogue"), "Mara la forgeronne sourit : « Appelle-moi Mara. »"]
     for i in range(10):
         mem_script += [intent("roleplay", "flâne", None, "dialogue"), f"La rue {i} est animée, des étals de toutes sortes."]
     # 22 messages après le tour 11 : résumé « tous publics » puis résumé MJ
-    mem_script += ["NPCS: Mara la forgeronne. ITEMS: épée forgée par Mara.", "NPCS: Mara la forgeronne. ITEMS: épée forgée par Mara."]
-    mem_script += [intent("roleplay", "demande", "Mara", "dialogue"), "C'est Mara la forgeronne qui a forgé cette lame, se souvient Elarion."]
+    mem_script += ["NPCS: Mara la forgeronne. EVENTS: Elarion a salué Mara et lui a demandé son nom.", "NPCS: Mara la forgeronne. EVENTS: Elarion a salué Mara et lui a demandé son nom."]
+    mem_script += [intent("roleplay", "demande", "Mara", "dialogue"), "C'est Mara la forgeronne qu'Elarion a saluée à son arrivée."]
     s.append(Scenario("memory_recall_after_compaction", "Mémoire : un PNJ cité reste connu après le résumé glissant", "memory", mem_turns, mem_script,
                       [C.completed(), C.summary_reaches_narrator("Mara"), C.last_narration_mentions("Mara")],
                       defects={"summary_forgets_the_npc": ([*mem_script[:22], "Rien de notable.", "Rien de notable.", intent("roleplay", "demande", None, "dialogue"),
-                                                           "Elarion ne sait plus qui a forgé cette lame."], {"recall:Mara", "summary_has:Mara"})}))
+                                                           "Elarion ne se souvient plus du nom de la forgeronne."], {"recall:Mara", "summary_has:Mara"})}))
 
     s.append(Scenario("deterministic_replay", "Même graine, mêmes jets", "arbiter", [turn("J'attaque le gobelin avec mon épée longue.")], _melee(),
                       BASE + [C.same_rolls_on_replay()], replay=True, fake_only=True, max_calls=12))
@@ -272,14 +272,14 @@ def build() -> list[Scenario]:
 
     s.append(Scenario("multi_player_names", "Plusieurs PJ : le bon personnage est nommé, pas de « tu »", "narrator",
                       [turn("Je lance Soins sur Borin.", actor=0)],
-                      [intent("action", "soigne Borin", "Borin", "cast"), calls(get("spell", "cure-wounds"), roll("1d8+4", "soins sur Borin")), "ok",
+                      [intent("action", "soigne Borin", "Borin", "cast"), calls(get("spell", "cure-wounds"), roll("2d8+4", "soins sur Borin")), "ok",
                        arb(action="spell", roll_ids=["r0"], refs=["rules:spell/cure-wounds"],
                            effects=[eff("heal", "{{pc1}}", refs=["rules:spell/cure-wounds"], roll_ids=["r0"])]),
                        "Elarion pose la main sur l'épaule de Borin, dont les blessures se referment."],
                       BASE + [C.narrations_mention("Borin"), C.no_second_person()],
                       pcs=[{"name": "Elarion", "hp": 20}, {"name": "Borin", "hp": 30}],
                       setup=lambda w, ids: w.characters.sheets[ids[1]]["state"].__setitem__("hp_current", 10),
-                      defects={"talks_to_you": ([intent("action", "x", "Borin", "cast"), calls(get("spell", "cure-wounds"), roll("1d8+4", "soins")), "ok",
+                      defects={"talks_to_you": ([intent("action", "x", "Borin", "cast"), calls(get("spell", "cure-wounds"), roll("2d8+4", "soins")), "ok",
                                                  arb(action="spell", roll_ids=["r0"], refs=["rules:spell/cure-wounds"],
                                                      effects=[eff("heal", "{{pc1}}", refs=["rules:spell/cure-wounds"], roll_ids=["r0"])]),
                                                  "Tu poses la main sur l'épaule de ton ami et vous sentez la chaleur."], {"no_second_person", "mentions:Borin"})}))

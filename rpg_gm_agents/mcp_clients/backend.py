@@ -100,7 +100,14 @@ class HttpMcpBackend:
             return await asyncio.shield(inner)
         except asyncio.CancelledError:
             inner.cancel()
-            await asyncio.gather(inner, return_exceptions=True)
+            # Further caller cancellations must not interrupt transport cleanup.
+            # Keep one gather alive, consume its result, then propagate cancellation.
+            cleanup = asyncio.gather(inner, return_exceptions=True)
+            while not cleanup.done():
+                try:
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError:
+                    continue
             raise
 
     async def _call(self, tool: str, arguments: dict[str, Any], *, token: str | None, request_id: str) -> ToolResult:

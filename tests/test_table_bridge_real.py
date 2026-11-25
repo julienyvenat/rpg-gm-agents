@@ -1,5 +1,7 @@
 """Real hub/table/characters/rules/codex/media; only the LLM provider is scripted."""
 import json
+import os
+import math
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic, sleep
 from uuid import uuid4
@@ -159,12 +161,14 @@ def test_actual_machine_bridge_reconciliation_private_consults_and_cancel(linked
         active=turn|{'text':'I drink a healing potion','operation_id':str(uuid4())}
         with ThreadPoolExecutor(max_workers=1) as executor:
             pending=executor.submit(client.post,root+'/turns',headers=machine,json=active)
-            deadline=monotonic()+60
+            effect_wait=float(os.environ.get('GM_AGENTS_TEST_EFFECT_WAIT_S','60'))
+            assert math.isfinite(effect_wait) and 1 <= effect_wait <= 240, 'Effect wait must be within 1..240 seconds'
+            deadline=monotonic()+effect_wait
             while monotonic()<deadline:
                 live=client.get(root+'/turn-operations/'+active['operation_id'],headers=machine,params=query)
                 if live.status_code==200 and any(event['event']=='effect.applied' for event in live.json()['events']): break
                 sleep(.03)
-            assert live.status_code==200 and any(event['event']=='effect.applied' for event in live.json()['events']),live.text
+            assert live.status_code==200 and any(event['event']=='effect.applied' for event in live.json()['events']),f'No committed effect within {effect_wait}s; HTTP {live.status_code}; {live.text}'
             cancel=client.post(root+'/turns/'+live.json()['turn_id']+'/cancel',headers=machine,
                 json={'subject_sub':player,'operation_id':str(uuid4())})
             assert cancel.status_code==200 and cancel.json()['effects_preserved'] is True,cancel.text

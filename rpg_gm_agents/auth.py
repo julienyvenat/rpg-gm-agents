@@ -20,6 +20,10 @@ from rpg_gm_agents.errors import ConfigError, Forbidden, NotFound, Unauthorized,
 from rpg_gm_agents.mcp_clients.tokens import TokenProvider
 
 AUDIENCE = "rpg-gm-agents"
+# Le hub n'émet pour l'audience gm-agents que `read`, `write` et `run` (SCOPES du hub). Les scopes fins de ce service
+# (`turn`, `consult`, `generate`) ne sont donc jamais présents dans un JWT utilisateur réel : on accepte, POUR UN UTILISATEUR,
+# l'équivalent du vocabulaire du hub. Jamais pour un jeton machine (ses droits viennent de la délégation de la table).
+HUB_SCOPE_EQUIVALENTS = {"gm-agents:turn": "gm-agents:run", "gm-agents:consult": "gm-agents:run", "gm-agents:generate": "gm-agents:write"}
 
 
 @dataclass
@@ -38,8 +42,10 @@ class Principal:
         return self.claims["campaigns"].get(campaign_ref)
 
     def require_scope(self, scope: str) -> None:
-        if scope not in self.claims["scope"]:
-            raise Forbidden("Missing scope")
+        granted = self.claims["scope"]
+        if scope in granted or (self.is_user and HUB_SCOPE_EQUIVALENTS.get(scope) in granted):
+            return
+        raise Forbidden("Missing scope")
 
 
 def make_jwks_cache(*, url: str | None = None, file: str | None = None, development: bool = False,
@@ -102,6 +108,14 @@ class HubMembership:
         self._url = client.origin  # origine seule (utilisée aussi par le pont de table)
         self._tokens, self._transport, self._development = tokens, transport, development
 
+    async def active(self, sub: str) -> bool:
+        token = await self._tokens.token("rpg-hub", ["hub:membership"])
+        client = AsyncHubClient(self._url, lambda: token, development=self._development, transport=self._transport)
+        try:
+            return (await client.check(sub, "", request_id=request_id_var.get() or None)).active
+        except (HubUnavailable, ValueError):
+            raise UpstreamUnavailable() from None
+
     async def role(self, sub: str, campaign_ref: str) -> str | None:
         token = await self._tokens.token("rpg-hub", ["hub:membership"])
         client = AsyncHubClient(self._url, lambda: token, development=self._development, transport=self._transport)
@@ -119,6 +133,10 @@ class StaticMembership:
 
     def __init__(self, table: dict[tuple[str, str], str | None] | None = None, *, down: bool = False):
         self.table, self.down = table or {}, down
+
+    async def active(self, sub: str) -> bool:
+        if self.down: raise UpstreamUnavailable()
+        return self.table.get((sub, '')) == 'active'
 
     async def role(self, sub: str, campaign_ref: str) -> str | None:
         if self.down:

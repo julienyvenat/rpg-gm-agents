@@ -43,6 +43,8 @@ class ArbiterOutput(BaseModel):
     rule_refs: list[str] = Field(description="rules refs applied: rules:<type>/<slug> or rules:section/<id>")
     effects: list[EffectDraft]
     refusal: Optional[str] = Field(description="why the action cannot be resolved (missing data, not allowed), else null")
+    starts_combat: bool = Field(default=False, description="true only if this action begins a fight and the table says none is in progress")
+    combatants: list[str] = Field(default_factory=list, description="exact names of the listed NPC/monster tokens that join the fight")
 
 
 @dataclass
@@ -78,6 +80,9 @@ class Resolution:
     effects: list[Effect] = field(default_factory=list)
     refused: Optional[str] = None  # code : rule_citation_missing, insufficient_data, …
     dropped: list[str] = field(default_factory=list)  # éléments LLM rejetés par la validation (pour le banc)
+    starts_combat: bool = False  # déclaration du modèle (non fiable) : le moteur décide et la table tire les initiatives
+    combatants: list[str] = field(default_factory=list)  # noms de PNJ déclarés, à résoudre contre les vrais jetons de la table
+    combat: Optional[dict[str, Any]] = None  # résultat de la tentative du moteur : {started, ...} (rempli par TurnService)
 
     @property
     def suspect(self) -> bool:

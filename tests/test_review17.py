@@ -91,3 +91,43 @@ def test_roster_reassignment_during_character_lookup_cannot_authorize(monkeypatc
     bridge.context = read_context
     with pytest.raises(GMError):
         asyncio.run(bridge.authorize(principal, str(uuid4()), subject, actor_ref=actor, mode='ai_gm'))
+
+
+def test_roster_swap_during_character_lookup_is_caught_by_the_stamp_check():
+    """The subject stays a participant, so only the final stamp comparison can notice the reassignment."""
+    from rpg_gm_agents.errors import GMError
+    from rpg_gm_agents.mcp_clients.backend import ToolResult
+    import time
+
+    subject, other = 'user/' + str(uuid4()), 'user/' + str(uuid4())
+    campaign = 'campaign/' + str(uuid4())
+    actor, actor2 = ('characters:character/' + str(uuid4()) for _ in range(2))
+    context = {'campaign_ref': campaign, 'universe_ref': 'codex:universe/demo',
+        'edition_id': 'srd-5.2', 'gm_type': 'ai', 'session': {'state': 'running'},
+        'participants': [{'role': 'player', 'user_id': subject, 'character_ref': actor},
+                         {'role': 'player', 'user_id': other, 'character_ref': actor2}]}
+    principal = Principal({'sub': 'service/table', 'token_use': 'service',
+        'scope': ['gm-agents:run'], 'campaigns': {campaign: 'gm'}, 'exp': int(time.time()) + 60})
+
+    class Membership:
+        async def role(self, sub, campaign_ref):
+            return 'gm' if sub == 'service/table' else 'player'
+
+    class Registry:
+        async def call(self, *args):  # the roster swaps the two characters while the sheet is being read
+            context['participants'] = [{'role': 'player', 'user_id': subject, 'character_ref': actor2},
+                                       {'role': 'player', 'user_id': other, 'character_ref': actor}]
+            return ToolResult(ok=True, data={'id': actor.removeprefix('characters:'),
+                'owner_sub': subject, 'campaign_ref': campaign, 'edition_id': 'srd-5.2',
+                'universe_ref': 'codex:universe/demo', 'name': 'Actor'})
+
+    bridge = object.__new__(TableBridge)
+    bridge.s = SimpleNamespace(membership=Membership(), registry=Registry())
+
+    async def read_context(_):
+        import copy
+        return copy.deepcopy(context)
+
+    bridge.context = read_context
+    with pytest.raises(GMError):
+        asyncio.run(bridge.authorize(principal, str(uuid4()), subject, actor_ref=actor, mode='ai_gm'))

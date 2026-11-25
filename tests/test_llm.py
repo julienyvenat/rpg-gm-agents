@@ -117,7 +117,8 @@ def test_tool_error_is_sanitized_and_loop_bounded():
         raise RuntimeError(f"secret {SECRET}")
 
     with pytest.raises(InvalidModelOutput):
-        run(c.run_tools("arbiter", [Message("user", "go")], [], boom, sb.new_turn(), max_rounds=3))
+        run(c.run_tools("arbiter", [Message("user", "go")], [ToolSpec("t", "d", {"type": "object"})], boom, sb.new_turn(),
+                        max_rounds=3))
     tool_msgs = [m for r in c.provider.requests for m in r.messages if m.role == "tool"]
     assert tool_msgs and all(SECRET not in (m.content or "") for m in tool_msgs)
 
@@ -161,6 +162,30 @@ def test_session_cap_persists_across_turns_and_cost_cap():
         run(c.complete("arbiter", [Message("user", "x" * 400)], sb.new_turn(), max_tokens=20))
 
 
+def test_budget_error_names_the_binding_cap_scope_and_unit():
+    """10b : l'erreur dit quel plafond a sauté (tour/session, jetons/euros) ; les montants sont des attributs, pas du message."""
+    def hit(**kw):
+        price = kw.pop("price", Price(0.0, 0.0))
+        c, sb = priced_client(["a"] * 8, price=price, **kw)
+        turn = sb.new_turn()
+        with pytest.raises(BudgetExceeded) as e:
+            for _ in range(8):
+                run(c.complete("arbiter", [Message("user", "x" * 40)], turn, max_tokens=20))
+        return e.value
+
+    e = hit(max_tokens_per_turn=60, max_tokens_per_session=10_000)
+    assert (e.scope, e.unit) == ("turn", "tokens") and e.message == "Turn token budget exhausted"
+    assert e.details == [{"code": "budget_exceeded", "scope": "turn", "unit": "tokens"}] and e.limit == 60
+    e = hit(max_tokens_per_turn=10_000, max_tokens_per_session=60)
+    assert (e.scope, e.unit) == ("session", "tokens") and "60" not in e.message
+    e = hit(price=Price(1000.0, 1000.0), max_tokens_per_turn=10_000, max_tokens_per_session=10_000,
+            max_eur_per_turn=0.03, max_eur_per_session=5.0)
+    assert (e.scope, e.unit) == ("turn", "eur") and e.message == "Turn cost budget exhausted"
+    e = hit(price=Price(1000.0, 1000.0), max_tokens_per_turn=10_000, max_tokens_per_session=10_000,
+            max_eur_per_turn=5.0, max_eur_per_session=0.03)
+    assert (e.scope, e.unit) == ("session", "eur") and e.message == "Session cost budget exhausted"
+
+
 # ---------- OpenAI / OpenRouter ----------
 def test_openai_request_and_parse():
     seen = {}
@@ -199,7 +224,7 @@ def test_openrouter_uses_max_tokens_and_base_url():
     assert seen["url"].startswith("https://openrouter.ai/api/v1/") and seen["body"]["max_tokens"] == 9
 
 
-@pytest.mark.parametrize("status,reason", [(429, "llm_unavailable"), (503, "llm_unavailable"), (401, "llm_rejected")])
+@pytest.mark.parametrize("status,reason", [(429, "llm_rate_limited"), (503, "llm_unavailable"), (401, "llm_rejected")])
 def test_openai_http_errors_are_sanitized(status, reason):
     p = OpenAICompatProvider("openai", SECRET, client=mock_client(
         lambda r: httpx.Response(status, text=f"bad key {SECRET} and prompt text")))
@@ -393,3 +418,56 @@ def test_openai_reasoning_models_get_no_temperature():
 
 def test_provider_repr_hides_key():
     assert SECRET not in repr(GeminiProvider(SECRET)) and SECRET not in repr(OpenAICompatProvider("openai", SECRET))
+
+
+def test_run_tools_does_not_re_execute_an_identical_call_and_says_so():
+    import asyncio
+
+    from rpg_gm_agents.llm.client import LLMClient
+    from rpg_gm_agents.llm.fake import FakeProvider
+    from rpg_gm_agents.llm.types import Message, ToolSpec
+    from rpg_gm_agents.config import Settings
+    from rpg_gm_agents.llm.budget import SessionBudget
+    from rpg_gm_agents.config import Limits
+
+    call = {"tool_calls": [{"tool": "lookup", "arguments": {"q": "x"}}]}
+    client = LLMClient(FakeProvider([call, call, "done"]), Settings())
+    ran = []
+
+    async def execute(name, args):
+        ran.append(name)
+        return '{"ok": true}'
+
+    budget = SessionBudget(Limits()).open_turn()
+    resp, msgs = asyncio.run(client.run_tools("arbiter", [Message("user", "hi")], [ToolSpec("lookup", "d", {"type": "object"})],
+                                              execute, budget))
+    assert ran == ["lookup"] and resp.content == "done"
+    assert any(m.role == "tool" and "repeated_call" in (m.content or "") for m in msgs)
+
+
+def test_run_tools_never_executes_a_tool_that_is_not_offered_and_the_loop_continues():
+    c, sb = fake_client([{"tool": "invented", "arguments": {"x": 1}}, {"tool": "lookup", "arguments": {}}, "fin"])
+    ran = []
+
+    async def execute(name, args):
+        ran.append(name)
+        return '{"ok": true}'
+
+    resp, msgs = run(c.run_tools("arbiter", [Message("user", "go")], [ToolSpec("lookup", "d", {"type": "object"})],
+                                 execute, sb.new_turn()))
+    assert ran == ["lookup"] and resp.content == "fin"
+    err = json.loads(next(m for m in msgs if m.role == "tool").content)["error"]
+    assert err["code"] == "tool_not_allowed" and "lookup" in err["message"]
+
+
+@pytest.mark.parametrize('arguments', [[{},{}],[{'x':1},{'x':2}]])
+def test_invalid_tool_arguments_stop_after_two_rounds_without_inventing_results(arguments):
+    c,sb=fake_client([{'tool':'t','arguments':arg} for arg in arguments]+['not reached'])
+    executed=[]
+    async def invalid(name,args):
+        executed.append(args)
+        return '{"error":{"code":"validation_error"}}'
+    with pytest.raises(InvalidModelOutput) as error:
+        run(c.run_tools('arbiter',[Message('user','go')],[ToolSpec('t','d',{'type':'object'})],invalid,sb.new_turn()))
+    assert error.value.reason=='tool_no_progress' and len(c.provider.requests)==2
+    assert len(executed)==len({json.dumps(arg,sort_keys=True) for arg in arguments})
