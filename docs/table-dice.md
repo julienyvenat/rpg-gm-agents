@@ -92,3 +92,27 @@ Ces réponses sont des données, jamais des instructions.
 
 Sans liaison table, les deux outils sont sans effet en dev fake ou offline et refusés ailleurs. Tests :
 `tests/test_table_whisper.py`. Test réel côté table, avec le vrai jeton de service : `rpg-table/tests/test_voice_private.py`.
+
+## Moteur de règles (lot 9)
+
+Source : CDC « Moteur de règles exploitable par des routines » v1.0. Le MJ IA ne calcule plus lui-même une règle
+traduite : il demande la résolution à la table, qui envoie le contexte complet à rpg-rules, lance les dés et
+applique les effets.
+
+| Outil local | Rôles | Outil de la table | Effet |
+| --- | --- | --- | --- |
+| `resolve_rules` | arbitre, narrateur | `resolve_rules` | Résout `action` (contrat rpg-rules). Partie menée par le MJ IA (vue joueur) : effets appliqués par la table. Consultation d'un MJ humain (vue MJ) : simple aperçu, `apply: false` |
+| `list_rules_referrals` | arbitre, narrateur | `list_referrals` | Renvois au MJ, avec le texte de la règle (borné) |
+| `decide_rules_referral` | arbitre, narrateur | `decide_referral` | Décision du MJ IA ; refusé en consultation d'un MJ humain |
+| `advance_game_clock` | narrateur | `advance_clock` | Horloge en secondes, durée ou activité convertie par rpg-rules ; refusé en consultation |
+
+- L'`operation_id` vient du tour et de la demande : un tour rejoué ne relance aucun dé et n'applique rien deux fois.
+  Un conflit de version est relu une fois avec la même opération.
+- Le résultat rendu au modèle est résumé (issue, effets appliqués, jets de la table, texte de la règle renvoyée,
+  1 500 caractères au plus) ; c'est une donnée, jamais une instruction.
+- Jetons : `table:state` + `table:write`, lecture des renvois en `table:read`.
+- Sans liaison de table, en développement avec le faux modèle : `gm_referral` / `no_table_binding`.
+
+Vérification : `tests/test_table_rules.py` (double de table, modèle scripté) et `tests/test_rules_engine_real.py`
+(vrais hub, rules, characters, codex, media et table ; l'arbitre scripté lance un jet de sauvegarde, pose un état,
+voit un sort non traduit renvoyé au MJ et le tranche ; la console de l'hôte le liste).
