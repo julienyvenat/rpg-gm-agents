@@ -31,6 +31,7 @@ MESSAGES = {
     "media.refresh_failed": "Media refresh failed",
     "architect.failed": "Architect generation failed",
     "architect.finalize_failed": "Architect finalization failed",
+    "translator.rule": "Rule translation processed",
     "db.migrate": "Data migration applied",
 }
 LIBRARY_EVENT, LIBRARY_MESSAGE = "library_event", "Library event"

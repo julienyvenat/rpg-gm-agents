@@ -21,6 +21,11 @@ def main(argv: list[str] | None = None) -> int:
     play.add_argument("script", help="fichier JSON de la partie")
     play.add_argument("--fake", action="store_true", help="modèle et MCP factices, sans réseau")
     play.add_argument("--json", action="store_true", help="transcription JSON au lieu du texte")
+    translate = sub.add_parser("translate-rules", help="agent traducteur : proposer les règles demandées de rpg-rules (hors partie)")
+    translate.add_argument("--edition", default="dnd5e-srd-5.2.1")
+    translate.add_argument("--lang", choices=("fr", "en"), default="fr", help="langue de la justification")
+    translate.add_argument("--target", action="append", help="règle à traduire (répétable) ; défaut : la file « requested »")
+    translate.add_argument("--limit", type=int, default=10, help="nombre maximal de règles (1 à 50)")
     args = parser.parse_args(argv)
 
     if args.cmd == "serve":
@@ -77,6 +82,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"rpg-gm-agents: {exc.message} ({exc.reason})", file=sys.stderr)
             return 2
         print(json.dumps(transcript, ensure_ascii=False, indent=2) if args.json else harness.render(transcript))
+    elif args.cmd == "translate-rules":
+        import asyncio
+        import json
+        from rpg_gm_agents.errors import GMError
+        from rpg_gm_agents.services import build_services
+        from rpg_gm_agents.translator_service import TranslatorService
+        try:
+            report = asyncio.run(TranslatorService(build_services()).run(edition=args.edition, lang=args.lang,
+                                                                          targets=args.target, limit=args.limit))
+        except GMError as exc:
+            print(f"rpg-gm-agents: {exc.message} ({exc.reason})", file=sys.stderr)
+            return 2
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if not report["counts"].get("failed") else 1
     return 0
 
 

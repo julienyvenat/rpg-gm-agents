@@ -10,7 +10,9 @@ from typing import Mapping
 
 from rpg_gm_agents.errors import ConfigError
 
-ROLES = ("router", "arbiter", "narrator", "director", "architect")
+ROLES = ("router", "arbiter", "narrator", "director", "architect", "translator")
+# Rôle sans modèle propre : reprend celui d'un autre rôle (MODEL_TRANSLATOR facultatif, sinon MODEL_ARCHITECT).
+FALLBACK_ROLES = {"translator": "architect"}
 PROVIDERS = ("openrouter", "openai", "gemini", "fake")
 KEY_URLS = {"openrouter": "https://openrouter.ai/keys", "openai": "https://platform.openai.com/api-keys",
             "gemini": "https://aistudio.google.com/apikey"}
@@ -90,12 +92,14 @@ class Settings:
     architect_max_per_day_per_campaign: int = 20
     architect_max_per_day_per_user: int = 30
     architect_max_edits: int = 30
+    translator_max_tokens: int = 120_000  # plafond d'un passage de l'agent traducteur (toutes règles du passage)
+    translator_max_eur: float = 0.50
     auth_sheet_ttl_s: float = 0.0  # cache opt-in des champs d'autorité de la fiche PJ (0 = désactivé, défaut : chaque garde relit la fiche)
 
     def model_for(self, role: str) -> str:
         if role not in ROLES:
             raise ConfigError(f"Unknown role: {role}", reason="unknown_role")
-        model = self.models.get(role)
+        model = self.models.get(role) or self.models.get(FALLBACK_ROLES.get(role, ""))
         if not model:
             if self.provider == "fake":
                 return "fake"
@@ -178,6 +182,12 @@ class Settings:
         if arch[0] < 1000 or arch[1] <= 0:
             raise ConfigError("Invalid architect limit", reason="bad_limits")
         try:
+            trans = (int(e.get("GM_AGENTS_TRANSLATOR_MAX_TOKENS", "120000")), float(e.get("GM_AGENTS_TRANSLATOR_MAX_EUR", "0.50")))
+        except ValueError:
+            raise ConfigError("Invalid translator limit", reason="bad_limits") from None
+        if trans[0] < 1000 or trans[1] <= 0:
+            raise ConfigError("Invalid translator limit", reason="bad_limits")
+        try:
             sheet_ttl = float(e.get("GM_AGENTS_AUTH_SHEET_TTL_S", "0"))
         except ValueError:
             raise ConfigError("Invalid authority cache TTL", reason="bad_limits") from None
@@ -201,6 +211,7 @@ class Settings:
             model_choices=tuple(choices),
             free_only=free == 'true',
             auth_sheet_ttl_s=sheet_ttl, architect_max_tokens=arch[0], architect_max_eur=arch[1],
+            translator_max_tokens=trans[0], translator_max_eur=trans[1],
             media_watch_delays=watch,
             media_mode=media, media_min_turns=media_min, media_max_per_session=media_max,
             media_image_provider=e.get("MEDIA_IMAGE_PROVIDER", "openrouter-image"),
