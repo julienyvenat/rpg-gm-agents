@@ -715,14 +715,76 @@ def test_portrait_wait_is_bounded_in_attempts_and_time(tmp_path):
     assert len(scenario_payload(e2)["data"]["pregens"]) == 3
 
 
-def test_resumed_publication_does_not_request_portraits_twice(tmp_path):
+def images(e):
+    return len([c for c in e.world.media.calls if c["tool"] == "generate_image"])
+
+
+def test_portraits_are_requested_only_once_the_earlier_writes_succeeded(tmp_path):
     e = setup(tmp_path, planned=True)
-    codex_ok(e, fail_at=1)
+    codex_ok(e, fail_at=1)  # codex refuse dès la 2e entité, bien avant le scénario
     media(e, done=("dwarf", "elf", "halfling"))
     jid = ready(e, pregen_draft())
-    assert publish(e, jid).status_code == 409
-    assert len([c for c in e.world.media.calls if c["tool"] == "generate_image"]) == 3
+    assert publish(e, jid).status_code == 409 and images(e) == 0  # aucune image facturée pour une publication refusée tôt
+    calls = {"n": 0}
+
+    def scenario_fails_once(t, a, k):  # le scénario lui-même est refusé une fois, après la demande des portraits
+        if t == "create_entity" and a["entity"]["type"] == "scenario" and not calls["n"]:
+            calls["n"] = 1
+            return ToolResult(False, {"error": {"code": "forbidden"}}, "forbidden")
+        if t == "create_entity":
+            e.created.append((a["entity"]["id"], k))
+            return {"id": a["entity"]["id"], "revision": 1}
+        return {"id": a.get("entity_id"), "revision": 2} if t == "update_entity" else {"items": []}
+    e.world.codex.handler = scenario_fails_once
+    assert publish(e, jid).status_code == 409 and images(e) == 3
     codex_capture(e)
     assert publish(e, jid).status_code == 200
-    assert len([c for c in e.world.media.calls if c["tool"] == "generate_image"]) == 3  # portraits repris de la progression
+    assert images(e) == 3  # portraits repris de la progression, jamais redemandés
     assert all(p["portrait_asset"].startswith("media:asset/") for p in scenario_payload(e)["data"]["pregens"])
+
+
+class Boom(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("exc", [Boom, __import__("asyncio").CancelledError])
+def test_interrupted_publication_is_never_recorded_as_published(tmp_path, exc):
+    e = setup(tmp_path, planned=True)
+    jid = ready(e, pregen_draft())
+
+    def interrupted(t, a, k):
+        if t == "create_entity" and len(e.created) == 2:
+            raise exc()
+        if t == "create_entity":
+            e.created.append((a["entity"]["id"], k))
+            return {"id": a["entity"]["id"], "revision": 1}
+        return {"items": []}
+    e.world.codex.handler = interrupted
+    token = e.issuer.mint(sub="user/mj", aud="rpg-codex", scope=("codex:write",), campaigns={CAMPAIGN: "gm"})
+    h = get(e, jid).json()["draft_hash"]
+
+    async def go():
+        try:
+            await e.services.architect.publish(jid, "user/mj", token, h)
+        except exc:
+            return "raised"
+    assert e.client.portal.call(go) == "raised"  # l'interruption remonte
+    j = get(e, jid).json()
+    assert j["status"] == "ready" and len(j["published"]) == 2  # pas « published » : la reprise reste possible
+    codex_capture(e)
+    assert publish(e, jid).status_code == 200 and get(e, jid).json()["status"] == "published"
+    ids = [i for i, _ in e.created]
+    assert len(ids) == len(set(ids))
+
+
+def test_portrait_timeout_logs_the_abandoned_media_jobs(tmp_path):
+    from tests.test_api_conventions import capture
+    e = setup(tmp_path, planned=True, settings_over={"architect_portrait_delays": (0.0, 0.0)})
+    codex_capture(e)
+    media(e)  # jobs jamais terminés
+    jid = ready(e, pregen_draft())
+    lines = capture(lambda: publish(e, jid))
+    abandoned = [l for l in lines if l["event"] == "architect.portrait_abandoned"]
+    assert len(abandoned) == 1 and abandoned[0]["message"] == "Architect portrait jobs abandoned after the bounded wait"
+    assert sorted(abandoned[0]["job_ids"]) == sorted(f"job/{i}" for i in e.portrait_jobs)
+    assert not any("foggy pier" in json.dumps(l) for l in lines)  # jamais le prompt

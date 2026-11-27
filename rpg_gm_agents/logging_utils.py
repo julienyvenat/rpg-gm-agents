@@ -16,7 +16,7 @@ LOGGER_NAME = "rpg_gm_agents"
 # Liste blanche : aucun header, corps, prompt ou secret ne passe.
 ALLOWED = {"request_id", "method", "route", "status", "duration_ms", "session_id", "turn_id", "role", "model",
            "tokens_in", "tokens_out", "cost_eur", "tool", "ok", "code", "upstream", "error_code", "error_type", "rows",
-           "reason", "scope", "unit", "limit", "spent", "cached"}
+           "reason", "scope", "unit", "limit", "spent", "cached", "job_ids"}
 MESSAGES = {
     "http.request": "HTTP request completed",
     "mcp.tool": "MCP invocation completed",
@@ -32,6 +32,8 @@ MESSAGES = {
     "architect.failed": "Architect generation failed",
     "architect.finalize_failed": "Architect finalization failed",
     "architect.portrait_failed": "Architect pregen portrait unavailable",
+    "architect.portrait_abandoned": "Architect portrait jobs abandoned after the bounded wait",
+    "architect.publish_interrupted": "Architect publication interrupted",
     "translator.rule": "Rule translation processed",
     "db.migrate": "Data migration applied",
 }

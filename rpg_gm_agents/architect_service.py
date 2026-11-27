@@ -188,13 +188,17 @@ class ArchitectService:
         try:
             suffix = job.id.replace("-", "")[:6]
             sc = job.draft.get("scenario") or {}
-            if sc.get("pregens") and f"scenario/{sc['key']}-{suffix}" not in created:  # portraits avant le scénario qui les porte
-                await self._portraits(job_id, sc["pregens"], ctx, created)
-            portraits = {k.split(":", 1)[1]: v for k, v in created.items() if k.startswith("portrait:") and v}
-            entities, patches = to_entities(job.draft, job.universe_ref, job.edition_id, suffix, portraits)
+            sid = f"scenario/{sc['key']}-{suffix}" if sc else None
+            entities, patches = to_entities(job.draft, job.universe_ref, job.edition_id, suffix)
             for local_id, payload in entities:
                 if local_id in created:
                     continue  # reprise après échec partiel : jamais de doublon
+                if local_id == sid and sc.get("pregens"):
+                    # portraits juste avant le scénario qui les porte : une publication refusée plus tôt ne facture aucune image ;
+                    # résultats gardés dans la progression (`portrait:<clé>`), jamais redemandés à la reprise
+                    await self._portraits(job_id, sc["pregens"], ctx, created)
+                    portraits = {k.split(":", 1)[1]: v for k, v in created.items() if k.startswith("portrait:") and v}
+                    payload = dict(to_entities(job.draft, job.universe_ref, job.edition_id, suffix, portraits)[0])[sid]
                 res = await self.s.registry.call(ENGINE, "create_entity", {"entity": payload}, ctx)
                 if not res.ok and res.error_code == "conflict":
                     # ids propres à ce job : un conflit ne peut venir que d'une création précédente dont l'accusé s'est perdu
@@ -223,6 +227,10 @@ class ArchitectService:
                     self._save_progress(job_id, created)
         except GMError as e:
             failure = {"id": "", "code": e.reason or e.code}
+        except BaseException as exc:  # annulation (client parti, arrêt) ou erreur imprévue : jamais « published », reprise possible
+            failure = {"id": "", "code": "interrupted"}
+            log_event("architect.publish_interrupted", error_type=type(exc).__name__[:40])
+            raise
         finally:
             with Session(self.s.engine) as db:
                 row = db.get(GenerationJob, job_id)
@@ -298,10 +306,11 @@ class ArchitectService:
             pass
         except Exception as exc:  # noqa: BLE001 - un portrait ne fait jamais échouer la publication
             log_event("architect.portrait_failed", error_type=type(exc).__name__)
+        if pending:  # jobs encore en file chez rpg-media : abandonnés (ids journalisés pour le suivi des coûts)
+            log_event("architect.portrait_abandoned", code="portrait_timeout", job_ids=sorted(pending.values())[:10])
         for p in todo:
             if f"portrait:{p['key']}" not in created:
                 created[f"portrait:{p['key']}"] = ""  # attente épuisée : sans portrait
-                log_event("architect.portrait_failed", error_type="portrait_timeout")
         self._save_progress(job_id, created)
 
     def _save_progress(self, job_id: str, created: dict[str, str]) -> None:
