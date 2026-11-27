@@ -94,6 +94,49 @@ def rule_translation(request: LLMRequest) -> dict[str, Any]:
             "rationale": "Traduction factice : recette reprise de la règle et des exemples, à relire par le gardien."}
 
 
+ABILITY_ORDERS = (  # ordre déterministe selon la classe retenue, repli : force d'abord
+    (("wizard", "magicien", "artificer"), ("intelligence", "constitution", "dexterity", "wisdom", "charisma", "strength")),
+    (("cleric", "clerc", "druid", "druide", "ranger", "rodeur", "rôdeur", "monk", "moine"),
+     ("wisdom", "dexterity", "constitution", "strength", "intelligence", "charisma")),
+    (("rogue", "roublard"), ("dexterity", "constitution", "wisdom", "charisma", "intelligence", "strength")),
+    (("bard", "barde", "sorcerer", "ensorceleur", "warlock", "occultiste", "paladin"),
+     ("charisma", "constitution", "dexterity", "wisdom", "strength", "intelligence")),
+)
+DEFAULT_ORDER = ("strength", "constitution", "dexterity", "wisdom", "charisma", "intelligence")
+
+
+def _pick(rows: list, text: str) -> str:
+    """Référence d'un catalogue : la première dont le libellé ou le slug figure dans la description, sinon une
+    référence choisie par une empreinte stable de la description (jamais aléatoire)."""
+    refs = [r for r in rows if isinstance(r, dict) and isinstance(r.get("ref"), str)]
+    for r in refs:
+        words = {str(r.get("label") or "").lower(), r["ref"].split("/", 1)[-1].replace("-", " ").lower()}
+        if any(w and re.search(r"\b" + re.escape(w) + r"\b", text) for w in words):
+            return r["ref"]
+    return refs[sum(map(ord, text)) % len(refs)]["ref"] if refs else ""
+
+
+def character_proposal(request: LLMRequest) -> dict[str, Any]:
+    """Proposition de personnage factice (« Décris ton personnage ») : classe, espèce et historique pris dans le
+    catalogue reçu, six caractéristiques distinctes. Textes génériques dans la langue demandée."""
+    try:
+        data = json.loads(_last_user(request))
+    except ValueError:
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    text = " ".join(str(data.get("description") or "").lower().split())
+    picks = {key: _pick(data.get(rows) or [], text) for key, rows in
+             (("class_ref", "classes"), ("species_ref", "species"), ("background_ref", "backgrounds"))}
+    order = next((o for words, o in ABILITY_ORDERS if any(w in picks["class_ref"] for w in words)), DEFAULT_ORDER)
+    fr = data.get("lang") != "en"
+    return {"name": "Aventurier" if fr else "Adventurer",
+            "description": (str(data.get("description") or "").strip()[:4000] or ("Un aventurier." if fr else "An adventurer.")),
+            **picks, "ability_priorities": list(order),
+            "explanation": ("Proposition factice : choix pris dans le catalogue d'après la description." if fr
+                            else "Fake proposal: choices taken from the catalogue based on the description."),
+            "limitations": ""}
+
+
 def minimal_instance(schema: dict[str, Any]) -> Any:
     """Instance minimale valide d'un JSON Schema (pydantic) : champs requis seulement, premier enum, `null` si permis,
     `$ref` locaux résolus. Les références récursives sont coupées par `null`/vide quand le schéma le permet."""
@@ -150,6 +193,7 @@ class ReactiveFakeProvider:
     - arbitre : texte sans outil, puis `ArbiterOutput` non mécanique (aucun jet, règle ni effet ; pas de refus) ;
     - monteur de scène (`SceneDecision`) : `ignore` ; narrateur avec outils : narration FR en rotation ;
     - traducteur de règles (`RuleTranslation`) : recette en vigueur ou premier exemple, voir `rule_translation` ;
+    - proposition de personnage (`Proposal`) : références du catalogue reçu, voir `character_proposal` ;
     - autre schéma : instance minimale valide ; ni outils ni schéma (résumés…) : texte court non vide.
     Déterministe : seule la rotation des narrations dépend d'un compteur. `requests` garde les requêtes reçues.
     """
@@ -192,6 +236,8 @@ class ReactiveFakeProvider:
             return world_draft(request)
         if title == "RuleTranslation":
             return rule_translation(request)
+        if title == "Proposal":
+            return character_proposal(request)
         if title == "SceneSuggestion":
             return {"ambiance": "Lumière tamisée, crépitement du feu, odeur de bois humide ; tempo lent.",
                     "gm_tip": "Laissez un silence avant de faire parler le premier PNJ.", "image_worthy": False,

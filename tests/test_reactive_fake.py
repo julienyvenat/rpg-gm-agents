@@ -1,5 +1,7 @@
 """Fournisseur factice réactif : jouer sans clé ni script (LLM_PROVIDER=fake, GM_AGENTS_ENV=dev)."""
 import asyncio
+import json
+import uuid
 from typing import Literal, Optional
 
 import httpx
@@ -196,3 +198,45 @@ def test_architect_generates_and_publishes_with_the_reactive_provider(tmp_path):
     # De quoi atteindre le minimum jouable côté codex : un scénario et des scènes situées dans un lieu.
     assert any(i.startswith("scenario/") for i in created) and any(i.startswith("location/") for i in created)
     assert any(i.startswith("scene/") for i in created)
+
+
+# ---------- YVE-120 R-1 : « Décris ton personnage » sans clé ----------
+def proposal_body(**over):
+    body = {"operation_id": str(uuid.uuid4()), "owner_sub": "user/alice", "lang": "fr", "catalogue_sha256": "a" * 64,
+            "description": "Un magicien elfe, sage d'une bibliothèque engloutie.",
+            "classes": [{"ref": "class/fighter", "label": "Guerrier"}, {"ref": "class/wizard", "label": "Magicien"}],
+            "species": [{"ref": "species/dwarf", "label": "Nain"}, {"ref": "species/elf", "label": "Elfe"}],
+            "backgrounds": [{"ref": "background/soldier", "label": "Soldat"}, {"ref": "background/sage", "label": "Sage"}]}
+    return body | over
+
+
+def test_character_proposal_is_valid_and_deterministic():
+    from rpg_gm_agents.character_proposals import ABILITIES, Proposal
+
+    p = ReactiveFakeProvider()
+
+    def ask(body):
+        request = LLMRequest(role="architect", model="fake", messages=[Message("system", "s"), Message("user", json.dumps(body, ensure_ascii=False))],
+                             response_schema=Proposal.model_json_schema())
+        return Proposal.model_validate_json(run(p.complete(request)).content)
+
+    out = ask(proposal_body())
+    assert (out.class_ref, out.species_ref) == ("class/wizard", "species/elf")  # libellés trouvés dans la description
+    assert out.ability_priorities[0] == "intelligence" and set(out.ability_priorities) == set(ABILITIES)
+    vague = proposal_body(description="Quelqu'un de discret qui aime les chats.")
+    first = ask(vague)
+    assert first == ask(vague) and first.background_ref in {"background/soldier", "background/sage"}
+    assert len(set(first.ability_priorities)) == 6
+
+
+def test_character_proposals_endpoint_end_to_end_with_llm_provider_fake(tmp_path):
+    s = Settings.from_env({"LLM_PROVIDER": "fake", "GM_AGENTS_ENV": "dev"})
+    e = Env(tmp_path, provider=make_provider(s), members={("service/characters", ""): "active", ("user/alice", ""): "active"})
+    assert isinstance(e.provider, ReactiveFakeProvider)
+    token = e.issuer.mint(sub="service/characters", use="service", scope=("gm-agents:run",))
+    r = e.client.post("/api/v1/character-proposals", json=proposal_body(), headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["class_ref"] == "class/wizard" and out["species_ref"] == "species/elf" and out["background_ref"] == "background/sage"
+    assert len(set(out["ability_priorities"])) == 6 and out["name"] and out["explanation"]
+    assert e.provider.requests[-1].tools == []
