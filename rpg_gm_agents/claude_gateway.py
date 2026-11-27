@@ -1,0 +1,399 @@
+"""Passerelle MCP unique « Claude comme MJ » (CDC Claude comme MJ IA, lot 2 : CM-4 à CM-6, CM-22 à CM-24).
+
+Le Claude d'un membre (son abonnement personnel) ajoute UN connecteur : `<GM_AGENTS_CLAUDE_PUBLIC_URL>/claude/mcp`.
+- Authentification : jeton opaque émis par le hub (OAuth du connecteur ou jeton personnel), vérifié par introspection au hub
+  à chaque appel (cache de quelques secondes). Sans jeton valable : 401 avec `WWW-Authenticate` qui désigne les métadonnées
+  de ressource protégée (RFC 9728), lesquelles désignent le hub comme serveur d'autorisation.
+- Périmètre : seulement les campagnes rendues par l'introspection, avec le rôle COURANT du membre (CM-3) ; tout le reste
+  répond `not_found` (l'existence d'une campagne étrangère n'est jamais révélée).
+- Profils d'outils : « MJ principal » et « MJ assistant » (rôle gm : vision MJ de SA campagne, CM-5) ; « aide du joueur »
+  (rôle player : vue joueur stricte, CM-23). Les outils `player_*` passent TOUJOURS par la vue joueur, même pour un MJ.
+- Aucun outil d'administration, aucun jet de dés, aucune écriture (CM-6, CM-7) : les outils de jeu arrivent au lot 3.
+Les appels passent par le registre d'outils du service (contexte injecté, traces, filtrage joueur, contrôle d'univers).
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import time
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from typing import Any, Callable, Mapping
+from urllib.parse import urlsplit
+
+import httpx
+from mcp import types
+from mcp.server.lowlevel import Server
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.responses import JSONResponse
+
+from rpg_gm_agents.errors import ConfigError, GMError, UpstreamUnavailable
+from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.mcp_clients.registry import CallContext, compact_result, scrub_for_players
+from rpg_gm_agents.mcp_clients.tokens import TokenProvider, outgoing_request_id
+
+PATH = "/claude/mcp"
+METADATA_PATH = "/.well-known/oauth-protected-resource"
+SCOPE = "claude-gm"
+MAX_INTROSPECTION_BYTES = 65536
+MAX_CACHE = 1024
+PROFILES = {"gm": ("gm", "gm_assistant"), "player": ("player",)}
+REGISTRY_ROLE = {"gm": "claude_gm", "player": "claude_player"}
+CAMPAIGN_REF = {"type": "string", "pattern": r"^campaign/[A-Za-z0-9_-]+(?:[/_-][A-Za-z0-9_-]+)*$", "maxLength": 100,
+                "description": "Campagne (campaign/<uuid>) rendue par list_my_campaigns."}
+LANG = {"type": "string", "enum": ["fr", "en"], "default": "fr"}
+_S = {"type": "string", "minLength": 1, "maxLength": 200}
+_PAGE = {"limit": {"type": "integer", "minimum": 1, "maximum": 50}, "offset": {"type": "integer", "minimum": 0}}
+
+
+@dataclass(frozen=True)
+class CampaignGrant:
+    ref: str
+    profile: str  # gm | player
+    universe_ref: str
+    edition_id: str
+    name: str
+    characters: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ClaudePrincipal:
+    sub: str
+    username: str
+    grant_id: str
+    exp: int
+    campaigns: Mapping[str, CampaignGrant] = field(default_factory=dict)
+
+    def campaign(self, ref: Any, profile: str) -> CampaignGrant | None:
+        grant = self.campaigns.get(ref) if isinstance(ref, str) else None
+        return grant if grant is not None and grant.profile == profile else None
+
+    @property
+    def profiles(self) -> set[str]:
+        return {p for g in self.campaigns.values() for p in PROFILES[g.profile]}
+
+
+def parse_introspection(data: Any) -> ClaudePrincipal | None:
+    """Réponse du hub validée strictement ; toute forme inattendue vaut un refus (jamais un accès partiel)."""
+    if not isinstance(data, dict) or data.get("active") is not True:
+        return None
+    try:
+        campaigns = {}
+        raw = data["campaigns"]
+        if not isinstance(raw, dict) or len(raw) > 500:
+            raise ValueError()
+        for ref, c in raw.items():
+            if (not isinstance(ref, str) or not ref.startswith("campaign/") or not isinstance(c, dict)
+                    or c.get("profile") not in PROFILES or not isinstance(c.get("universe_ref"), str)
+                    or not isinstance(c.get("edition_id"), str) or not isinstance(c.get("characters"), list)
+                    or not all(isinstance(x, str) for x in c["characters"])):
+                raise ValueError()
+            names = c.get("names") if isinstance(c.get("names"), dict) else {}
+            name = next((v for v in (names.get("fr"), names.get("en")) if isinstance(v, str) and v), "")
+            campaigns[ref] = CampaignGrant(ref, c["profile"], c["universe_ref"], c["edition_id"], name[:200],
+                                           tuple(c["characters"][:100]))
+        if not all(isinstance(data.get(k), str) for k in ("sub", "username", "grant_id")) or not isinstance(data.get("exp"), int):
+            raise ValueError()
+        return ClaudePrincipal(data["sub"], data["username"], data["grant_id"], data["exp"], campaigns)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+class HubIntrospector:
+    """POST /api/v1/claude/introspect au hub (jeton machine gm-agents, hub:membership). Cache court par condensat du jeton :
+    une révocation prend effet au plus après `ttl` secondes. Hub indisponible : refus (UpstreamUnavailable), jamais d'accès."""
+
+    def __init__(self, hub_url: str, tokens: TokenProvider, *, ttl: float = 10.0, transport: Any = None,
+                 clock: Callable[[], float] = time.monotonic):
+        self.url = hub_url.rstrip("/") + "/api/v1/claude/introspect"
+        self.tokens, self.ttl, self.transport, self.clock = tokens, ttl, transport, clock
+        self.cache: OrderedDict[str, tuple[float, ClaudePrincipal | None]] = OrderedDict()
+
+    async def principal(self, token: str) -> ClaudePrincipal | None:
+        key = hashlib.sha256(token.encode()).hexdigest()
+        now = self.clock()
+        hit = self.cache.get(key)
+        if hit is not None and hit[0] > now:
+            return hit[1] if hit[1] is None or hit[1].exp > time.time() else None
+        service = await self.tokens.token("rpg-hub", ["hub:membership"])
+        try:
+            async with httpx.AsyncClient(transport=self.transport, timeout=5, trust_env=False) as client:
+                async with client.stream("POST", self.url, json={"token": token}, headers={
+                        "Authorization": f"Bearer {service}", "X-Request-ID": outgoing_request_id()}) as response:
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        body.extend(chunk)
+                        if len(body) > MAX_INTROSPECTION_BYTES:
+                            raise UpstreamUnavailable(reason="invalid_response")
+                    if response.status_code != 200:
+                        raise UpstreamUnavailable(reason="hub_unavailable")
+            principal = parse_introspection(json.loads(body))
+        except httpx.HTTPError:
+            raise UpstreamUnavailable(reason="hub_unavailable") from None
+        except ValueError:
+            raise UpstreamUnavailable(reason="invalid_response") from None
+        self.cache[key] = (now + self.ttl, principal)
+        self.cache.move_to_end(key)
+        while len(self.cache) > MAX_CACHE:
+            self.cache.popitem(last=False)
+        return principal
+
+
+class StaticIntrospector:
+    """Tests et développement : {jeton: réponse d'introspection du hub}. Interdit en production (voir create_gateway)."""
+
+    def __init__(self, table: Mapping[str, dict] | None = None):
+        self.table = dict(table or {})
+
+    async def principal(self, token: str) -> ClaudePrincipal | None:
+        return parse_introspection(self.table.get(token))
+
+
+@dataclass(frozen=True)
+class GatewayTool:
+    name: str
+    profile: str  # gm | player : rôle de campagne requis (et vue utilisée)
+    description: str
+    properties: dict[str, Any]
+    required: tuple[str, ...] = ()
+    registry_tool: str | None = None
+    arguments: Callable[[dict[str, Any]], dict[str, Any]] = lambda a: a
+
+    def schema(self) -> dict[str, Any]:
+        props = {"campaign_ref": CAMPAIGN_REF, **self.properties, "lang": LANG}
+        return {"type": "object", "properties": props, "required": ["campaign_ref", *self.required],
+                "additionalProperties": False}
+
+
+def _character_id(ref: str) -> str:
+    return ref.rsplit("/", 1)[-1]
+
+
+def _lore(prefix: str, profile: str, who: str) -> list[GatewayTool]:
+    view = "vue MJ : tout le lore de la campagne, secrets compris" if profile == "gm" else \
+        "vue JOUEUR : seulement ce qui a été révélé aux joueurs, aucun secret MJ"
+    tools = [
+        GatewayTool(prefix+"search_lore", profile, f"{who} Chercher dans le lore de l'univers de la campagne (lieux, PNJ, "
+                    f"factions, scènes), {view}. Arguments : q (mots-clés FR ou EN), types (facultatif).",
+                    {"q": _S, "types": {"type": "array", "items": _S, "maxItems": 10}, **_PAGE}, ("q",), "search_lore"),
+        GatewayTool(prefix+"get_location", profile, f"{who} Lire un lieu (location/<slug>), {view}.",
+                    {"location_id": _S}, ("location_id",), "get_location"),
+        GatewayTool(prefix+"get_npc", profile, f"{who} Lire un PNJ (npc/<slug>), {view}.",
+                    {"npc_id": _S}, ("npc_id",), "get_npc"),
+    ]
+    if profile == "gm":
+        tools.append(GatewayTool(prefix+"get_scene", profile, f"{who} Lire une scène du scénario (scene/<slug>), {view}. "
+                                 "Ne jamais lire à voix haute un secret : il ne se révèle que par les outils de révélation.",
+                                 {"scene_id": _S}, ("scene_id",), "get_scene"))
+    return tools
+
+
+def _rules(prefix: str, profile: str, who: str) -> list[GatewayTool]:
+    return [
+        GatewayTool(prefix+"search_rules", profile, f"{who} Chercher une règle de l'édition de la campagne (SRD), par mots-clés "
+                    "FR ou EN. Renvoie des extraits et des identifiants ; citer la règle, ne jamais lancer de dés soi-même.",
+                    {"query": _S, "types": {"type": "array", "items": _S, "maxItems": 10}, **_PAGE}, ("query",), "search_rules"),
+        GatewayTool(prefix+"get_rule_section", profile, f"{who} Lire une section de règles complète (ex. spells/casting-spells).",
+                    {"section_id": _S}, ("section_id",), "get_section"),
+        GatewayTool(prefix+"get_rule_entity", profile, f"{who} Lire une entité de règles : type parmi spell, monster, equipment, "
+                    "magic_item, condition, class, subclass, species, background, feat, glossary_term ; slug anglais ou nom FR/EN.",
+                    {"type": _S, "slug_or_name": _S}, ("type", "slug_or_name"), "get_entity"),
+    ]
+
+
+GM = "[MJ principal ou assistant]"
+PLAYER = "[Aide du joueur]"
+TOOLS: tuple[GatewayTool, ...] = (
+    *_lore("gm_", "gm", GM), *_rules("gm_", "gm", GM),
+    GatewayTool("gm_get_character", "gm", f"{GM} Lire la fiche d'un personnage joueur de la campagne (characters:character/<id> "
+                "rendu par list_my_campaigns).", {"character_ref": _S}, ("character_ref",), "get_character",
+                lambda a: {"ident": _character_id(a.pop("character_ref"))} | a),
+    *_lore("player_", "player", PLAYER), *_rules("player_", "player", PLAYER),
+    GatewayTool("player_my_character", "player", f"{PLAYER} Lire SA fiche de personnage dans cette campagne, telle que le joueur "
+                "la voit. Répondre sur la fiche ; ne jamais proposer ni jouer une action à la place du joueur.",
+                {}, (), "get_character"),
+)
+BY_NAME = {t.name: t for t in TOOLS}
+LIST_CAMPAIGNS = types.Tool(name="list_my_campaigns", description=(
+    "Lister les campagnes où ce Claude peut agir pour le membre connecté, avec le profil de chacune : « gm » (MJ principal "
+    "ou assistant : outils gm_*) ou « player » (aide du joueur : outils player_*). À appeler en premier. Aucune autre "
+    "campagne n'est accessible."), input_schema={"type": "object", "properties": {}, "additionalProperties": False})
+INSTRUCTIONS = (
+    "Passerelle de la plateforme JDR pour le Claude d'un membre. Appelez d'abord list_my_campaigns. Profil MJ (outils gm_*) : "
+    "vision MJ de VOTRE campagne seulement, secrets compris, à ne jamais révéler aux joueurs autrement que par les outils de "
+    "révélation. Profil aide du joueur (outils player_*) : seulement ce que voit le joueur ; répondre sur la fiche, les règles "
+    "et ce que le personnage sait, sans jamais proposer ni jouer une action. Ne lancez jamais de dés vous-même ; ne citez "
+    "jamais une difficulté cachée.")
+
+
+def result(payload: dict[str, Any], failed: bool = False) -> types.CallToolResult:
+    return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))],
+                                structured_content=payload, is_error=failed)
+
+
+def error(code: str, request_id: str) -> types.CallToolResult:
+    return result({"error": {"code": code}, "request_id": request_id}, True)
+
+
+class ClaudeGateway:
+    def __init__(self, registry, introspector, *, public_url: str, authorization_server: str,
+                 allowed_hosts: list[str] | None = None):
+        self.registry, self.introspector = registry, introspector
+        self.public_url, self.authorization_server = public_url.rstrip("/"), authorization_server.rstrip("/")
+        self.resource = self.public_url + PATH
+        server = Server("rpg-claude-gateway", version="0.1.0", instructions=INSTRUCTIONS,
+                        on_list_tools=self.list_tools, on_call_tool=self.call_tool)
+        host = urlsplit(self.public_url).netloc
+        self.manager = StreamableHTTPSessionManager(app=server, json_response=True, stateless=True,
+            max_request_body_size=256 * 1024,
+            security_settings=TransportSecuritySettings(enable_dns_rebinding_protection=True,
+                allowed_hosts=[host, *(allowed_hosts or [])], allowed_origins=[self.public_url, "https://claude.ai",
+                                                                               "https://claude.com"]))
+
+    # -- HTTP -----------------------------------------------------------------------------------------------------------
+
+    def metadata(self) -> dict[str, Any]:
+        return {"resource": self.resource, "authorization_servers": [self.authorization_server],
+                "bearer_methods_supported": ["header"], "scopes_supported": [SCOPE],
+                "resource_name": "Plateforme JDR — Claude comme MJ"}
+
+    def unauthorized(self) -> JSONResponse:
+        challenge = (f'Bearer resource_metadata="{self.public_url}{METADATA_PATH}{PATH}", scope="{SCOPE}"')
+        return JSONResponse({"error": {"code": "unauthorized"}}, status_code=401, headers={"WWW-Authenticate": challenge,
+                                                                                          "Cache-Control": "no-store"})
+
+    async def __call__(self, scope, receive, send):  # application ASGI montée sur /claude/mcp
+        if scope["type"] != "http":
+            return
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        kind, _, token = headers.get("authorization", "").partition(" ")
+        principal = None
+        if kind.lower() == "bearer" and 0 < len(token) <= 128:
+            try:
+                principal = await self.introspector.principal(token)
+            except GMError:
+                await JSONResponse({"error": {"code": "upstream_unavailable"}}, status_code=503,
+                                   headers={"Retry-After": "5"})(scope, receive, send)
+                return
+        if principal is None:
+            await self.unauthorized()(scope, receive, send)
+            return
+        scope.setdefault("state", {})["claude_principal"] = principal
+        await self.manager.handle_request(scope, receive, send)
+
+    # -- MCP ------------------------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _principal(ctx) -> ClaudePrincipal | None:
+        try:
+            return ctx.request.state.claude_principal
+        except AttributeError:
+            return None
+
+    async def list_tools(self, ctx, params) -> types.ListToolsResult:
+        principal = self._principal(ctx)
+        roles = {g.profile for g in principal.campaigns.values()} if principal else set()
+        tools = [LIST_CAMPAIGNS] + [types.Tool(name=t.name, description=t.description, input_schema=t.schema())
+                                    for t in TOOLS if t.profile in roles]
+        return types.ListToolsResult(tools=tools)
+
+    async def call_tool(self, ctx, params) -> types.CallToolResult:
+        rid = str(uuid.uuid4())
+        t0 = time.monotonic()
+        name = params.name if isinstance(params.name, str) else ""
+        code = "ok"
+        principal = self._principal(ctx)
+        try:
+            if principal is None:
+                code = "unauthorized"
+                return error(code, rid)
+            arguments = dict(params.arguments or {})
+            if name == "list_my_campaigns":
+                return result({"campaigns": [
+                    {"campaign_ref": g.ref, "name": g.name, "profile": g.profile, "profiles": list(PROFILES[g.profile]),
+                     "universe_ref": g.universe_ref, "edition_id": g.edition_id,
+                     **({"characters": list(g.characters)} if g.profile == "gm" else {})}
+                    for g in principal.campaigns.values()]})
+            tool = BY_NAME.get(name)
+            if tool is None:
+                code = "not_found"
+                return error(code, rid)
+            grant = principal.campaign(arguments.pop("campaign_ref", None), tool.profile)
+            if grant is None:
+                code = "not_found"  # campagne étrangère, rôle insuffisant ou aide du joueur coupée : même réponse
+                return error(code, rid)
+            lang = arguments.pop("lang", "fr")
+            if lang not in ("fr", "en"):
+                code = "validation_error"
+                return error(code, rid)
+            characters = frozenset(_character_id(c) for c in grant.characters)
+            if tool.name == "player_my_character":
+                if arguments or not grant.characters:
+                    code = "validation_error" if arguments else "not_found"
+                    return error(code, rid)
+                arguments = {"ident": _character_id(grant.characters[0])}
+            else:
+                try:
+                    arguments = tool.arguments(arguments)
+                except (KeyError, AttributeError, TypeError):
+                    code = "validation_error"
+                    return error(code, rid)
+            view = "gm" if tool.profile == "gm" else "player"
+            context = CallContext(view=view, session_id="", campaign_ref=grant.ref, universe_ref=grant.universe_ref,
+                                  edition_id=grant.edition_id, lang=lang, character_ids=characters, request_id=rid)
+            res = await self.registry.call(REGISTRY_ROLE[tool.profile], tool.registry_tool, arguments, context)
+            if not res.ok:
+                code = res.error_code or "upstream_error"
+                return error(code, rid)
+            data = res.data if view == "gm" else (scrub_for_players(res.data) or {})
+            text = compact_result(type(res)(True, data))
+            payload = json.loads(text)
+            return result(payload if isinstance(payload, dict) else {"result": payload})
+        except GMError as exc:
+            code = exc.reason or exc.code
+            return error(exc.code, rid)
+        except Exception:  # noqa: BLE001 - jamais de détail interne vers le client
+            code = "internal_error"
+            return error(code, rid)
+        finally:
+            log_event("claude.tool", tool=name if name in BY_NAME or name == "list_my_campaigns" else "unknown", code=code,
+                      sub=principal.sub if principal else None, duration_ms=int((time.monotonic() - t0) * 1000),
+                      request_id=rid)
+
+
+def create_gateway(env: Mapping[str, str], services) -> ClaudeGateway | None:
+    """Passerelle activée seulement si l'opérateur fixe GM_AGENTS_CLAUDE_PUBLIC_URL (HTTPS ; HTTP loopback en dev)."""
+    public = env.get("GM_AGENTS_CLAUDE_PUBLIC_URL", "").strip()
+    if not public:
+        return None
+    parsed = urlsplit(public)
+    development = services.settings.env == "dev"
+    if (parsed.path not in ("", "/") or parsed.query or parsed.fragment or parsed.username or not parsed.hostname
+            or parsed.scheme != "https" and not (development and parsed.scheme == "http"
+                                                  and parsed.hostname in ("localhost", "127.0.0.1"))):
+        raise ConfigError("GM_AGENTS_CLAUDE_PUBLIC_URL must be an https origin", reason="claude_public_url_invalid")
+    hub = env.get("GM_AGENTS_HUB_URL", "")
+    authorization_server = env.get("GM_AGENTS_ISSUER") or hub
+    if not hub or not authorization_server:
+        raise ConfigError("The Claude gateway requires GM_AGENTS_HUB_URL", reason="hub_required")
+    ttl = float(env.get("GM_AGENTS_CLAUDE_INTROSPECTION_TTL_S", "10"))
+    if not 0 <= ttl <= 60:
+        raise ConfigError("Invalid introspection cache TTL", reason="bad_limits")
+    hosts = [h.strip() for h in env.get("GM_AGENTS_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    return ClaudeGateway(services.registry, HubIntrospector(hub, services.tokens, ttl=ttl), public_url=public,
+                         authorization_server=authorization_server, allowed_hosts=hosts)
+
+
+def mount(app, gateway: ClaudeGateway) -> None:
+    from starlette.routing import Route
+
+    async def metadata(request):
+        return JSONResponse(gateway.metadata(), headers={"Cache-Control": "public, max-age=300"})
+
+    app.router.routes.append(Route(METADATA_PATH, endpoint=metadata, methods=["GET"]))
+    app.router.routes.append(Route(METADATA_PATH + PATH, endpoint=metadata, methods=["GET"]))
+    app.router.routes.append(Route(PATH, endpoint=gateway, methods=["GET", "POST", "DELETE"]))
+    app.state.claude_gateway = gateway

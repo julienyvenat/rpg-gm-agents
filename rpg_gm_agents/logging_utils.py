@@ -20,6 +20,7 @@ ALLOWED = {"request_id", "method", "route", "status", "duration_ms", "session_id
 MESSAGES = {
     "http.request": "HTTP request completed",
     "mcp.tool": "MCP invocation completed",
+    "claude.tool": "Claude gateway invocation completed",
     "tool.call": "Tool call completed",
     "turn.failed": "Turn failed",
     "budget.exceeded": "Budget exceeded",
