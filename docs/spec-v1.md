@@ -289,6 +289,18 @@ Tant que le hub ne fournit pas cet échange : 503 `service_unavailable`
 reste consultable. Le statut brouillon côté codex n'est pas supposé : la
 publication est la seule écriture dans codex.
 
+Prêts à jouer (YVE-120 R-5) : le scénario du brouillon porte 0 à 4 `pregens`
+(nom, accroche, `class_ref`/`species_ref`/`background_ref` confirmés chez rules
+par `get_entity` comme les monstres, `portrait_prompt`). À la publication,
+avant le scénario, un portrait rpg-media par prêt-à-jouer (`generate_image`
+type `portrait` 1024×1024, jeton du service) attendu de façon bornée
+(`architect_portrait_delays` : un `get_job` par délai ; `architect_portrait_timeout`
+au total) ; un job `done` pose `portrait_asset` = `media:asset/<uuid>`, tout
+échec ou dépassement laisse le champ vide sans faire échouer la publication.
+Les prêts-à-jouer partent dans `data.pregens` du même `create_entity` que le
+scénario ; le résultat des portraits est gardé dans la progression
+(`portrait:<clé>`) : une reprise ne les redemande pas.
+
 ## 9. Visibilité et révélations
 
 La narration produite pour les joueurs ne peut contenir que du lore
@@ -312,7 +324,8 @@ appel LLM ; dépassement → `budget_exceeded` (+ `scope` turn|session et `unit`
 `LLM_PROVIDER=fake` (dev seulement) branche le **faux fournisseur réactif** (`llm/reactive.py`) : sans clé ni réseau, il
 répond seul et de façon déterministe à chaque agent d'un tour (routeur → `roleplay`/`dialogue`, ou `system`/`question` si le
 texte du joueur contient « ? » ; arbitre non mécanique ; monteur de scène → `ignore` ; narration FR en rotation ; architecte d'univers → brouillon
-d'exemple complet du banc, titre du lore repris de la consigne ; tout autre schéma → instance minimale valide), jamais d'appel d'outil, modèle `fake-reactive`, coût nul. Les tests unitaires et le banc
+d'exemple complet du banc (3 prêts-à-jouer), titre du lore repris de la consigne ; proposition de personnage → classe, espèce et
+historique du catalogue reçu, six caractéristiques distinctes ; tout autre schéma → instance minimale valide), jamais d'appel d'outil, modèle `fake-reactive`, coût nul. Les tests unitaires et le banc
 gardent le `FakeProvider` scriptable ; le harnais l'utilise si le script fournit `llm`, le réactif sinon.
 Prix par modèle : table de tarifs configurable ; coût inconnu → refus
 (cohérent avec media).

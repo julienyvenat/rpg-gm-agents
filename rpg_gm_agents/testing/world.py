@@ -28,6 +28,13 @@ ENTITIES = {
     "spell/magic-missile": {"name": {"en": "Magic Missile", "fr": "Projectile magique"}, "level": 1,
                             "text": "Three darts of force, 1d4+1 each, no attack roll"},
     "condition/prone": {"name": {"en": "Prone", "fr": "À terre"}},
+    # options de création (prêts-à-jouer de l'architecte)
+    **{f"{kind}/{slug}": {"name": {"en": en, "fr": fr}} for kind, slug, en, fr in (
+        ("class", "fighter", "Fighter", "Guerrier"), ("class", "wizard", "Wizard", "Magicien"), ("class", "rogue", "Rogue", "Roublard"),
+        ("class", "cleric", "Cleric", "Clerc"), ("species", "human", "Human", "Humain"), ("species", "dwarf", "Dwarf", "Nain"),
+        ("species", "elf", "Elf", "Elfe"), ("species", "halfling", "Halfling", "Halfelin"),
+        ("background", "soldier", "Soldier", "Soldat"), ("background", "sage", "Sage", "Sage"),
+        ("background", "criminal", "Criminal", "Criminel"), ("background", "acolyte", "Acolyte", "Acolyte"))},
 }
 CATALOG_CONDITIONS = {"condition/poisoned", "condition/blinded", "condition/petrified"}
 SECTIONS = {"spells/casting-spells": "Concentration: a Constitution saving throw, DC 10 or half the damage taken.",

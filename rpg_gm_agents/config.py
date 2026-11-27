@@ -92,6 +92,10 @@ class Settings:
     architect_max_per_day_per_campaign: int = 20
     architect_max_per_day_per_user: int = 30
     architect_max_edits: int = 30
+    # portraits des prêts-à-jouer à la publication : un get_job après chaque délai (tentatives bornées), durée totale bornée ;
+    # () = aucun portrait demandé. Un portrait manquant ne fait jamais échouer la publication.
+    architect_portrait_delays: tuple[float, ...] = (2.0, 3.0, 5.0, 5.0, 10.0, 10.0)
+    architect_portrait_timeout: float = 45.0
     translator_max_tokens: int = 120_000  # plafond d'un passage de l'agent traducteur (toutes règles du passage)
     translator_max_eur: float = 0.50
     auth_sheet_ttl_s: float = 0.0  # cache opt-in des champs d'autorité de la fiche PJ (0 = désactivé, défaut : chaque garde relit la fiche)

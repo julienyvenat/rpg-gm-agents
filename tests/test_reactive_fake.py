@@ -240,3 +240,19 @@ def test_character_proposals_endpoint_end_to_end_with_llm_provider_fake(tmp_path
     assert out["class_ref"] == "class/wizard" and out["species_ref"] == "species/elf" and out["background_ref"] == "background/sage"
     assert len(set(out["ability_priorities"])) == 6 and out["name"] and out["explanation"]
     assert e.provider.requests[-1].tools == []
+
+
+def test_reactive_architect_draft_has_three_pregens_published_into_the_scenario(tmp_path):
+    from tests.test_architect import codex_capture, gen, get, media, publish, scenario_payload, setup
+
+    e = setup(tmp_path, provider=ReactiveFakeProvider(), planned=True)
+    r = gen(e, instruction="Une côte brumeuse", lang="fr")
+    e.drain()
+    draft = get(e, r.json()["job_id"]).json()["draft"]
+    assert [(p["class_ref"], p["species_ref"]) for p in draft["scenario"]["pregens"]] == [
+        ("class/fighter", "species/dwarf"), ("class/wizard", "species/elf"), ("class/rogue", "species/halfling")]
+    codex_capture(e)
+    media(e, done=("dwarf", "elven", "halfling"))
+    assert publish(e, r.json()["job_id"]).status_code == 200
+    pregens = scenario_payload(e)["data"]["pregens"]
+    assert len(pregens) == 3 and all(p["portrait_asset"].startswith("media:asset/") and p["summary"] for p in pregens)

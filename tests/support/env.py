@@ -64,7 +64,8 @@ class Env:
         self.settings = Settings(provider="fake", env=env if env == "dev" else "dev",
                                  limits=limits or Limits(max_tokens_per_turn=100_000, max_tokens_per_session=1_000_000,
                                                          max_eur_per_turn=1.0, max_eur_per_session=10.0),
-                                 **({"media_watch_delays": ()} | (settings_over or {})))  # suivi des jobs media : opt-in par test
+                                 **({"media_watch_delays": (), "architect_portrait_delays": (0.0, 0.01, 0.01)}
+                                    | (settings_over or {})))  # suivi des jobs media : opt-in par test ; portraits : attente brève
         table = members if members is not None else {("user/mj", CAMPAIGN): "gm", ("user/ana", CAMPAIGN): "player",
                                                      ("user/bob", CAMPAIGN): "player"}
         self.membership = StaticMembership(table)

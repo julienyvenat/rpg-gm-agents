@@ -549,3 +549,180 @@ def test_secret_without_clue_warning_and_lost_patch_acknowledgement(tmp_path):
                                                 if t_ == "update_entity" else inner(t_, a, k))
     jid = ready(e2)
     assert publish(e2, jid).status_code == 200  # conflit de version sur un lien déjà posé : traité comme appliqué
+
+
+# ---------- YVE-120 R-5 : prêts-à-jouer du scénario, portraits à la publication ----------
+def pregen(key, cls="fighter", species="dwarf", background="soldier", **over):
+    return {"key": key, "name": L(key.title()), "summary": L(f"{key} wants the ship back"), "class_ref": cls, "species_ref": species,
+            "background_ref": background, "portrait_prompt": f"A {species} {cls} on a foggy pier", **over}
+
+
+def pregen_draft(*pregens):
+    d = world_draft()
+    d["scenario"]["pregens"] = list(pregens) or [pregen("brann"), pregen("ilyane", "class/wizard", "elf", "sage"),
+                                                 pregen("tobi", "rogue", "halfling", "criminal")]
+    return d
+
+
+def codex_schemas():
+    import sys
+    codex = Path(__file__).resolve().parents[2] / "rpg-codex" / "rpg_codex" / "domain" / "schemas.py"
+    if not codex.exists():
+        pytest.skip("rpg-codex absent")
+    spec = importlib.util.spec_from_file_location("codex_schemas_pregens", codex)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["codex_schemas_pregens"] = mod
+    spec.loader.exec_module(mod)
+    if "pregens" not in mod.ScenarioData.model_fields:
+        pytest.skip("rpg-codex sans data.pregens")
+    return mod
+
+
+def media(e, *, done=(), fail=(), reject=(), delay=0.0):
+    """rpg-media factice : job « queued », puis `done` (asset) / `failed` au premier get_job selon le prompt ; sinon reste en file."""
+    e.portrait_jobs = {}
+
+    async def handler(tool, args, token):
+        import asyncio
+        if tool == "generate_image":
+            prompt = args["body"]["image"]["prompt"]
+            assert args["body"]["image"]["type"] == "portrait" and token == "T"  # jeton du service, jamais celui de l'humain
+            if any(k in prompt for k in reject):
+                return ToolResult(False, {"error": {"code": "forbidden"}}, "forbidden")
+            ident = str(uuid.uuid4())
+            e.portrait_jobs[ident] = prompt
+            return {"id": f"job/{ident}", "status": "queued", "asset_ids": []}
+        if tool == "get_job":
+            await asyncio.sleep(delay)
+            prompt = e.portrait_jobs[args["ident"]]
+            if any(k in prompt for k in done):
+                return {"id": f"job/{args['ident']}", "status": "done", "asset_ids": [f"asset/{uuid.uuid5(uuid.NAMESPACE_URL, prompt)}"]}
+            if any(k in prompt for k in fail):
+                return {"id": f"job/{args['ident']}", "status": "failed", "asset_ids": [], "error_code": "free_only"}
+            return {"id": f"job/{args['ident']}", "status": "queued", "asset_ids": []}
+        return ToolResult(False, {"error": {"code": "not_found"}}, "not_found")
+    e.world.media.handler = handler
+
+
+def scenario_payload(e):
+    return next(p for p in e.payloads if p["type"] == "scenario")
+
+
+def codex_capture(e):
+    e.payloads = []
+
+    def handler(t, a, k):
+        if t == "create_entity":
+            e.payloads.append(a["entity"])
+            e.created.append((a["entity"]["id"], k))
+            return {"id": a["entity"]["id"], "revision": 1}
+        if t == "update_entity":
+            return {"id": a["entity_id"], "revision": 2}
+        return {"items": []}
+    e.world.codex.handler = handler
+
+
+def test_draft_pregens_are_checked_against_the_rules_catalogue(tmp_path):
+    e = setup(tmp_path)
+    d = pregen_draft(pregen("brann"), pregen("ghost", cls="necromancer"), pregen("ilyane", "class/wizard", "elf", "sage", portrait_prompt="see http://x.y"),
+                     pregen("brann"), pregen("tobi", "rogue", "halfling", "criminal"), pregen("mira", "cleric", "human", "acolyte"),
+                     pregen("extra", "cleric", "human", "acolyte"))
+    j = get(e, ready(e, d)).json()
+    pregens = j["draft"]["scenario"]["pregens"]
+    assert [p["key"] for p in pregens] == ["brann", "ilyane", "tobi"]  # 4 clés au plus retenues, dont une rejetée (classe inconnue)
+    assert pregens[0] == {"key": "brann", "name": L("Brann"), "summary": L("brann wants the ship back"), "class_ref": "class/fighter",
+                          "species_ref": "species/dwarf", "background_ref": "background/soldier", "portrait_prompt": "A dwarf fighter on a foggy pier"}
+    assert pregens[1]["class_ref"] == "class/wizard" and pregens[1]["portrait_prompt"] is None  # URL refusée
+    codes = [(w["code"], w["where"]) for w in j["warnings"]]
+    assert ("unknown_rules_option", "pregens.ghost.class_ref") in codes and ("pregen_rejected", "pregens.ghost") in codes
+    assert ("duplicate_key", "pregens.brann") in codes and ("over_limit", "pregens.mira") in codes
+    assert ("text_rejected", "pregens.ilyane.portrait_prompt") in codes
+    checked = [(c["arguments"]["type"], c["arguments"]["slug_or_name"]) for c in e.world.rules.calls if c["arguments"]["type"] != "monster"]
+    assert ("class", "necromancer") in checked and ("background", "criminal") in checked  # confirmés par rules, pas crus sur parole
+    e.world.rules.handler = lambda t, a, k: ToolResult(False, {"error": {"code": "tool_unavailable"}}, "tool_unavailable")
+    j = get(e, ready(e, pregen_draft())).json()
+    assert j["draft"]["scenario"]["pregens"] == [] and any(w["code"] == "rules_unavailable" for w in j["warnings"])
+
+
+def test_human_can_edit_the_pregens_of_the_draft(tmp_path):
+    e = setup(tmp_path)
+    jid = ready(e)
+    assert get(e, jid).json()["draft"]["scenario"]["pregens"] == []  # brouillon sans prêts-à-jouer : liste vide
+    edited = get(e, jid).json()["draft"]
+    edited["scenario"]["pregens"] = [pregen("brann"), pregen("tobi", "rogue", "halfling", "criminal")]
+    r = e.client.put(f"/api/v1/generate/{jid}/draft", json=edited, headers=e.h("mj", scope=GEN))
+    assert r.status_code == 200 and [p["key"] for p in r.json()["draft"]["scenario"]["pregens"]] == ["brann", "tobi"]
+    again = r.json()["draft"]  # le brouillon normalisé se renvoie tel quel (refs déjà préfixées)
+    r = e.client.put(f"/api/v1/generate/{jid}/draft", json=again, headers=e.h("mj", scope=GEN))
+    assert r.status_code == 200 and r.json()["draft"]["scenario"]["pregens"] == again["scenario"]["pregens"]
+
+
+def test_publish_requests_portraits_and_writes_pregens_into_the_scenario(tmp_path):
+    e = setup(tmp_path, planned=True)
+    codex_capture(e)
+    media(e, done=("dwarf", "elf"), fail=("halfling",))
+    jid = ready(e, pregen_draft())
+    r = publish(e, jid)
+    assert r.status_code == 200, r.text
+    pregens = scenario_payload(e)["data"]["pregens"]
+    assert [p["id"] for p in pregens] == ["brann", "ilyane", "tobi"]
+    assets = {p["id"]: p.get("portrait_asset") for p in pregens}
+    assert assets["brann"].startswith("media:asset/") and assets["ilyane"].startswith("media:asset/") and assets["tobi"] is None
+    assert r.json()["portraits"] == assets and not any(i.startswith("portrait:") for i in r.json()["created"])
+    assert pregens[0]["class_ref"] == "class/fighter" and pregens[0]["name"] == L("Brann") and pregens[0]["portrait_prompt"]
+    images = [c for c in e.world.media.calls if c["tool"] == "generate_image"]
+    assert len(images) == 3 and all(c["arguments"]["body"]["campaign_ref"] == CAMPAIGN for c in images)
+    assert all(c["arguments"]["body"]["image"]["width"] == 1024 for c in images)
+    mod = codex_schemas()
+    mod.EntityCreate.model_validate(scenario_payload(e))  # le vrai contrat du codex accepte les prêts-à-jouer
+
+
+def test_portrait_failures_never_fail_the_publication(tmp_path):
+    e = setup(tmp_path, planned=True)
+    codex_capture(e)
+    media(e, reject=("dwarf",), fail=("elf", "halfling"))
+    jid = ready(e, pregen_draft())
+    r = publish(e, jid)
+    assert r.status_code == 200 and get(e, jid).json()["status"] == "published"
+    assert all("portrait_asset" not in p for p in scenario_payload(e)["data"]["pregens"])
+    assert r.json()["portraits"] == {"brann": None, "ilyane": None, "tobi": None}
+    e2 = setup(tmp_path / "x" if (tmp_path / "x").mkdir() is None else tmp_path, planned=True)
+    codex_capture(e2)
+    e2.world.media.handler = lambda t, a, k: ToolResult(False, {"error": {"code": "tool_unavailable"}}, "tool_unavailable")
+    jid = ready(e2, pregen_draft())
+    assert publish(e2, jid).status_code == 200 and len(scenario_payload(e2)["data"]["pregens"]) == 3
+
+
+def test_portrait_wait_is_bounded_in_attempts_and_time(tmp_path):
+    import time
+    e = setup(tmp_path, planned=True, settings_over={"architect_portrait_delays": (0.0, 0.0, 0.0)})
+    codex_capture(e)
+    media(e)  # jobs jamais terminés
+    jid = ready(e, pregen_draft())
+    assert publish(e, jid).status_code == 200
+    polls = [c for c in e.world.media.calls if c["tool"] == "get_job"]
+    assert len(polls) == 9  # 3 tentatives par portrait, pas une de plus
+    assert all("portrait_asset" not in p for p in scenario_payload(e)["data"]["pregens"])
+    e2 = setup(tmp_path / "t" if (tmp_path / "t").mkdir() is None else tmp_path, planned=True,
+               settings_over={"architect_portrait_delays": (0.0, 5.0, 5.0), "architect_portrait_timeout": 0.3})
+    codex_capture(e2)
+    media(e2, done=("dwarf", "elf", "halfling"), delay=10.0)  # rpg-media qui ne répond plus
+    jid = ready(e2, pregen_draft())
+    start = time.monotonic()
+    r = publish(e2, jid)
+    assert r.status_code == 200 and time.monotonic() - start < 3
+    assert r.json()["portraits"] == {"brann": None, "ilyane": None, "tobi": None}
+    assert len(scenario_payload(e2)["data"]["pregens"]) == 3
+
+
+def test_resumed_publication_does_not_request_portraits_twice(tmp_path):
+    e = setup(tmp_path, planned=True)
+    codex_ok(e, fail_at=1)
+    media(e, done=("dwarf", "elf", "halfling"))
+    jid = ready(e, pregen_draft())
+    assert publish(e, jid).status_code == 409
+    assert len([c for c in e.world.media.calls if c["tool"] == "generate_image"]) == 3
+    codex_capture(e)
+    assert publish(e, jid).status_code == 200
+    assert len([c for c in e.world.media.calls if c["tool"] == "generate_image"]) == 3  # portraits repris de la progression
+    assert all(p["portrait_asset"].startswith("media:asset/") for p in scenario_payload(e)["data"]["pregens"])

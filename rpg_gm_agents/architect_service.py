@@ -4,12 +4,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import uuid
 from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import func, update
 from sqlmodel import Session, select
 
+from rpg_gm_agents.agents.director import clean_prompt
 from rpg_gm_agents.agents.architect import SIZES, WorldDraft, generate_draft, to_entities, validate_draft
 from rpg_gm_agents.config import Limits
 from rpg_gm_agents.db import GenerationJob, utcnow
@@ -21,6 +23,7 @@ from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.refs import normalize_universe_ref
 
 MAX_DRAFT_BYTES = 120_000
+PORTRAIT_SIZE = (1024, 1024)  # format « portrait » de rpg-media
 ERROR_STATUS = {"forbidden": 403, "not_found": 404, "validation_error": 422, "conflict": 409}
 
 
@@ -177,13 +180,18 @@ class ArchitectService:
     async def publish(self, job_id: str, sub: str, codex_token: str, draft_hash: str) -> dict[str, Any]:
         self.load(job_id, sub)
         job = self._claim(job_id, draft_hash)
-        entities, patches = to_entities(job.draft, job.universe_ref, job.edition_id, job.id.replace("-", "")[:6])
         ctx = self._ctx(job)
         ctx.user_tokens = {"rpg-codex": codex_token}
         created = dict(job.published)
         failure: dict[str, Any] | None = None
         unavailable = False
         try:
+            suffix = job.id.replace("-", "")[:6]
+            sc = job.draft.get("scenario") or {}
+            if sc.get("pregens") and f"scenario/{sc['key']}-{suffix}" not in created:  # portraits avant le scénario qui les porte
+                await self._portraits(job_id, sc["pregens"], ctx, created)
+            portraits = {k.split(":", 1)[1]: v for k, v in created.items() if k.startswith("portrait:") and v}
+            entities, patches = to_entities(job.draft, job.universe_ref, job.edition_id, suffix, portraits)
             for local_id, payload in entities:
                 if local_id in created:
                     continue  # reprise après échec partiel : jamais de doublon
@@ -226,7 +234,75 @@ class ArchitectService:
             raise UpstreamUnavailable("Publication is not available yet", reason="publish_unavailable")
         if failure is not None:
             raise Conflict("Publication interrupted; retry to resume", reason=f"publish_failed:{failure['code']}"[:60])
-        return {"job_id": job_id, "status": "published", "created": [k for k in created if not k.startswith("patch:")]}
+        return {"job_id": job_id, "status": "published", "created": [k for k in created if not k.startswith(("patch:", "portrait:"))],
+                "portraits": {k.split(":", 1)[1]: v or None for k, v in created.items() if k.startswith("portrait:")}}
+
+    async def _portraits(self, job_id: str, pregens: list[dict[str, Any]], ctx: CallContext, created: dict[str, str]) -> None:
+        """Un portrait rpg-media (`generate_image`, type portrait) par prêt-à-jouer, attendu de façon BORNÉE (un `get_job` par
+        délai de `architect_portrait_delays`, `architect_portrait_timeout` au total). Résultat noté dans `created` sous
+        `portrait:<clé>` (asset `media:asset/<uuid>`, ou vide si échec ou délai dépassé : jamais redemandé à la reprise).
+        Aucune erreur ne remonte : un portrait manquant ne bloque jamais la publication."""
+        cfg = self.s.settings
+        todo = [p for p in pregens if f"portrait:{p['key']}" not in created]
+        if not todo or not cfg.architect_portrait_delays:
+            return
+        pending: dict[str, str] = {}
+
+        async def call(tool: str, args: dict[str, Any]) -> ToolResult | None:
+            try:
+                return await self.s.registry.call(ENGINE, tool, args, ctx)
+            except GMError:
+                return None
+
+        def settle(key: str, data: dict[str, Any] | None) -> bool:
+            status = (data or {}).get("status")
+            if status not in ("done", "failed"):
+                return False
+            ids = [a for a in data.get("asset_ids") or [] if isinstance(a, str)] if status == "done" else []
+            try:
+                created[f"portrait:{key}"] = "media:asset/" + str(uuid.UUID(ids[0].removeprefix("asset/"))) if ids else ""
+            except ValueError:
+                created[f"portrait:{key}"] = ""
+            pending.pop(key, None)
+            return True
+
+        async def run() -> None:
+            for p in todo:
+                name = p["name"].get("en") or p["name"].get("fr") or ""
+                prompt = clean_prompt(p.get("portrait_prompt") or f"Portrait of {name}, a fantasy "
+                                      f"{p['species_ref'].split('/')[-1]} {p['class_ref'].split('/')[-1]}, bust, painterly")
+                body = {"image": {"type": "portrait", "prompt": prompt or "Portrait of a fantasy adventurer, bust, painterly",
+                                  "width": PORTRAIT_SIZE[0], "height": PORTRAIT_SIZE[1], "lang": "en"},
+                        "provider": cfg.media_image_provider, "campaign_ref": ctx.campaign_ref, "universe_ref": ctx.universe_ref}
+                res = await call("generate_image", {"body": body})
+                ident = (res.data.get("id") or res.data.get("job_id")) if res is not None and res.ok else None
+                if not settle(p["key"], res.data if res is not None and res.ok else None):
+                    if isinstance(ident, str) and ident:
+                        pending[p["key"]] = ident
+                    else:
+                        created[f"portrait:{p['key']}"] = ""
+            for delay in cfg.architect_portrait_delays:
+                if not pending:
+                    return
+                await asyncio.sleep(delay)
+                for key, ident in list(pending.items()):
+                    res = await call("get_job", {"ident": ident.removeprefix("job/")})  # media : UUID nu
+                    if res is not None and not res.ok and res.error_code == "not_found":
+                        settle(key, {"status": "failed"})
+                    elif res is not None and res.ok:
+                        settle(key, res.data)
+
+        try:
+            await asyncio.wait_for(run(), cfg.architect_portrait_timeout)
+        except asyncio.TimeoutError:
+            pass
+        except Exception as exc:  # noqa: BLE001 - un portrait ne fait jamais échouer la publication
+            log_event("architect.portrait_failed", error_type=type(exc).__name__)
+        for p in todo:
+            if f"portrait:{p['key']}" not in created:
+                created[f"portrait:{p['key']}"] = ""  # attente épuisée : sans portrait
+                log_event("architect.portrait_failed", error_type="portrait_timeout")
+        self._save_progress(job_id, created)
 
     def _save_progress(self, job_id: str, created: dict[str, str]) -> None:
         with Session(self.s.engine) as db:
