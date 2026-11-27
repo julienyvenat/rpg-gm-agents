@@ -31,6 +31,7 @@ MESSAGES = {
     "media.refresh_failed": "Media refresh failed",
     "architect.failed": "Architect generation failed",
     "architect.finalize_failed": "Architect finalization failed",
+    "architect.portrait_failed": "Architect pregen portrait unavailable",
     "translator.rule": "Rule translation processed",
     "db.migrate": "Data migration applied",
 }
