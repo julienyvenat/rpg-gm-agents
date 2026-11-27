@@ -44,13 +44,13 @@ def setup(tmp_path, monkeypatch):
     env.services.registry._backends["codex"] = CallableBackend(codex)
     pc = f"characters:character/{env.pc}"
     table = {
-        "gm-token": {"active": True, "sub": "user/gina", "username": "gina", "grant_id": "claude-grant/1", "exp": 4102444800,
+        "rpgca_GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG": {"active": True, "sub": "user/gina", "username": "gina", "grant_id": "claude-grant/1", "exp": 4102444800,
                      "campaigns": {MINE: grant("gm", [pc]), PLAYED: grant("player", [f"characters:character/{env.pc2}"])}},
-        "player-token": {"active": True, "sub": "user/ana", "username": "ana", "grant_id": "claude-grant/2", "exp": 4102444800,
+        "rpgca_PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP": {"active": True, "sub": "user/ana", "username": "ana", "grant_id": "claude-grant/2", "exp": 4102444800,
                          "campaigns": {MINE: grant("player", [pc])}},
-        "nothing-token": {"active": True, "sub": "user/zoe", "username": "zoe", "grant_id": "claude-grant/3",
+        "rpgcp_NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN": {"active": True, "sub": "user/zoe", "username": "zoe", "grant_id": "claude-grant/3",
                           "exp": 4102444800, "campaigns": {}},
-        "revoked-token": {"active": False},
+        "rpgca_RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR": {"active": False},
     }
     introspector = StaticIntrospector(table)
     gateway = ClaudeGateway(env.services.registry, introspector, public_url=PUBLIC, authorization_server=HUB)
@@ -85,7 +85,7 @@ class Rpc:
 
 def test_unauthenticated_calls_point_to_the_hub_authorization_server(setup):
     _, client, _, _ = setup
-    for token in (None, "revoked-token", "unknown", "x"*200):
+    for token in (None, "rpgca_RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR", "unknown", "x"*200):
         response = Rpc(client, token).post("tools/list")
         assert response.status_code == 401
         assert response.headers["www-authenticate"] == (
@@ -97,13 +97,13 @@ def test_unauthenticated_calls_point_to_the_hub_authorization_server(setup):
 
 def test_profiles_list_only_the_tools_of_the_member_roles(setup):
     _, client, _, _ = setup
-    gm, player, nobody = (Rpc(client, t).tools() for t in ("gm-token", "player-token", "nothing-token"))
+    gm, player, nobody = (Rpc(client, t).tools() for t in ("rpgca_GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG", "rpgca_PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP", "rpgcp_NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN"))
     assert nobody == {"list_my_campaigns"}
     assert player == {"list_my_campaigns"} | {n for n, t in BY_NAME.items() if t.profile == "player"}
     assert gm == {"list_my_campaigns"} | set(BY_NAME)  # MJ ici, joueur ailleurs
     forbidden = ("admin", "account", "translation", "validate", "roll", "dice", "delete", "create", "update", "grant")
     assert not [name for name in gm if any(word in name for word in forbidden)]
-    _, body = Rpc(client, "gm-token").call("list_my_campaigns")
+    _, body = Rpc(client, "rpgca_GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG").call("list_my_campaigns")
     campaigns = {c["campaign_ref"]: c for c in body["campaigns"]}
     assert set(campaigns) == {MINE, PLAYED}
     assert campaigns[MINE]["profiles"] == ["gm", "gm_assistant"] and campaigns[PLAYED]["profiles"] == ["player"]
@@ -112,7 +112,7 @@ def test_profiles_list_only_the_tools_of_the_member_roles(setup):
 
 def test_a_token_never_reaches_another_campaign_or_a_stronger_profile(setup):
     env, client, seen, _ = setup
-    gm, player = Rpc(client, "gm-token"), Rpc(client, "player-token")
+    gm, player = Rpc(client, "rpgca_GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG"), Rpc(client, "rpgca_PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP")
     for rpc, name, campaign in ((gm, "gm_search_lore", OTHER), (gm, "gm_search_lore", PLAYED),
                                 (player, "gm_get_npc", MINE), (player, "gm_search_rules", MINE),
                                 (player, "player_search_lore", OTHER)):
@@ -131,24 +131,24 @@ def test_a_token_never_reaches_another_campaign_or_a_stronger_profile(setup):
 
 def test_gm_view_sees_secrets_of_its_campaign_and_player_view_never_does(setup):
     env, client, seen, _ = setup
-    failed, body = Rpc(client, "gm-token").call("gm_get_npc", campaign_ref=MINE, npc_id="npc/gardien")
+    failed, body = Rpc(client, "rpgca_GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG").call("gm_get_npc", campaign_ref=MINE, npc_id="npc/gardien")
     assert not failed and body["gm_notes"] == "Il est le meurtrier."
     tool, args, token = seen[-1]
     assert (tool, token) == ("get_npc", "T") and args["universe_id"] == "universe/aria" and args["campaign_ref"] == MINE
-    failed, body = Rpc(client, "player-token").call("player_get_npc", campaign_ref=MINE, npc_id="npc/gardien")
+    failed, body = Rpc(client, "rpgca_PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP").call("player_get_npc", campaign_ref=MINE, npc_id="npc/gardien")
     assert not failed and body == {"id": "npc/gardien", "name": "Le gardien", "body": "Un vieil homme."}
     assert seen[-1][2] == "TP"  # jeton de la vue joueur, jamais la délégation MJ
-    failed, body = Rpc(client, "player-token").call("player_search_lore", campaign_ref=MINE, q="phare")
+    failed, body = Rpc(client, "rpgca_PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP").call("player_search_lore", campaign_ref=MINE, q="phare")
     assert [i["id"] for i in body["items"]] == ["location/phare"]  # la scène réservée au MJ est retirée
     assert "player_get_scene" not in BY_NAME
     # Le MJ qui joue ailleurs n'a que la vue joueur dans cette autre campagne.
-    failed, body = Rpc(client, "gm-token").call("player_get_npc", campaign_ref=PLAYED, npc_id="npc/gardien")
+    failed, body = Rpc(client, "rpgca_GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG").call("player_get_npc", campaign_ref=PLAYED, npc_id="npc/gardien")
     assert not failed and "gm_notes" not in body
 
 
 def test_player_help_reads_only_its_own_sheet(setup):
     env, client, _, _ = setup
-    player = Rpc(client, "player-token")
+    player = Rpc(client, "rpgca_PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP")
     failed, body = player.call("player_my_character", campaign_ref=MINE)
     assert not failed and body["name"] == "Elarion"
     failed, body = player.call("player_my_character", campaign_ref=MINE, ident=env.pc2)
@@ -159,9 +159,9 @@ def test_player_help_reads_only_its_own_sheet(setup):
 
 def test_revocation_takes_effect_on_the_next_call(setup):
     _, client, _, introspector = setup
-    rpc = Rpc(client, "player-token")
+    rpc = Rpc(client, "rpgca_PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP")
     assert rpc.post("tools/list").status_code == 200
-    introspector.table["player-token"] = {"active": False}
+    introspector.table["rpgca_PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"] = {"active": False}
     assert rpc.post("tools/list").status_code == 401
 
 

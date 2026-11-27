@@ -2,7 +2,7 @@
 
 Le Claude d'un membre (son abonnement personnel) ajoute UN connecteur : `<GM_AGENTS_CLAUDE_PUBLIC_URL>/claude/mcp`.
 - Authentification : jeton opaque émis par le hub (OAuth du connecteur ou jeton personnel), vérifié par introspection au hub
-  à chaque appel (cache de quelques secondes). Sans jeton valable : 401 avec `WWW-Authenticate` qui désigne les métadonnées
+  à chaque appel (cache de 5 s au plus). Sans jeton valable : 401 avec `WWW-Authenticate` qui désigne les métadonnées
   de ressource protégée (RFC 9728), lesquelles désignent le hub comme serveur d'autorisation.
 - Périmètre : seulement les campagnes rendues par l'introspection, avec le rôle COURANT du membre (CM-3) ; tout le reste
   répond `not_found` (l'existence d'une campagne étrangère n'est jamais révélée).
@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import time
 import uuid
 from collections import OrderedDict
@@ -40,6 +41,7 @@ METADATA_PATH = "/.well-known/oauth-protected-resource"
 SCOPE = "claude-gm"
 MAX_INTROSPECTION_BYTES = 65536
 MAX_CACHE = 1024
+TOKEN = re.compile(r"rpgc[ap]_[A-Za-z0-9_-]{43}\Z")  # jetons d'accès et personnels du hub ; rien d'autre n'est introspecté
 PROFILES = {"gm": ("gm", "gm_assistant"), "player": ("player",)}
 REGISTRY_ROLE = {"gm": "claude_gm", "player": "claude_player"}
 CAMPAIGN_REF = {"type": "string", "pattern": r"^campaign/[A-Za-z0-9_-]+(?:[/_-][A-Za-z0-9_-]+)*$", "maxLength": 100,
@@ -106,7 +108,7 @@ class HubIntrospector:
     """POST /api/v1/claude/introspect au hub (jeton machine gm-agents, hub:membership). Cache court par condensat du jeton :
     une révocation prend effet au plus après `ttl` secondes. Hub indisponible : refus (UpstreamUnavailable), jamais d'accès."""
 
-    def __init__(self, hub_url: str, tokens: TokenProvider, *, ttl: float = 10.0, transport: Any = None,
+    def __init__(self, hub_url: str, tokens: TokenProvider, *, ttl: float = 5.0, transport: Any = None,
                  clock: Callable[[], float] = time.monotonic):
         self.url = hub_url.rstrip("/") + "/api/v1/claude/introspect"
         self.tokens, self.ttl, self.transport, self.clock = tokens, ttl, transport, clock
@@ -271,7 +273,7 @@ class ClaudeGateway:
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         kind, _, token = headers.get("authorization", "").partition(" ")
         principal = None
-        if kind.lower() == "bearer" and 0 < len(token) <= 128:
+        if kind.lower() == "bearer" and TOKEN.match(token):
             try:
                 principal = await self.introspector.principal(token)
             except GMError:
@@ -360,7 +362,7 @@ class ClaudeGateway:
             return error(code, rid)
         finally:
             log_event("claude.tool", tool=name if name in BY_NAME or name == "list_my_campaigns" else "unknown", code=code,
-                      sub=principal.sub if principal else None, duration_ms=int((time.monotonic() - t0) * 1000),
+                      grant=principal.grant_id if principal else None, duration_ms=int((time.monotonic() - t0) * 1000),
                       request_id=rid)
 
 
@@ -379,8 +381,8 @@ def create_gateway(env: Mapping[str, str], services) -> ClaudeGateway | None:
     authorization_server = env.get("GM_AGENTS_ISSUER") or hub
     if not hub or not authorization_server:
         raise ConfigError("The Claude gateway requires GM_AGENTS_HUB_URL", reason="hub_required")
-    ttl = float(env.get("GM_AGENTS_CLAUDE_INTROSPECTION_TTL_S", "10"))
-    if not 0 <= ttl <= 60:
+    ttl = float(env.get("GM_AGENTS_CLAUDE_INTROSPECTION_TTL_S", "5"))
+    if not 0 <= ttl <= 10:
         raise ConfigError("Invalid introspection cache TTL", reason="bad_limits")
     hosts = [h.strip() for h in env.get("GM_AGENTS_ALLOWED_HOSTS", "").split(",") if h.strip()]
     return ClaudeGateway(services.registry, HubIntrospector(hub, services.tokens, ttl=ttl), public_url=public,

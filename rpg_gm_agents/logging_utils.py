@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 SERVICE = "rpg-gm-agents"
 LOGGER_NAME = "rpg_gm_agents"
 # Liste blanche : aucun header, corps, prompt ou secret ne passe.
-ALLOWED = {"request_id", "method", "route", "status", "duration_ms", "session_id", "turn_id", "role", "model",
+ALLOWED = {"grant", "request_id", "method", "route", "status", "duration_ms", "session_id", "turn_id", "role", "model",
            "tokens_in", "tokens_out", "cost_eur", "tool", "ok", "code", "upstream", "error_code", "error_type", "rows",
            "reason", "scope", "unit", "limit", "spent", "cached"}
 MESSAGES = {
