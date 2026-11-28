@@ -181,6 +181,7 @@ def build_router(svc: Services) -> APIRouter:
                 '/api/v1/sessions/{session_id}/turn-operations/{operation_id}',
                 '/api/v1/sessions/{session_id}/turns/{turn_id}/cancel',
                 '/api/v1/sessions/{session_id}/roster','/api/v1/sessions/{session_id}/roster/sync',
+                '/api/v1/sessions/{session_id}/suspend','/api/v1/sessions/{session_id}/resume',
                 '/api/v1/consult/arbiter','/api/v1/consult/narrator','/api/v1/consult/scene'}
             if request.scope['route'].path not in allowed:
                 raise Forbidden('A user identity is required')
