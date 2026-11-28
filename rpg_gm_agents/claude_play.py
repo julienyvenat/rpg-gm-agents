@@ -1,0 +1,234 @@
+"""Outils de jeu de la passerelle « Claude comme MJ » (CDC Claude comme MJ IA, lot 3 : CM-7 à CM-11 ; lot 4 : CM-12).
+
+Le Claude du membre MJ ne touche jamais la table directement : la passerelle relaie ses appels au MCP de rpg-table avec
+le jeton de service de gm-agents et le sujet du membre (`operator_sub`), que la table revérifie (l'hôte l'a désigné dans
+sa console, le membre est toujours MJ de la campagne au hub). La table fait foi : suspension par l'hôte, narration qui
+cite une difficulté, action déjà répondue… ses refus reviennent à Claude avec leur code et une consigne.
+
+Idempotence : une narration rejouée après une coupure porte la même opération (dérivée du membre, de la table et du
+contenu), un jet identique à un jet encore ouvert n'est pas redemandé, un mode déjà affiché n'est pas rechangé.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import time
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable
+from uuid import NAMESPACE_URL, uuid4, uuid5
+
+from rpg_gm_agents.errors import GMError, UpstreamUnavailable
+from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.mcp_clients.backend import HttpMcpBackend
+from rpg_gm_agents.mcp_clients.tokens import outgoing_request_id
+
+WAIT_DEFAULT_S = 50  # sous les ~60 s d'un appel d'outil côté client MCP ; la table borne de son côté (TABLE_CLAUDE_WAIT_MAX_S)
+SESSION_CACHE_S = 10.0
+MODES = ("narration", "exploration", "combat")
+READ_TOOLS = frozenset({"claude_find_sessions", "claude_wait_for_event", "claude_current_state", "claude_session_summary",
+                        "get_table_state", "list_hidden_rolls", "claude_log_tool"})
+HINTS = {  # consignes rendues à Claude avec les refus de la table (codes stables)
+    "hidden_difficulty_cited": "Ne citez jamais une difficulté (DD, seuil, nombre à battre) : narrez seulement l'issue.",
+    "ai_gm_suspended": "L'hôte a suspendu le MJ IA ou repris la main : n'écrivez rien, rappelez gm_wait_for_event.",
+    "claude_not_designated": "L'hôte ne vous a pas confié cette table : il choisit « Claude de <membre> » dans sa console.",
+    "no_table_session": "Aucune table de cette campagne ne vous est confiée : demandez à l'hôte de vous choisir comme MJ IA.",
+    "claude_operator_not_gm": "Vous n'êtes plus MJ de cette campagne au hub.",
+    "action_not_pending": "Cette action a déjà reçu sa réponse ou a été annulée : ne la narrez pas deux fois.",
+    "roll_not_pending": "Ce jet n'attend pas d'issue (pas encore lancé, déjà narré ou annulé).",
+    "session_paused": "La partie est en pause : attendez sa reprise (gm_wait_for_event).",
+    "session_ended": "La partie est terminée : écrivez le résumé de session si ce n'est pas fait.",
+    "human_gm_required": "Seul le MJ peut faire cela.",
+    "validation_error": "Arguments refusés par la table : relisez la description de l'outil.",
+}
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+class PlayRefused(GMError):
+    """Refus métier de la table pour Claude : code conservé, consigne jointe."""
+    code = "table_refused"
+
+    def __init__(self, reason: str):
+        super().__init__(reason, reason=reason)
+
+
+@dataclass(frozen=True)
+class PlayContext:
+    operator_sub: str
+    campaign_ref: str
+    lang: str
+    request_id: str
+
+
+class ClaudeTable:
+    """Client MCP de rpg-table pour la passerelle : jeton de service gm-agents, sujet du membre, délais propres à l'attente."""
+
+    def __init__(self, tokens, backend, *, wait_backend=None, clock: Callable[[], float] = time.monotonic):
+        self.tokens, self.backend, self.clock = tokens, backend, clock
+        self.wait_backend = wait_backend or backend
+        self.sessions: dict[tuple[str, str], tuple[float, str | None]] = {}
+
+    @classmethod
+    def from_services(cls, services, env) -> "ClaudeTable | None":
+        table = getattr(services, "table", None)
+        backend = getattr(table, "backend", None)
+        if backend is None:
+            return None
+        url = env.get("TABLE_MCP_URL")
+        wait_backend = HttpMcpBackend(url, timeout=float(env.get("GM_AGENTS_CLAUDE_WAIT_S", WAIT_DEFAULT_S)) + 20) \
+            if url and isinstance(backend, HttpMcpBackend) else None
+        return cls(services.tokens, backend, wait_backend=wait_backend)
+
+    async def call(self, tool: str, arguments: dict[str, Any], *, timeout: float = 15.0) -> dict[str, Any]:
+        scopes = ["table:read"] if tool in READ_TOOLS else ["table:state", "table:write"]
+        token = await self.tokens.token("rpg-table", scopes, view="gm")
+        backend = self.wait_backend if tool == "claude_wait_for_event" else self.backend
+        try:
+            result = await asyncio.wait_for(backend.call(tool, arguments, token=token, request_id=outgoing_request_id()),
+                                            timeout=timeout)
+        except asyncio.TimeoutError:
+            raise UpstreamUnavailable(reason="table_unavailable") from None
+        if not result.ok:
+            code = result.error_code or "table_refused"
+            if code in ("upstream_unavailable", "service_unavailable", "internal_error"):
+                raise UpstreamUnavailable(reason="table_unavailable")
+            raise PlayRefused(code)
+        return result.data if isinstance(result.data, dict) else {}
+
+    async def session(self, ctx: PlayContext, *, fresh: bool = False) -> str:
+        key = (ctx.campaign_ref, ctx.operator_sub)
+        hit = self.sessions.get(key)
+        if hit and hit[0] > self.clock() and not fresh and hit[1]:
+            return hit[1]
+        data = await self.call("claude_find_sessions", {"campaign_ref": ctx.campaign_ref, "operator_sub": ctx.operator_sub})
+        items = [i for i in data.get("items", []) if isinstance(i, dict) and isinstance(i.get("session_id"), str)]
+        session = items[0]["session_id"] if items else None
+        self.sessions[key] = (self.clock() + SESSION_CACHE_S, session)
+        if len(self.sessions) > 1024:
+            self.sessions.pop(next(iter(self.sessions)))
+        if session is None:
+            raise PlayRefused("no_table_session")
+        return session
+
+    async def at_table(self, ctx: PlayContext, tool: str, arguments: dict[str, Any], **kwargs) -> dict[str, Any]:
+        session = await self.session(ctx)
+        args = {"session_id": session, "operator_sub": ctx.operator_sub, **arguments}
+        try:
+            return await self.call(tool, args, **kwargs)
+        except PlayRefused as refusal:
+            if refusal.reason != "claude_not_designated":
+                raise
+            self.sessions.pop((ctx.campaign_ref, ctx.operator_sub), None)  # l'hôte a changé de MJ : relire au prochain appel
+            raise
+
+    # ---- outils exposés à Claude ----
+    async def wait(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        body = {k: args[k] for k in ("timeout_s", "since_seq") if k in args}
+        timeout = float(body.get("timeout_s") or WAIT_DEFAULT_S)
+        return await self.at_table(ctx, "claude_wait_for_event", body, timeout=timeout + 20)
+
+    async def current(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        return await self.at_table(ctx, "claude_current_state", {})
+
+    async def summary(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        return await self.at_table(ctx, "claude_session_summary", {})
+
+    async def narrate(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        session = await self.session(ctx)
+        replies, resolves = sorted(args.get("in_reply_to") or []), sorted(args.get("resolves") or [])
+        content = {"text": args["text"], "speaker": args.get("speaker"), "in_reply_to": replies, "resolves": resolves}
+        # Même narration rejouée (coupure, relance) : même opération, donc publiée et répondue une seule fois.
+        operation = str(uuid5(NAMESPACE_URL, f"claude-narrate:{ctx.operator_sub}:{session}:{_digest(content)}"))
+        body = {"operation_id": operation, "text": args["text"], "lang": ctx.lang, "in_reply_to": replies, "resolves": resolves}
+        if args.get("speaker"):
+            body["speaker"] = args["speaker"]
+        return await self.at_table(ctx, "claude_narrate", body)
+
+    async def write_summary(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        session = await self.session(ctx)
+        operation = str(uuid5(NAMESPACE_URL, f"claude-summary:{ctx.operator_sub}:{session}:{_digest(args['text'])}"))
+        return await self.at_table(ctx, "claude_write_summary", {"operation_id": operation, "text": args["text"], "lang": ctx.lang})
+
+    async def request_roll(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        """CM-7 : Claude ne lance jamais les dés ; la table les tire (jet secret) ou le joueur visé les lance (jet demandé)."""
+        session = await self.session(ctx)
+        secret = bool(args.get("secret"))
+        if not secret and not args.get("character_ref"):
+            raise PlayRefused("validation_error")
+        body = {"kind": "secret" if secret else "requested", "expression": args["expression"], "label": args.get("label", ""),
+                "reason": args.get("reason", ""), "lang": ctx.lang}
+        if args.get("difficulty") is not None:
+            body["difficulty"] = args["difficulty"]
+        if not secret:
+            body["target"] = args["character_ref"]
+        # Une demande identique encore ouverte (réponse perdue, relance) n'est jamais redemandée au joueur.
+        for status in ("requested", "rolled"):
+            listed = await self.call("list_hidden_rolls", {"session_id": session, "status": status})
+            for item in listed.get("items", []):
+                if (isinstance(item, dict) and item.get("author_kind") == "ai" and item.get("kind") == body["kind"]
+                        and item.get("expression") == body["expression"] and item.get("label") == body["label"]
+                        and item.get("difficulty") == body.get("difficulty")
+                        and (secret or item.get("character_ref") == body["target"])):
+                    return {"hidden_roll": item, "already_requested": True}
+        data = await self.call("hidden_roll", {"session_id": session, "operation_id": str(uuid4()), **body})
+        return {"hidden_roll": data, "already_requested": False}
+
+    async def set_mode(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        session = await self.session(ctx)
+        mode = args["mode"]
+        for attempt in range(2):
+            state = await self.call("get_table_state", {"session_id": session})
+            version = state.get("version")
+            if type(version) is not int or version < 1:
+                raise UpstreamUnavailable(reason="table_state_invalid")
+            if state.get("mode") == mode:
+                return {"mode": mode, "applied": False}
+            operation = str(uuid5(NAMESPACE_URL, f"claude-mode:{ctx.operator_sub}:{session}:{mode}:{version}"))
+            try:
+                data = await self.call("set_mode", {"session_id": session, "operation_id": operation,
+                                                    "expected_version": version, "mode": mode})
+                return {"mode": data.get("mode", mode), "applied": True, "version": data.get("version")}
+            except PlayRefused as refusal:
+                if refusal.reason != "conflict" or attempt:
+                    raise
+        raise UpstreamUnavailable(reason="table_unavailable")
+
+    def log(self, ctx: PlayContext, tool: str, arguments: dict[str, Any], code: str) -> None:
+        """CM-12 : chaque lecture de Claude part aussi au journal de la console de l'hôte, sans retarder Claude."""
+        text = json.dumps(arguments, ensure_ascii=False, sort_keys=True)[:300]
+        code = code if code.replace("_", "").isalpha() and len(code) <= 60 else "error"
+
+        async def send():
+            try:
+                session = await self.session(ctx)  # sans table confiée (préparation hors partie), rien à journaliser
+                await self.call("claude_log_tool", {"session_id": session, "operator_sub": ctx.operator_sub,
+                                                    "tool": tool, "arguments": text, "code": code}, timeout=5)
+            except Exception:  # noqa: BLE001 - le journal ne bloque jamais le jeu
+                log_event("claude.journal_failed", tool=tool)
+        task = asyncio.ensure_future(send())
+        _PENDING.add(task)
+        task.add_done_callback(_PENDING.discard)
+
+
+_PENDING: set[asyncio.Task] = set()
+
+Handler = Callable[[ClaudeTable, PlayContext, dict[str, Any]], Awaitable[dict[str, Any]]]
+HANDLERS: dict[str, Handler] = {
+    "gm_wait_for_event": ClaudeTable.wait,
+    "gm_current_state": ClaudeTable.current,
+    "gm_session_summary": ClaudeTable.summary,
+    "gm_narrate": ClaudeTable.narrate,
+    "gm_request_roll": ClaudeTable.request_roll,
+    "gm_set_mode": ClaudeTable.set_mode,
+    "gm_write_summary": ClaudeTable.write_summary,
+}
+
+
+def refusal_payload(reason: str, request_id: str) -> dict[str, Any]:
+    error = {"code": reason}
+    if reason in HINTS:
+        error["hint"] = HINTS[reason]
+    return {"error": error, "request_id": request_id}

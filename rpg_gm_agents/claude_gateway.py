@@ -8,8 +8,9 @@ Le Claude d'un membre (son abonnement personnel) ajoute UN connecteur : `<GM_AGE
   répond `not_found` (l'existence d'une campagne étrangère n'est jamais révélée).
 - Profils d'outils : « MJ principal » et « MJ assistant » (rôle gm : vision MJ de SA campagne, CM-5) ; « aide du joueur »
   (rôle player : vue joueur stricte, CM-23). Les outils `player_*` passent TOUJOURS par la vue joueur, même pour un MJ.
-- Aucun outil d'administration, aucun jet de dés, aucune écriture (CM-6, CM-7) : les outils de jeu arrivent au lot 3.
-Les appels passent par le registre d'outils du service (contexte injecté, traces, filtrage joueur, contrôle d'univers).
+- Aucun outil d'administration, aucun jet de dés lancé par Claude (CM-6, CM-7). Lectures : par le registre d'outils du
+  service (contexte injecté, traces, filtrage joueur, contrôle d'univers). Outils de jeu du profil MJ (lot 3, CM-9 à
+  CM-11) : relayés à la table (claude_play.py), qui fait foi et applique la supervision de l'hôte (lot 4, CM-12 à CM-14).
 """
 from __future__ import annotations
 
@@ -25,12 +26,14 @@ from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 import httpx
+import jsonschema
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 
+from rpg_gm_agents.claude_play import HANDLERS as PLAY, PlayContext, PlayRefused, ClaudeTable, refusal_payload
 from rpg_gm_agents.errors import ConfigError, GMError, UpstreamUnavailable
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.registry import CallContext, compact_result, scrub_for_players
@@ -208,11 +211,55 @@ def _rules(prefix: str, profile: str, who: str) -> list[GatewayTool]:
 
 GM = "[MJ principal ou assistant]"
 PLAYER = "[Aide du joueur]"
+_IDS = lambda prefix: {"type": "array", "maxItems": 6, "uniqueItems": True,  # noqa: E731
+                       "items": {"type": "string", "pattern": rf"^{prefix}/[0-9a-f-]{{36}}$"}}
+_TEXT = {"type": "string", "minLength": 1, "maxLength": 8000}
+
+
+def _play() -> list[GatewayTool]:
+    """Outils de jeu (lot 3) : la table tire les dés, affiche et lit la narration, garde les actions en attente."""
+    return [
+        GatewayTool("gm_wait_for_event", "gm", f"{GM} Attendre le prochain événement de la table (CM-9) : action d'un joueur, "
+                    "jet demandé que le joueur vient de lancer, message, intervention de l'hôte. L'appel reste ouvert jusqu'à un "
+                    "événement ou au délai (timeout_s, environ 50 s par défaut). À appeler EN BOUCLE pendant toute la partie : "
+                    "répondez à ce qui arrive, puis rappelez aussitôt. `pending` redonne à chaque appel les actions sans réponse "
+                    "et les jets dont l'issue reste à narrer : rien n'est perdu après une coupure, rien n'est à refaire deux fois. "
+                    "`status` suspended ou human : l'hôte a la main, n'écrivez rien et rappelez seulement cet outil.",
+                    {"timeout_s": {"type": "integer", "minimum": 1, "maximum": 600},
+                     "since_seq": {"type": "integer", "minimum": 0}}),
+        GatewayTool("gm_current_state", "gm", f"{GM} État courant de la table (CM-10), vision MJ : mode affiché, scène, horloge, "
+                    "combat, pions (PV, états), éléments cachés ou révélés, joueurs, actions et jets en attente. À lire au début "
+                    "d'une conversation ou après une coupure.", {}),
+        GatewayTool("gm_session_summary", "gm", f"{GM} Résumé de la session (CM-10) : résumés déjà écrits, dernières narrations, "
+                    "actions et jets récents, pour reprendre le fil sans dépendre de la mémoire de la conversation.", {}),
+        GatewayTool("gm_narrate", "gm", f"{GM} Narrer à toute la table (CM-11) : le texte s'affiche sur les écrans et la TV le lit "
+                    "à voix haute. in_reply_to = actions des joueurs (action/…) auxquelles vous répondez ; resolves = jets lancés "
+                    "(hidden-roll/…) dont vous narrez l'issue. Narrez toujours l'issue d'un jet, JAMAIS sa difficulté (aucun DD, "
+                    "seuil ou nombre à battre : refusé). speaker = nom du PNJ qui parle, pour une réplique. Un seul MJ narre.",
+                    {"text": _TEXT, "speaker": {"type": "string", "minLength": 1, "maxLength": 80},
+                     "in_reply_to": _IDS("action"), "resolves": _IDS("hidden-roll")}, ("text",)),
+        GatewayTool("gm_request_roll", "gm", f"{GM} Demander un jet à la table (CM-7) : vous ne lancez JAMAIS les dés. Jet demandé "
+                    "à un joueur (character_ref, difficulty cachée obligatoire) : son téléphone affiche la demande, il lance, "
+                    "gm_wait_for_event vous apporte le total et l'issue. Jet secret du MJ (secret=true, sans joueur) : la table "
+                    "le tire aussitôt, seul le MJ le voit. label = type de jet montré au joueur (« Perception »).",
+                    {"character_ref": {"type": "string", "pattern": r"^characters:character/[0-9a-f-]{36}$"},
+                     "expression": {"type": "string", "pattern": r"^\s*[0-9]{0,3}d[0-9]{1,4}(\s*[+-]\s*[0-9]{1,3})*\s*(adv|dis)?\s*$",
+                                    "maxLength": 64},
+                     "label": {"type": "string", "maxLength": 120}, "difficulty": {"type": "integer", "minimum": 0, "maximum": 60},
+                     "reason": {"type": "string", "maxLength": 200}, "secret": {"type": "boolean"}}, ("expression", "label")),
+        GatewayTool("gm_set_mode", "gm", f"{GM} Changer ce qu'affichent tous les écrans : narration, exploration (carte, brouillard) "
+                    "ou combat (battlemap, initiative). Une fois, quand la scène change vraiment.",
+                    {"mode": {"type": "string", "enum": ["narration", "exploration", "combat"]}}, ("mode",)),
+        GatewayTool("gm_write_summary", "gm", f"{GM} Écrire le résumé de la session dans le journal (fin de session ou avant de "
+                    "passer la main) : il sera relu par gm_session_summary. Réservé au MJ, jamais montré aux joueurs.",
+                    {"text": _TEXT}, ("text",)),
+    ]
 TOOLS: tuple[GatewayTool, ...] = (
     *_lore("gm_", "gm", GM), *_rules("gm_", "gm", GM),
     GatewayTool("gm_get_character", "gm", f"{GM} Lire la fiche d'un personnage joueur de la campagne (characters:character/<id> "
                 "rendu par list_my_campaigns).", {"character_ref": _S}, ("character_ref",), "get_character",
                 lambda a: {"ident": _character_id(a.pop("character_ref"))} | a),
+    *_play(),
     *_lore("player_", "player", PLAYER), *_rules("player_", "player", PLAYER),
     GatewayTool("player_my_character", "player", f"{PLAYER} Lire SA fiche de personnage dans cette campagne, telle que le joueur "
                 "la voit. Répondre sur la fiche ; ne jamais proposer ni jouer une action à la place du joueur.",
@@ -226,9 +273,10 @@ LIST_CAMPAIGNS = types.Tool(name="list_my_campaigns", description=(
 INSTRUCTIONS = (
     "Passerelle de la plateforme JDR pour le Claude d'un membre. Appelez d'abord list_my_campaigns. Profil MJ (outils gm_*) : "
     "vision MJ de VOTRE campagne seulement, secrets compris, à ne jamais révéler aux joueurs autrement que par les outils de "
-    "révélation. Profil aide du joueur (outils player_*) : seulement ce que voit le joueur ; répondre sur la fiche, les règles "
-    "et ce que le personnage sait, sans jamais proposer ni jouer une action. Ne lancez jamais de dés vous-même ; ne citez "
-    "jamais une difficulté cachée.")
+    "révélation. Pour mener une partie que l'hôte vous a confiée : gm_current_state et gm_session_summary, puis "
+    "gm_wait_for_event en boucle ; répondez aux actions par gm_narrate, demandez les jets par gm_request_roll. Profil aide du "
+    "joueur (outils player_*) : seulement ce que voit le joueur ; répondre sur la fiche, les règles et ce que le personnage "
+    "sait, sans jamais proposer ni jouer une action. Ne lancez jamais de dés vous-même ; ne citez jamais une difficulté cachée.")
 
 
 def result(payload: dict[str, Any], failed: bool = False) -> types.CallToolResult:
@@ -242,8 +290,8 @@ def error(code: str, request_id: str) -> types.CallToolResult:
 
 class ClaudeGateway:
     def __init__(self, registry, introspector, *, public_url: str, authorization_server: str,
-                 allowed_hosts: list[str] | None = None):
-        self.registry, self.introspector = registry, introspector
+                 allowed_hosts: list[str] | None = None, play: ClaudeTable | None = None):
+        self.registry, self.introspector, self.play = registry, introspector, play
         self.public_url, self.authorization_server = public_url.rstrip("/"), authorization_server.rstrip("/")
         self.resource = self.public_url + PATH
         server = Server("rpg-claude-gateway", version="0.1.0", instructions=INSTRUCTIONS,
@@ -331,6 +379,11 @@ class ClaudeGateway:
             if lang not in ("fr", "en"):
                 code = "validation_error"
                 return error(code, rid)
+            play = PlayContext(principal.sub, grant.ref, lang, rid)
+            if tool.name in PLAY:
+                code, payload = await self.play_tool(tool, play, arguments, rid)
+                return result(payload, code != "ok")
+            logged = dict(arguments)
             characters = frozenset(_character_id(c) for c in grant.characters)
             if tool.name == "player_my_character":
                 if arguments or not grant.characters:
@@ -347,6 +400,8 @@ class ClaudeGateway:
             context = CallContext(view=view, session_id="", campaign_ref=grant.ref, universe_ref=grant.universe_ref,
                                   edition_id=grant.edition_id, lang=lang, character_ids=characters, request_id=rid)
             res = await self.registry.call(REGISTRY_ROLE[tool.profile], tool.registry_tool, arguments, context)
+            if tool.profile == "gm" and self.play is not None:
+                self.play.log(play, tool.name, logged, "ok" if res.ok else res.error_code or "upstream_error")  # CM-12
             if not res.ok:
                 code = res.error_code or "upstream_error"
                 return error(code, rid)
@@ -364,6 +419,23 @@ class ClaudeGateway:
             log_event("claude.tool", tool=name if name in BY_NAME or name == "list_my_campaigns" else "unknown", code=code,
                       grant=principal.grant_id if principal else None, duration_ms=int((time.monotonic() - t0) * 1000),
                       request_id=rid)
+
+
+    async def play_tool(self, tool: GatewayTool, ctx: PlayContext, arguments: dict[str, Any], rid: str):
+        """Outil de jeu relayé à la table ; ses refus reviennent à Claude avec leur code et une consigne."""
+        if self.play is None:
+            return "table_not_configured", refusal_payload("table_not_configured", rid)
+        schema = {k: v for k, v in tool.schema().items() if k != "required"} | {
+            "required": list(tool.required), "properties": tool.properties}
+        try:
+            jsonschema.validate(arguments, schema)
+        except jsonschema.ValidationError:
+            return "validation_error", refusal_payload("validation_error", rid)
+        try:
+            data = await PLAY[tool.name](self.play, ctx, arguments)
+        except PlayRefused as refusal:
+            return refusal.reason, refusal_payload(refusal.reason, rid)
+        return "ok", data | {"request_id": rid}
 
 
 def create_gateway(env: Mapping[str, str], services) -> ClaudeGateway | None:
@@ -386,7 +458,8 @@ def create_gateway(env: Mapping[str, str], services) -> ClaudeGateway | None:
         raise ConfigError("Invalid introspection cache TTL", reason="bad_limits")
     hosts = [h.strip() for h in env.get("GM_AGENTS_ALLOWED_HOSTS", "").split(",") if h.strip()]
     return ClaudeGateway(services.registry, HubIntrospector(hub, services.tokens, ttl=ttl), public_url=public,
-                         authorization_server=authorization_server, allowed_hosts=hosts)
+                         authorization_server=authorization_server, allowed_hosts=hosts,
+                         play=ClaudeTable.from_services(services, env))
 
 
 def mount(app, gateway: ClaudeGateway) -> None:
