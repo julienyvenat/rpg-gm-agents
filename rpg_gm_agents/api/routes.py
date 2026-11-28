@@ -78,6 +78,7 @@ class SessionOut(Strict):
     spent_eur: Optional[float]
     created_at: datetime
     closed_at: Optional[datetime]
+    suspended: bool = False
 
 
 class Actor(Strict):
@@ -218,7 +219,11 @@ def build_router(svc: Services) -> APIRouter:
 
     def output(g, role='gm'):
         link = svc.table.linked(g.id)
+        from rpg_gm_agents.db import suspended
+        with Session(svc.engine) as s:
+            paused = suspended(s, g.id)
         return session_out(g, role).model_copy(update={'table_session_id': link.table_session_id if link else None,
+            'suspended': paused,
             'roster_revision':bridge.roster_revision(g.id) if role=='gm' and link else None})
 
     async def delegated(game,p,subject_sub,**kwargs):
@@ -363,6 +368,41 @@ def build_router(svc: Services) -> APIRouter:
             raise Forbidden('Delegation requires the table identity')
         role = await require_member(p, g.campaign_ref, svc.membership, live=False)
         return output(g, role)
+
+    class SuspensionBody(Strict):
+        operation_id: uuid.UUID
+        subject_sub: str | None = Field(default=None, max_length=100)
+
+    async def suspension(session_id, body, p, value):
+        """Suspendre / reprendre le MJ IA (console de l'hôte, H-5) : MJ de la campagne seulement, par la table liée
+        (identité de l'hôte déléguée) ou directement. Les tours en cours ne sont pas touchés (la table les annule)."""
+        p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
+        g = load(session_id)
+        if svc.table.linked(session_id):
+            authority = await delegated(g, p, body.subject_sub, need_gm=True)
+            subject = authority.subject_sub
+        else:
+            if body.subject_sub is not None:
+                raise Forbidden('Delegation requires the table identity')
+            await require_member(p, g.campaign_ref, svc.membership, need_gm=True)
+            subject = p.sub
+        from rpg_gm_agents.db import SessionSuspension
+        with Session(svc.engine) as s:
+            row = s.get(SessionSuspension, session_id) or SessionSuspension(session_id=session_id, updated_by=subject,
+                                                                            operation_id=str(body.operation_id))
+            if row.operation_id != str(body.operation_id) or row.suspended != value:
+                row.suspended, row.updated_by, row.operation_id, row.updated_at = value, subject, str(body.operation_id), utcnow()
+                s.add(row)
+                s.commit()
+        return output(load(session_id))
+
+    @r.post("/sessions/{session_id}/suspend", response_model=SessionOut)
+    async def suspend_session(session_id: str, body: SuspensionBody, p: P):
+        return await suspension(session_id, body, p, True)
+
+    @r.post("/sessions/{session_id}/resume", response_model=SessionOut)
+    async def resume_session(session_id: str, body: SuspensionBody, p: P):
+        return await suspension(session_id, body, p, False)
 
     @r.post("/sessions/{session_id}/close", response_model=SessionOut)
     async def close_session(session_id: str, p: P):

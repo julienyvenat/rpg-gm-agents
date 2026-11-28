@@ -57,6 +57,21 @@ class Turn(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class SessionSuspension(SQLModel, table=True):
+    """MJ IA suspendu par l'hôte depuis la console de la table (H-5) : aucun nouveau tour tant qu'il n'est pas repris."""
+    __tablename__ = "session_suspension"
+    session_id: str = Field(foreign_key="game_session.id", primary_key=True)
+    suspended: bool = False
+    updated_by: str
+    operation_id: str
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+def suspended(db, session_id) -> bool:
+    row = db.get(SessionSuspension, session_id)
+    return bool(row and row.suspended)
+
+
 class CampaignModelChoice(SQLModel, table=True):
     __tablename__ = 'campaign_model_choice'
     campaign_ref: str = Field(primary_key=True)

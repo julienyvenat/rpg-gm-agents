@@ -111,6 +111,9 @@ class TurnService:
                 raise NotFound("Not found")
             if sess.status != "open":
                 raise Conflict("Session is closed", reason="session_closed")
+            from rpg_gm_agents.db import suspended
+            if suspended(s, req.session_id):
+                raise Conflict("AI GM suspended by the host", reason="session_suspended")
             existing = s.exec(select(Turn).where(Turn.session_id == req.session_id,
                                                  Turn.operation_id == req.operation_id)).first()
             actor = character_id(req.actor_ref)
@@ -251,6 +254,8 @@ class TurnService:
                     if self.engine.dialect.name=='sqlite': s.connection().exec_driver_sql('BEGIN IMMEDIATE')
                     game=s.exec(select(GameSession).where(GameSession.id==req.session_id).with_for_update()).one()
                     if game.status!='open': raise Conflict('Session is closed',reason='session_closed')
+                    from rpg_gm_agents.db import suspended
+                    if suspended(s,req.session_id): raise Conflict('AI GM suspended by the host',reason='session_suspended')
                     if req.roster_revision is not None:
                         from rpg_gm_agents.table_bridge import RosterState
                         revision=s.get(RosterState,req.session_id)
