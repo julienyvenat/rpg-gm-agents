@@ -67,6 +67,14 @@ class SessionSuspension(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class SuspensionReceipt(SQLModel, table=True):
+    """Une opération suspend/resume n'est appliquée qu'une fois : rejouée plus tard, elle ne change plus rien."""
+    __tablename__ = "session_suspension_receipt"
+    session_id: str = Field(foreign_key="game_session.id", primary_key=True)
+    operation_id: str = Field(primary_key=True)
+    suspended: bool
+
+
 def suspended(db, session_id) -> bool:
     row = db.get(SessionSuspension, session_id)
     return bool(row and row.suspended)

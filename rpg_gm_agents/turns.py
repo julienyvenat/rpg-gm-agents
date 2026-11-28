@@ -111,11 +111,12 @@ class TurnService:
                 raise NotFound("Not found")
             if sess.status != "open":
                 raise Conflict("Session is closed", reason="session_closed")
-            from rpg_gm_agents.db import suspended
-            if suspended(s, req.session_id):
-                raise Conflict("AI GM suspended by the host", reason="session_suspended")
             existing = s.exec(select(Turn).where(Turn.session_id == req.session_id,
                                                  Turn.operation_id == req.operation_id)).first()
+            from rpg_gm_agents.db import suspended
+            if existing is None and suspended(s, req.session_id):
+                # A retried, already played turn is still replayed; only new turns wait for the host.
+                raise Conflict("AI GM suspended by the host", reason="session_suspended")
             actor = character_id(req.actor_ref)
             if actor is None or actor not in sess.character_ids:
                 if req.authority_hash:

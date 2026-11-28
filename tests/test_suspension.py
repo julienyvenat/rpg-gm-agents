@@ -33,3 +33,21 @@ def test_suspended_ai_gm_refuses_turns_until_the_host_resumes(tmp_path):
     assert played.status_code == 200, played.text
     events = [frame['event'] for frame in parse_sse(played.text)]
     assert 'narration' in events and events[-1] == 'turn.completed'
+
+
+def test_a_replayed_suspend_never_suspends_again_and_old_turns_still_replay(tmp_path):
+    env = Env(tmp_path, provider=ReactiveFakeProvider())
+    sid = env.create_session().json()['id']
+    op = str(uuid.uuid4())
+    played = env.turn(sid, 'Je salue le tavernier', op=op, extra={'X-Characters-Token': env.ctoken()})
+    assert played.status_code == 200, played.text
+    first = body()
+    env.client.post(f'/api/v1/sessions/{sid}/suspend', json=first, headers=env.h())
+    # The already played turn is replayed even while suspended; a new one is refused.
+    replay = env.turn(sid, 'Je salue le tavernier', op=op, extra={'X-Characters-Token': env.ctoken()})
+    assert replay.status_code == 200 and parse_sse(replay.text)[-1]['event'] == 'turn.completed'
+    env.client.post(f'/api/v1/sessions/{sid}/resume', json=body(), headers=env.h())
+    # A late retry of the first suspension (proxy, MCP client) does not suspend the AI GM again.
+    again = env.client.post(f'/api/v1/sessions/{sid}/suspend', json=first, headers=env.h())
+    assert again.status_code == 200 and again.json()['suspended'] is False
+    assert env.client.post(f'/api/v1/sessions/{sid}/resume', json=first, headers=env.h()).status_code == 409

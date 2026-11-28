@@ -387,13 +387,19 @@ def build_router(svc: Services) -> APIRouter:
                 raise Forbidden('Delegation requires the table identity')
             await require_member(p, g.campaign_ref, svc.membership, need_gm=True)
             subject = p.sub
-        from rpg_gm_agents.db import SessionSuspension
+        from rpg_gm_agents.db import SessionSuspension, SuspensionReceipt
+        operation = str(body.operation_id)
         with Session(svc.engine) as s:
-            row = s.get(SessionSuspension, session_id) or SessionSuspension(session_id=session_id, updated_by=subject,
-                                                                            operation_id=str(body.operation_id))
-            if row.operation_id != str(body.operation_id) or row.suspended != value:
-                row.suspended, row.updated_by, row.operation_id, row.updated_at = value, subject, str(body.operation_id), utcnow()
-                s.add(row)
+            if svc.engine.dialect.name == 'sqlite': s.connection().exec_driver_sql('BEGIN IMMEDIATE')
+            receipt = s.get(SuspensionReceipt, (session_id, operation))
+            if receipt is not None:
+                if receipt.suspended != value:
+                    raise Conflict('operation_id reused with a different request', reason='operation_conflict')
+            else:
+                row = s.get(SessionSuspension, session_id) or SessionSuspension(session_id=session_id, updated_by=subject,
+                                                                                operation_id=operation)
+                row.suspended, row.updated_by, row.operation_id, row.updated_at = value, subject, operation, utcnow()
+                s.add_all([row, SuspensionReceipt(session_id=session_id, operation_id=operation, suspended=value)])
                 s.commit()
         return output(load(session_id))
 
