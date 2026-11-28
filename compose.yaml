@@ -33,6 +33,7 @@ services:
       CHARACTERS_MCP_URL: ${CHARACTERS_MCP_URL:-http://characters:8000/mcp}
       CODEX_MCP_URL: ${CODEX_MCP_URL:-}
       MEDIA_MCP_URL: ${MEDIA_MCP_URL:-http://media:8000/mcp}
+      HUB_MCP_URL: ${HUB_MCP_URL:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-openrouter}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
