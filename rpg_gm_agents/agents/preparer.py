@@ -28,7 +28,7 @@ VERSION = "1"  # changer la consigne ou le découpage : incrémenter (toutes les
 NPC_LINES = 2  # répliques préparées par PNJ présent
 SCENE_WAITING = 3  # textes d'attente propres à la scène
 UNIVERSE_WAITING = 8  # stock général de l'univers, utilisé en secours (PS-7)
-MAX_MATERIAL_CHARS = 16_000
+MAX_FIELD_CHARS = 3_000  # par texte et par langue : le prompt et les empreintes lisent la même version bornée
 LANG_NAME = {"fr": "French", "en": "English"}
 # Champs `data` du codex lus par type : les mêmes servent au prompt et aux empreintes (une entrée du prompt qui change
 # reprépare donc toujours sa partie). Les issues d'une scène (dénouements) ne sont jamais envoyées : rien à révéler.
@@ -87,22 +87,34 @@ def fingerprint(kind: str, lang: str, inputs: Any) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def _cut(value: Any) -> Any:
+    if isinstance(value, str):
+        return value[:MAX_FIELD_CHARS]
+    if isinstance(value, dict):
+        return {key: _cut(child) for key, child in value.items()}
+    if isinstance(value, list):
+        return [_cut(child) for child in value]
+    return value
+
+
 def _text(entity: dict | None, *fields: str) -> dict | None:
+    """Champs d'une entité lus par l'agent, bornés : la même valeur entre dans le prompt et dans les empreintes."""
     if not entity:
         return None
     data = entity.get("data") or {}
     out = {"id": entity.get("id"), "name": entity.get("name"), "body": entity.get("body")}
     out.update({name: data.get(name) for name in fields if data.get(name) is not None})
-    return out
+    return _cut(out)
 
 
 def plan(material: dict[str, Any], lang: str) -> list[Part]:
     """Plan déterministe des éléments d'une scène (ou du stock de l'univers) et empreinte des entrées de chaque partie.
 
-    Chaque partie ne dépend que de ce qu'elle utilise : modifier un PNJ ne touche que ses répliques, modifier le lieu
-    touche narration, image, musique et textes d'attente, mais pas les répliques d'un PNJ (hors nom du lieu)."""
+    Chaque partie ne dépend que de ce qu'elle utilise, et le prompt ne lui envoie que cela (`material_prompt`) : modifier
+    un PNJ ne touche que ses répliques ; l'acte et le scénario ne touchent que la narration ; le monde, la scène et le
+    lieu touchent toutes les parties."""
     universe = material["universe"]
-    world = {"name": universe.get("name"), "description": universe.get("description")}
+    world = _cut({"name": universe.get("name"), "description": universe.get("description")})
     scene = material.get("scene")
     if scene is None:  # stock de l'univers
         keys = [(str(i), i - 1, None) for i in range(1, UNIVERSE_WAITING + 1)]
@@ -121,7 +133,7 @@ def plan(material: dict[str, Any], lang: str) -> list[Part]:
         npc_id = npc["id"]
         parts.append(Part(f"npc:{npc_id}", "npc_line", [(f"{npc_id}#{i}", i - 1, npc_id) for i in range(1, NPC_LINES + 1)],
                           fingerprint("npc_line", lang, {"npc": _text(npc, *FIELDS["npc"]), "world": world,
-                                                         "scene": moment, "location": (place or {}).get("name")})))
+                                                         "scene": moment, "location": place})))
     parts.append(Part("waiting", "waiting_text", [(str(i), i - 1, None) for i in range(1, SCENE_WAITING + 1)],
                       fingerprint("waiting_text", lang, {"scene": moment, "location": place, "world": world})))
     return parts
@@ -166,17 +178,22 @@ def requested(todo: list[Part]) -> dict[str, Any]:
 
 
 def material_prompt(material: dict[str, Any], todo: list[Part]) -> str:
-    """Données de la scène pour le modèle : bornées, balisées, sans les éléments déjà préparés."""
+    """Données de la scène pour le modèle : balisées, sans les éléments déjà préparés, et seulement les entrées des
+    parties demandées (celles de leurs empreintes) : un texte qui n'est pas dans l'empreinte n'est jamais lu."""
     universe = material["universe"]
-    blocks = [_block("world", {"name": universe.get("name"), "description": universe.get("description")})]
+    blocks = [_block("world", _cut({"name": universe.get("name"), "description": universe.get("description")}))]
     if material.get("scene") is not None:
-        blocks += [_block("scenario", _text(material.get("scenario"), *FIELDS["scenario"])),
-                   _block("act", _text(material.get("act"), *FIELDS["act"])),
-                   _block("scene", _text(material["scene"], *FIELDS["scene"])),
-                   _block("location", _text(material.get("location"), *FIELDS["location"])),
-                   _block("npcs", [_text(npc, *FIELDS["npc"]) for npc in material.get("npcs") or []])]
-    text = "Material (data):\n" + "\n".join(blocks)
-    return text[:MAX_MATERIAL_CHARS] + "\n" + _block("requested", requested(todo))
+        names = {part.name for part in todo}
+        wanted_npcs = {part.keys[0][2] for part in todo if part.kind == "npc_line"}
+        if "narration" in names:
+            blocks += [_block("scenario", _text(material.get("scenario"), *FIELDS["scenario"])),
+                       _block("act", _text(material.get("act"), *FIELDS["act"]))]
+        blocks += [_block("scene", _text(material["scene"], *FIELDS["scene"])),
+                   _block("location", _text(material.get("location"), *FIELDS["location"]))]
+        if wanted_npcs:
+            blocks.append(_block("npcs", [_text(npc, *FIELDS["npc"]) for npc in material.get("npcs") or []
+                                          if npc.get("id") in wanted_npcs]))
+    return "Material (data):\n" + "\n".join(blocks) + "\n" + _block("requested", requested(todo))
 
 
 def _clean(value: Any) -> str | None:

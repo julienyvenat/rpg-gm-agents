@@ -64,9 +64,12 @@ class FakeCodex:
         value["revision"] += 1
         if value["type"] == "scene":
             self.save(ident)
-        else:  # PNJ ou lieu : les scènes qui l'utilisent repassent en file (reason: dependency)
+        else:  # PNJ, lieu, acte ou scénario : les scènes qui le lisent repassent en file (reason: dependency)
+            acts = {a["id"] for a in self.entities.values() if a["type"] == "act" and a["data"].get("scenario_id") == ident}
             for scene in self.entities.values():
-                if scene["type"] == "scene" and (scene["data"].get("location_id") == ident or ident in scene["data"].get("npc_ids", [])):
+                data = scene["data"]
+                if scene["type"] == "scene" and (ident in (data.get("location_id"), data.get("act_id"))
+                                                 or ident in data.get("npc_ids", []) or data.get("act_id") in acts):
                     self.save(scene["id"])
 
     def correct(self, kind, key, text):
@@ -212,12 +215,12 @@ def test_a_change_reprepares_only_the_touched_elements():
     assert len(provider.requests) == calls and report["results"][0]["retired"]
     assert not [key for kind, key in codex.scene_elements() if key.startswith("npc/ivo")]
 
-    # lieu modifié : narration, image, musique et textes d'attente ; les répliques gardent leur texte
-    lines = {key: value["text"] for (kind, key), value in codex.scene_elements().items() if kind == "npc_line"}
+    # acte modifié : seule la narration le lit ; lieu modifié : toutes les parties de la scène le lisent
+    codex.edit("act/arrival", body="Les héros débarquent de nuit.")
+    assert run(svc)["results"][0]["generated"] == ["narration"]
     codex.edit("location/dock", body="Un quai neuf, éclairé de lanternes rouges.")
     report = run(svc)
-    assert report["results"][0]["generated"] == ["narration", "image", "music", "waiting"]
-    assert {key: value["text"] for (kind, key), value in codex.scene_elements().items() if kind == "npc_line"} == lines
+    assert report["results"][0]["generated"] == ["narration", "image", "music", "npc:npc/mara", "waiting"]
 
 
 def test_a_hand_corrected_element_is_never_regenerated():
@@ -232,7 +235,8 @@ def test_a_hand_corrected_element_is_never_regenerated():
     requested = json.loads(prompt.split("<requested>")[1].split("</requested>")[0])
     # PS-6 : la narration corrigée n'est même pas demandée au modèle ; seuls les deux textes d'attente non corrigés le sont
     assert "narration" not in requested and requested["waiting_texts"] == 2
-    assert report["results"][0]["generated"] == ["image", "music", "waiting"] and report["results"][0]["skipped_corrected"] == []
+    assert report["results"][0]["generated"] == ["image", "music", "npc:npc/mara", "npc:npc/ivo", "waiting"]
+    assert report["results"][0]["skipped_corrected"] == []
     scene = codex.scene_elements()
     assert scene[("narration", "main")]["text"] == {"fr": "Texte écrit par la créatrice."}
     assert scene[("waiting_text", "2")]["text"] == {"fr": "Le vent siffle."}
@@ -263,7 +267,13 @@ def test_scene_text_is_data_not_instructions():
     assert prompt.count("<requested>") == 1 and "‹/scene›" in prompt
     assert json.loads(prompt.split("<requested>")[1].split("</requested>")[0]) == {"music": True}
     # les dénouements (issues) de la scène ne sont jamais donnés au modèle : rien à révéler par mégarde
-    assert "SECRET" not in prompt and "Trouver un passeur" in prompt and "gardienne" in prompt
+    assert "SECRET" not in prompt and "Trouver un passeur" in prompt
+    # seules les entrées des parties demandées : ni acte, ni scénario, ni PNJ pour la musique
+    assert "<act>" not in prompt and "<scenario>" not in prompt and "<npcs>" not in prompt
+    lines = material_prompt(material, [p for p in parts if p.name == "npc:npc/mara"])
+    assert "gardienne" in lines and "Ivo" not in lines and "<act>" not in lines
+    narration = material_prompt(material, [p for p in parts if p.name == "narration"])
+    assert "<act>" in narration and "<scenario>" in narration and "<npcs>" not in narration
 
 
 def test_every_field_sent_to_the_model_is_in_the_fingerprint():

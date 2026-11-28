@@ -26,9 +26,16 @@ rpg-media (lot 2 : génération, banques de sons).
 
 Chaque partie (narration, image, musique, répliques d'un PNJ, textes d'attente) a une empreinte SHA-256 de ses seules
 entrées : champs lus de la scène, du lieu, du PNJ, de l'acte, du scénario et de l'univers, langue et version de la
-consigne. Les champs envoyés au modèle et ceux des empreintes viennent de la même liste (`FIELDS`). Seules les parties
-dont l'empreinte a changé, qui manquent ou qui sont en erreur sont redemandées, en un appel au modèle par scène.
-Modifier un PNJ ne reprépare que ses répliques ; modifier le lieu ne touche pas aux répliques.
+consigne. Le prompt n'envoie que les entrées des parties demandées, avec les mêmes champs (`FIELDS`) bornés de la même
+façon (3 000 caractères par texte et par langue) : un texte lu par le modèle est toujours dans l'empreinte de la partie.
+Seules les parties dont l'empreinte a changé, qui manquent ou qui sont en erreur sont redemandées, en un appel au modèle
+par scène.
+
+| Modification | Parties repréparées |
+| --- | --- |
+| un PNJ présent | ses répliques |
+| l'acte ou le scénario | la narration |
+| la scène, son lieu ou l'univers | toutes les parties de la scène |
 
 Un élément corrigé à la main est exclu **avant** l'appel au modèle : il n'est même pas demandé. Le codex refuse de
 toute façon de l'écrire ou de le retirer. Un PNJ retiré de la scène : ses répliques non corrigées sont retirées.
@@ -39,7 +46,8 @@ Les dénouements d'une scène (`issues`) ne sont jamais envoyés au modèle. Le 
 ## Échecs et budget
 
 - Le modèle échoue : les parties touchées passent `error` (`generation_failed`, en gardant leur dernier contenu, donc
-  « à revoir » dans le Studio). La demande reste en file et sera retentée au prochain passage.
+  « à revoir » dans le Studio). La demande reste en file, repasse en fin de file et sera retentée plus tard : une scène
+  qui échoue ne bloque pas les autres.
 - Une sortie manquante pour un élément : `error` / `missing_output`.
 - Plafond par passage : `GM_AGENTS_PREPARER_MAX_TOKENS` (200 000) et `GM_AGENTS_PREPARER_MAX_EUR` (1,00). Au-delà,
   le passage s'arrête et les scènes restantes attendent le suivant (`budget_exceeded`).
