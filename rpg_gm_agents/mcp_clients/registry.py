@@ -210,6 +210,17 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"target": _S, "recipe": {"type": "object"}, "rationale": {"type": "string", "maxLength": 4000},
                   "agent": _S, "model": _S, "base_version": {"type": ["string", "null"], "maxLength": 40}},
                  ["target", "recipe", "rationale"]), (ENGINE,), _RULES_INJECT),
+    # File de préparation du codex (CDC Préparation du scénario, lot 1) : agent de préparation, hors partie, jamais exposée
+    # à un modèle. Scope de service dédié `codex:prepare` (aucune lecture ni écriture d'entité).
+    ToolDef("get_preparation_queue", "codex", "codex:prepare", "List the scenes and universes waiting for preparation.",
+            _obj({**_PAGE}), (ENGINE,)),
+    ToolDef("get_preparation_material", "codex", "codex:prepare",
+            "Read the material of a scene (or universe stock) to prepare, with its current prepared elements.",
+            _obj({"universe_id": _S, "owner_id": _S}, ["universe_id", "owner_id"]), (ENGINE,)),
+    ToolDef("store_prepared_elements", "codex", "codex:prepare",
+            "Store prepared elements; elements corrected by hand are never overwritten.",
+            _obj({"universe_id": _S, "owner_id": _S, "submit": {"type": "object"}}, ["universe_id", "owner_id", "submit"]),
+            (ENGINE,)),
     ToolDef("get_character", "characters", "characters:read",
             "Read a character sheet by UUID (what the caller is allowed to see).",
             _obj({"ident": _S}, ["ident"]), (ENGINE, "arbiter", *CLAUDE), {"lang": "lang"}, character_arg="ident"),

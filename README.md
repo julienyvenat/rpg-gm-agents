@@ -77,6 +77,14 @@ dans codex et media.
 (`MODEL_TRANSLATOR`, sinon `MODEL_ARCHITECT`), la fait contrôler par rpg-rules puis la **propose**. Seul le
 gardien des règles valide ; une proposition ne s'exécute jamais. Voir [docs/rules-translation.md](docs/rules-translation.md).
 
+## Agent de préparation du scénario
+
+`rpg-gm-agents prepare [--watch] [--limit 10] [--scene universe/<slug>:scene/<slug> ...]` vide, hors partie, la file
+de préparation du codex : pour chaque scène enregistrée au Studio, il écrit narration, prompt d'image, ambiance
+musicale, répliques des PNJ présents et textes d'attente, plus le stock de textes d'attente de l'univers
+(`MODEL_PREPARER`, sinon `MODEL_ARCHITECT`). Il ne reprépare que les éléments touchés et ne regénère jamais un
+élément corrigé à la main. Voir [docs/preparation.md](docs/preparation.md).
+
 ## Harnais de partie scriptée
 
 ```sh
