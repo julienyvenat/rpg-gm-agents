@@ -116,7 +116,9 @@ def _fake_provider(script: dict[str, Any], ids: list[str]):
 
 
 def _resolve(item: Any, ids: list[str]) -> Any:
-    """Remplace `{{pc0}}`, `{{pc1}}`… par l'UUID réel du PJ dans les réponses scriptées."""
+    """Remplace `{{pc0}}`, `{{pc1}}`… par l'UUID réel du PJ dans les réponses scriptées (un élément calculé reste tel quel)."""
+    if callable(item):
+        return item
     text = json.dumps(item)
     for i, cid in enumerate(ids):
         text = text.replace("{{pc%d}}" % i, cid)

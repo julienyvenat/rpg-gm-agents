@@ -270,3 +270,18 @@ def test_human_gm_mode_and_question_turns_leave_hidden_rolls_alone():
     transcript = play(svc, pcs, ["Lyra"], [{"text": "Combien de PV me reste-t-il ?", "actor": 0}])
     assert not [e for e in transcript[0]["events"] if e["event"] == "hidden_roll.narrated"]
     assert next(iter(backend.rolls.values()))["status"] == "rolled"
+
+
+def test_ai_gm_goes_on_without_an_absent_player(setup):
+    """CDC §11: an absent player never blocks the group; the AI GM goes on and narrates the outcome."""
+    world, backend, _, pcs, ctx = setup
+    call(world, *READ_DC, ctx)
+    made = call(world, "hidden_roll", {"kind": "group", "expression": "1d20+3", "label": "Discrétion", "difficulty": 15,
+                                       "rule_ref": DC_TABLE, "members": [{"character_id": pcs[0]}, {"character_id": pcs[1]}]}, ctx).data
+    first = backend.rolls["hidden-roll/" + made["members"][0]["hidden_roll_id"]]
+    first["result"], first["status"], first["outcome"] = {"total": 17}, "rolled", "success"
+    with pytest.raises(GMError):  # a single roll is closed by the code once narrated, never by hand
+        call(world, "manage_hidden_roll", {"hidden_roll_id": made["members"][0]["hidden_roll_id"], "action": "resolve"}, ctx)
+    done = call(world, "manage_hidden_roll", {"hidden_roll_id": made["hidden_roll_id"], "action": "resolve"}, ctx).data
+    assert done["status"] == "resolved" and done["outcome"] == "success"
+    assert [m["status"] for m in done["members"]] == ["resolved", "resolved"]

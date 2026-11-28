@@ -118,6 +118,12 @@ def hidden_narration(request: LLMRequest) -> str:
     return " ".join(lines)
 
 
+def narration(request: LLMRequest, index: int = 0) -> str:
+    """Narration factice : les issues des jets cachés en fiction, puis une phrase d'ambiance (banc : élément de script)."""
+    hidden = hidden_narration(request)
+    return (hidden + " " if hidden else "") + NARRATIONS[index % len(NARRATIONS)].format(name=_actor(request))
+
+
 def world_draft(request: LLMRequest) -> dict[str, Any]:
     """Brouillon d'univers factice (architecte) : le brouillon de référence du banc, complet et valide (lieux, PNJ,
     faction, lore, scénario avec actes, scènes, indices et rencontre). Le titre du lore reprend le début de la consigne
@@ -312,7 +318,6 @@ class ReactiveFakeProvider:
         system = next((m.content or "" for m in request.messages if m.role == "system"), "")
         if "QUESTION HORS PERSONNAGE" in system:
             return QA_ANSWER
-        variant = NARRATIONS[self._narrations % len(NARRATIONS)]
+        text = narration(request, self._narrations)
         self._narrations += 1
-        hidden = hidden_narration(request)
-        return (hidden + " " if hidden else "") + variant.format(name=_actor(request))
+        return text

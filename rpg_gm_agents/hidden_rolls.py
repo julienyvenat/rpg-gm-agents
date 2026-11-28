@@ -139,6 +139,11 @@ class HiddenRollTable:
         if table_id is None:
             return {"done": False, "reason": "no_table_binding"}
         ident = _ident(args["hidden_roll_id"])
+        if action == "resolve":
+            # Narrated outcomes are closed by the code; by hand, only a group still waiting for an absent player.
+            current = next((i for i in await self.listing(ctx.session_id) if _ident(i.get("hidden_roll_id")) == ident), None)
+            if current is None or current.get("kind") != "group" or current.get("status") != "requested":
+                raise ValidationFailed("Only a group roll waiting for an absent player is resolved by hand", reason="invalid_action")
         data = await self.table.call("manage_hidden_roll", {
             "session_id": table_id, "hidden_roll_id": ident, "action": action,
             "operation_id": _operation(action, table_id, ctx.turn_id, {"id": ident, **body}), **body}, write=True, retry=True)
@@ -259,10 +264,11 @@ def register_hidden_roll_tools(registry, table) -> HiddenRollTable:
     registry.register_local(ToolDef(
         "manage_hidden_roll", "local", "local:table_hidden_roll_manage",
         "action=reveal: show a hidden roll's result, difficulty and outcome to the whole table, only when the scenario "
-        "calls for it. action=cancel: a wrong hidden roll (wrong player, wrong expression, wrong difficulty) is redone at "
+        "calls for it. action=resolve, on a group roll still waiting for an absent player only: go on without them, the "
+        "group outcome counts those who rolled; narrate it now. action=cancel: a wrong hidden roll (wrong player, wrong expression, wrong difficulty) is redone at "
         "once (a secret roll is re-drawn, a player gets a new request); corrections in expression / difficulty (with "
         "rule_ref) / label; the cancelled roll stays in the GM journal.",
-        _obj({"hidden_roll_id": {"type": "string", "maxLength": 64}, "action": {"type": "string", "enum": ["reveal", "cancel"]},
+        _obj({"hidden_roll_id": {"type": "string", "maxLength": 64}, "action": {"type": "string", "enum": ["reveal", "resolve", "cancel"]},
               "reason": {"type": "string", "maxLength": 200}, "expression": EXPR,
               "difficulty": {"type": "integer", "minimum": 0, "maximum": 60}, "rule_ref": RULE,
               "label": {"type": "string", "maxLength": 120}}, ["hidden_roll_id", "action"]),
