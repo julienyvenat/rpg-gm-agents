@@ -50,3 +50,8 @@ def test_memory_writes_and_other_roles_stay_closed():
     nocampaign = CallContext(**{**GM.__dict__, "campaign_ref": None})
     assert asyncio.run(reg.call("narrator", "get_memory_overview", {}, nocampaign)).error_code == "campaign_required"
     assert len(hub.calls) == 1
+
+
+def test_memory_tools_are_hidden_without_a_hub():
+    reg = ToolRegistry({}, StaticTokenProvider({}))
+    assert not MEMORY_TOOLS & {t.name for t in reg.tools_for("narrator")}

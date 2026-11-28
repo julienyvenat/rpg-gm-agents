@@ -317,12 +317,14 @@ class ToolRegistry:
         return self._local[name][0] if name in self._local else BY_NAME.get(name)
 
     def tools_for(self, role: str, view: str | None = None) -> list[ToolDef]:
-        """`view="player"` masque les outils réservés au MJ : le modèle qui écrit pour les joueurs ne les voit pas."""
+        """`view="player"` masque les outils réservés au MJ : le modèle qui écrit pour les joueurs ne les voit pas.
+        Les outils du hub n'apparaissent que si HUB_MCP_URL est configuré."""
         if role == ENGINE:
             return []
         defs = [*CATALOG, *(d for d, _ in self._local.values())]
         return [d for d in defs if role in d.roles and (self.enable_planned or not d.planned)
-                and not (d.gm_only and view == "player")]
+                and not (d.gm_only and view == "player")
+                and not (d.service == "hub" and "hub" not in self._backends)]  # hub optionnel : pas d'outil mort
 
     def specs_for(self, role: str, view: str | None = None) -> list[ToolSpec]:
         """Spécifications exposées au modèle : seulement les outils du rôle, sans les arguments injectés."""
