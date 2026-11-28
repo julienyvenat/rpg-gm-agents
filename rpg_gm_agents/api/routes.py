@@ -93,6 +93,8 @@ class TurnBody(Strict):
     lang: Optional[Literal["en", "fr"]] = None
     mode: Literal["ai_gm", "human_gm"] = "ai_gm"
     operation_id: uuid.UUID
+    # Posé par la table quand un joueur a lancé un jet demandé par le MJ IA : le tour narre l'issue (jets cachés, IA-3).
+    trigger: Optional[Literal["hidden_roll"]] = None
 
 
 class MediaOut(Strict):
@@ -532,9 +534,9 @@ def build_router(svc: Services) -> APIRouter:
                           text=body.text, lang=body.lang or g.lang, mode=body.mode, operation_id=str(body.operation_id),
                           request_id=request_id_var.get() or str(uuid.uuid4()),
                           subject_sub=authority.subject_sub if authority else p.sub,
-                          command_hash=fingerprint(body.model_dump(mode='json')),
+                          command_hash=fingerprint(body.model_dump(mode='json', exclude={'trigger'} if body.trigger is None else None)),
                           authority_hash=authority.stamp if authority else '',authorize=guard,
-                          roster_revision=bridge.roster_revision(g.id) if authority else None)
+                          roster_revision=bridge.roster_revision(g.id) if authority else None, trigger=body.trigger or '')
         stream = await svc.turns.start(req, role)
 
         async def frames():

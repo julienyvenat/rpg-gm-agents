@@ -103,9 +103,11 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     register_mode_tool(registry, table)
     register_private_tools(registry, table)
     register_rules_tools(registry, table)
+    from rpg_gm_agents.hidden_rolls import register_hidden_roll_tools
+    hidden = register_hidden_roll_tools(registry, table)
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
                         arbiter=arbiter, narrator=narrator, media=media, budgets=budgets, dice_factory=table.roller,
-                        combat=TableCombat(table))
+                        combat=TableCombat(table), hidden=hidden)
     turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
     _recover_jobs(engine)
     return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets, table)

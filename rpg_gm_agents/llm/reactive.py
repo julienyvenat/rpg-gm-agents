@@ -1,7 +1,8 @@
 """Fournisseur factice réactif : répond seul, de façon plausible et déterministe, aux agents d'un tour de jeu.
 
 Sert à jouer et à tester de bout en bout sans clé (`LLM_PROVIDER=fake`, `GM_AGENTS_ENV=dev`) : aucun réseau, coût nul.
-Jamais d'appel d'outil ; une sortie structurée est toujours valide pour le schéma demandé. L'architecte d'univers
+Jamais d'appel d'outil ; une sortie structurée est toujours valide pour le schéma demandé. Le narrateur raconte en fiction
+l'issue des jets cachés du MJ présents dans les faits du tour (`hidden_outcomes`, `hidden_requests`), sans difficulté. L'architecte d'univers
 reçoit un brouillon d'exemple complet (`world_draft`), pour tester « Nouvel univers » → génération IA sans clé. Aucune qualité narrative
 visée. Les tests qui maîtrisent chaque réponse utilisent `FakeProvider` (scriptable), le banc aussi.
 """
@@ -30,6 +31,27 @@ NARRATIONS = (
 QA_ANSWER = "Le MJ factice ne dispose pas de cette information : consultez la fiche du personnage ou les règles."
 ARBITER_NOTE = "Aucune règle à appliquer : l'action se résout par la narration."
 SHORT_TEXT = "Rien de notable : la partie continue."
+FACTS = re.compile(r"^FACTS OF THIS TURN \(authoritative\):\n(.*)$", re.M)
+LANG = re.compile(r"réponds en (\w+)|Answer in (\w+)", re.I)
+# Issues des jets cachés, en fiction : ni difficulté, ni « réussite » / « échec » (IA-3).
+HIDDEN = {
+    "fr": {"check": {"success": "{who} remarque ce qui devait l'être : un détail trahit ce que cache la scène.",
+                     "failure": "{who} ne remarque rien d'inhabituel, et la scène garde ses secrets."},
+           "secret": {"success": "Rien ne semble bouger ; pourtant, quelque part, quelque chose a changé.",
+                      "failure": "Un bruit ténu traverse les lieux, comme si quelqu'un avait trahi sa présence."},
+           "group": {"success": "Ensemble, {who} se couvrent les uns les autres et passent sans encombre.",
+                     "failure": "Malgré les efforts de {who}, le groupe se trahit et la situation leur échappe."},
+           "gm_decides": "{who} retient son souffle : la suite reste en suspens.",
+           "request": "C'est au tour de {who} de lancer les dés.", "and": " et "},
+    "en": {"check": {"success": "{who} notices what matters: a detail betrays what the scene was hiding.",
+                     "failure": "{who} notices nothing unusual, and the scene keeps its secrets."},
+           "secret": {"success": "Nothing seems to move; yet somewhere, something has changed.",
+                      "failure": "A faint sound crosses the room, as if someone had betrayed their presence."},
+           "group": {"success": "Together, {who} cover one another and get through unnoticed.",
+                     "failure": "Despite the efforts of {who}, the group gives itself away and things slip from their grasp."},
+           "gm_decides": "{who} holds their breath: what follows remains uncertain.",
+           "request": "It is {who}'s turn to roll the dice.", "and": " and "},
+}
 
 
 def _estimate(request: LLMRequest) -> int:
@@ -57,6 +79,43 @@ def _actor(request: LLMRequest) -> str:
             if found:
                 return found[-1].strip()
     return "Le personnage"
+
+
+def _facts(request: LLMRequest) -> dict[str, Any]:
+    found = FACTS.findall(_last_user(request))
+    try:
+        value = json.loads(found[-1]) if found else {}
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _lang(request: LLMRequest) -> str:
+    system = next((m.content or "" for m in request.messages if m.role == "system"), "")
+    found = LANG.search(system)
+    lang = (found.group(1) or found.group(2) or "").lower() if found else ""
+    return "en" if lang.startswith("en") else "fr"
+
+
+def hidden_narration(request: LLMRequest) -> str:
+    """Une phrase de fiction par issue de jet caché, puis l'invitation des joueurs attendus ; vide sans jet caché."""
+    facts, words = _facts(request), HIDDEN[_lang(request)]
+    lines = []
+    for item in facts.get("hidden_outcomes") or []:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("kind") if item.get("kind") in ("check", "secret", "group") else "secret"
+        outcome = item.get("gm_outcome")
+        if kind == "group":
+            who = words["and"].join(str(m.get("character")) for m in item.get("members") or [] if isinstance(m, dict))
+        else:
+            who = str(item.get("character") or _actor(request))
+        template = words[kind].get(outcome) if outcome in ("success", "failure") else words["gm_decides"]
+        lines.append(template.format(who=who or _actor(request)))
+    for item in facts.get("hidden_requests") or []:
+        if isinstance(item, dict):
+            lines.append(words["request"].format(who=item.get("character") or _actor(request)))
+    return " ".join(lines)
 
 
 def world_draft(request: LLMRequest) -> dict[str, Any]:
@@ -255,4 +314,5 @@ class ReactiveFakeProvider:
             return QA_ANSWER
         variant = NARRATIONS[self._narrations % len(NARRATIONS)]
         self._narrations += 1
-        return variant.format(name=_actor(request))
+        hidden = hidden_narration(request)
+        return (hidden + " " if hidden else "") + variant.format(name=_actor(request))

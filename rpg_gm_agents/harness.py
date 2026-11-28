@@ -41,12 +41,19 @@ async def play_script(script: dict[str, Any], services, character_ids: list[str]
         s.add(g)
         s.commit()
         sid = g.id
+        if script.get("table_session_id"):
+            # Partie liée à une table (double en mémoire) : jets de la table, jets cachés du MJ IA.
+            from rpg_gm_agents.table_dice import TableLink
+            s.add(TableLink(session_id=sid, table_session_id=script["table_session_id"], campaign_ref=g.campaign_ref))
+            s.commit()
     transcript: list[dict[str, Any]] = []
     for i, turn in enumerate(script["turns"]):
+        if callable(turn.get("before")):
+            turn["before"]()  # ex. le joueur lance le jet demandé sur son téléphone (banc)
         actor = character_ids[int(turn.get("actor", 0))]
         req = TurnRequest(session_id=sid, actor_ref=f"characters:character/{actor}", actor_name=names[int(turn.get("actor", 0))],
                           text=turn["text"], lang=script.get("lang", "en"), mode=turn.get("mode", "ai_gm"),
-                          operation_id=str(uuid.uuid4()), request_id=str(uuid.uuid4()))
+                          operation_id=str(uuid.uuid4()), request_id=str(uuid.uuid4()), trigger=turn.get("trigger", ""))
         events = [{"seq": ev.seq, "event": ev.event, "visibility": ev.visibility, "data": ev.data}
                   async for ev in await services.turns.start(req, "gm")]
         await services.turns.drain()  # le directeur de scène tourne en tâche de fond : on l'attend avant le tour suivant

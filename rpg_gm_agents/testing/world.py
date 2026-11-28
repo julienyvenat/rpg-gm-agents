@@ -31,7 +31,9 @@ ENTITIES = {
 }
 CATALOG_CONDITIONS = {"condition/poisoned", "condition/blinded", "condition/petrified"}
 SECTIONS = {"spells/casting-spells": "Concentration: a Constitution saving throw, DC 10 or half the damage taken.",
-            "playing-the-game/d20-tests": "d20 Test: roll d20 + modifiers vs DC or AC; Advantage/Disadvantage."}
+            "playing-the-game/d20-tests": "d20 Test: roll d20 + modifiers vs DC or AC; Advantage/Disadvantage.",
+            "playing-the-game/d20-tests/ability-checks": "Typical Difficulty Classes: Very easy 5, Easy 10, Medium 15, Hard 20, "
+                                                         "Very hard 25, Nearly impossible 30."}
 
 
 def rules_handler(tool: str, args: dict[str, Any], token: str | None):

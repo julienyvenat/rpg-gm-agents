@@ -57,6 +57,8 @@ class TurnRequest:
     authority_hash: str = ''
     authorize: Callable[[], Awaitable] | None = None
     roster_revision: int | None = None
+    # `hidden_roll` : tour déclenché par la table quand un joueur a lancé un jet demandé par le MJ IA (narrer l'issue).
+    trigger: str = ''
 
 
 @dataclass
@@ -79,12 +81,14 @@ def visible_to(ev: StoredEvent, viewer_role: str) -> bool:
 
 class TurnService:
     def __init__(self, *, engine, settings: Settings, llm: LLMClient, registry: ToolRegistry, memory: SessionMemory,
-                 arbiter: Arbiter, narrator: Narrator, media=None, budgets: SessionBudgets | None = None, dice_factory=None, combat=None):
+                 arbiter: Arbiter, narrator: Narrator, media=None, budgets: SessionBudgets | None = None, dice_factory=None, combat=None,
+                 hidden=None):
         self.engine, self.settings, self.llm, self.registry = engine, settings, llm, registry
         self.memory, self.arbiter, self.narrator = memory, arbiter, narrator
         self.dice_factory = dice_factory
         self.combat = combat  # TableCombat | None : démarrage de combat côté table, par le moteur seulement
         self.media = media  # MediaDirector | None : jamais attendu par le tour
+        self.hidden = hidden  # HiddenRollTable | None : issues des jets cachés du MJ IA à narrer (IA-3)
         self.budgets = budgets or SessionBudgets()
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task] = set()
@@ -339,7 +343,12 @@ class TurnService:
                                        "model_choice_version": model_snapshot.choice_version if model_snapshot else None}))
             actor = character_id(req.actor_ref)
             hist = self.memory.context(req.session_id, ctx.view).lines
-            player_intent = await classify(self.llm, req.text, budget, context_lines=hist)
+            if req.trigger == "hidden_roll" and not human:
+                # Le joueur a lancé le jet demandé : rien à arbitrer, le narrateur raconte l'issue (IA-3).
+                from rpg_gm_agents.agents.router import PlayerIntent
+                player_intent = PlayerIntent(intent="roleplay", summary=req.text[:300], target=None, action_type="none")
+            else:
+                player_intent = await classify(self.llm, req.text, budget, context_lines=hist)
             state["intent"] = player_intent.intent
             self._checkpoint(req.session_id, sb)  # dépense persistée au fil du tour : un crash ne l'efface pas
             emit(Event("intent", {"intent": player_intent.intent, "summary": player_intent.summary[:300],
@@ -482,12 +491,23 @@ class TurnService:
             # Effects and combat start may have changed the table. Never narrate
             # the pre-resolution snapshot as if it were still current.
             nreq.scene_context = await self._scene_context(req)
+        hidden = self.hidden is not None and req.mode == "ai_gm" and intent.intent in ("action", "roleplay")
+        if hidden:
+            # Every known outcome of the AI GM's hidden rolls is narrated now, without its difficulty (IA-3, IA-6).
+            nreq.hidden = await self.hidden.pending(req.session_id, names)
         narration = await self.narrator.narrate(nreq, ctx, budget)
         await self._authority(req,ctx.turn_id)
         self._checkpoint(req.session_id, sb)
+        if narration.corrected:
+            emit(Event("narration.corrected", {"code": "difficulty_cited"}, "gm"))
         emit(Event("narration", {"text": narration.text, "lang": narration.lang, "visibility": narration.visibility},
                    narration.visibility))
         self.narrator.remember(ctx, nreq, narration)
+        if hidden:
+            ids = list(dict.fromkeys([*(nreq.hidden or {}).get("ids", []), *ctx.hidden_rolls]))
+            done = await self.hidden.settle(ctx, ids) if ids else []
+            if done:
+                emit(Event("hidden_roll.narrated", {"hidden_roll_ids": done}, "gm"))
         refused = bool(nreq.resolution and nreq.resolution.refused)
         if self.media and self.media.eligible(mode=req.mode, intent=intent.intent, refused=refused, narration=narration.text) \
                 and narration.visibility == "all":
