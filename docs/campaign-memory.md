@@ -11,7 +11,9 @@ La mémoire vit dans le hub (MJ seul, lot 0). Ce service la **remplit** sans act
 - Fin de séance : lieux prévus par le scénario (`scenario_ref` du contexte de session du hub, ou de la fin de scène) que
   le groupe a dépassés sans y aller → `place_missed`.
 - Échec du modèle ou du hub : le curseur ne bouge pas ; la boucle `GM_AGENTS_MEMORY_SWEEP_S` rattrape plus tard, et
-  traite aussi les séances closes côté hub.
+  traite aussi les séances closes côté hub. Elle abandonne une séance après 5 échecs de suite (un nouveau tour relance)
+  et n'interroge plus une séance sans message depuis 14 jours.
+- Une entrée mise à jour garde sa séance et sa scène d'origine (MC-2).
 - `GET /api/v1/sessions/{id}/memory` : état du relevé, MJ seul (jamais le contenu de la mémoire).
 
 ## Résumés (lot 2)
@@ -26,6 +28,6 @@ La mémoire vit dans le hub (MJ seul, lot 0). Ce service la **remplit** sans act
 - Voix et lecture en début de séance : côté rpg-table (voix Piper en direct de rpg-media).
 
 ## Réglages
-`MODEL_MEMORY` (sinon le modèle du narrateur), `GM_AGENTS_MEMORY_MAX_TOKENS` / `_MAX_EUR` (plafond d'un passage, compté
-dans la dépense de la séance), `GM_AGENTS_MEMORY_BATCH_CHARS` (0 : fin de scène et de séance seulement),
+`MODEL_MEMORY` (sinon le modèle du narrateur), `GM_AGENTS_MEMORY_MAX_TOKENS` / `_MAX_EUR` (plafond d'un passage ; la
+dépense est suivie dans l'état du relevé, jamais imputée au plafond de la séance), `GM_AGENTS_MEMORY_BATCH_CHARS` (0 : fin de scène et de séance seulement),
 `GM_AGENTS_MEMORY_SWEEP_S` (0 : pas de rattrapage automatique).
