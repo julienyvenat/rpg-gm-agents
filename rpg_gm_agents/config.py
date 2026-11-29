@@ -97,6 +97,14 @@ class Settings:
     translator_max_eur: float = 0.50
     preparer_max_tokens: int = 200_000  # plafond d'un passage de l'agent de préparation (toutes scènes du passage)
     preparer_max_eur: float = 1.00
+    # Médias de la préparation (lot 2) : voix, image et ambiance de banque demandées à rpg-media (scope media:prepare).
+    preparer_media: bool = False
+    preparer_image_provider: str = "openrouter-image"
+    preparer_speech_provider: str = "default"  # Piper quand l'opérateur de media l'a configuré
+    preparer_speech_format: str = "wav"  # Piper ne produit que du WAV
+    preparer_sound_provider: str = "default"  # banques de sons de media (catalogue, puis Freesound)
+    preparer_narrator_voice: str | None = None  # None : voix par défaut de media
+    preparer_npc_voices: tuple[str, ...] = ()  # voix réparties de façon stable entre les PNJ ; () : celle du narrateur
     memory_max_tokens: int = 60_000  # plafond d'un passage de l'IA de mémoire de campagne (un lot de transcription)
     memory_max_eur: float = 0.30
     memory_batch_chars: int = 6_000  # relevé pendant la partie dès que ce volume de transcription attend (0 : fin de scène/séance seulement)
@@ -200,6 +208,12 @@ class Settings:
             raise ConfigError("Invalid preparer limit", reason="bad_limits") from None
         if prep[0] < 1000 or prep[1] <= 0:
             raise ConfigError("Invalid preparer limit", reason="bad_limits")
+        prep_media = e.get("GM_AGENTS_PREPARER_MEDIA", "off").strip().lower()
+        prep_format = e.get("GM_AGENTS_PREPARER_SPEECH_FORMAT", "wav").strip().lower()
+        if prep_media not in ("on", "off") or prep_format not in ("wav", "mp3"):
+            raise ConfigError("GM_AGENTS_PREPARER_MEDIA must be on or off, the speech format wav or mp3",
+                              reason="bad_preparer_media")
+        npc_voices = tuple(v.strip() for v in e.get("GM_AGENTS_PREPARER_NPC_VOICES", "").split(",") if v.strip())
         try:
             mem = (int(e.get("GM_AGENTS_MEMORY_MAX_TOKENS", "60000")), float(e.get("GM_AGENTS_MEMORY_MAX_EUR", "0.30")),
                    int(e.get("GM_AGENTS_MEMORY_BATCH_CHARS", "6000")), float(e.get("GM_AGENTS_MEMORY_SWEEP_S", "120")))
@@ -234,6 +248,11 @@ class Settings:
             auth_sheet_ttl_s=sheet_ttl, architect_max_tokens=arch[0], architect_max_eur=arch[1],
             translator_max_tokens=trans[0], translator_max_eur=trans[1],
             preparer_max_tokens=prep[0], preparer_max_eur=prep[1],
+            preparer_media=prep_media == "on", preparer_speech_format=prep_format, preparer_npc_voices=npc_voices,
+            preparer_image_provider=e.get("GM_AGENTS_PREPARER_IMAGE_PROVIDER", "openrouter-image"),
+            preparer_speech_provider=e.get("GM_AGENTS_PREPARER_SPEECH_PROVIDER", "default"),
+            preparer_sound_provider=e.get("GM_AGENTS_PREPARER_SOUND_PROVIDER", "default"),
+            preparer_narrator_voice=e.get("GM_AGENTS_PREPARER_NARRATOR_VOICE") or None,
             memory_max_tokens=mem[0], memory_max_eur=mem[1], memory_batch_chars=mem[2], memory_sweep_s=mem[3],
             media_watch_delays=watch,
             media_mode=media, media_min_turns=media_min, media_max_per_session=media_max,

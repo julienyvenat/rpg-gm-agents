@@ -123,10 +123,16 @@ class ToolDef:
     character_arg: str | None = None  # argument désignant un PJ : doit appartenir au contexte (session)
     user_token: bool = False  # jamais le jeton de service : exige le jeton de l'UTILISATEUR présent dans le contexte
     gm_only: bool = False  # contenu réservé au MJ (mémoire de campagne) : refusé et masqué dans un contexte joueur
+    remote: str | None = None  # nom de l'outil MCP appelé, s'il diffère (même outil du service sous une autre autorité)
+    extra_scopes: tuple[str, ...] = ()  # scopes ajoutés au jeton de service (ex. media:prepare)
 
     @property
     def audience(self) -> str:
         return f"rpg-{self.service}"
+
+    @property
+    def mcp_name(self) -> str:
+        return self.remote or self.name
 
 
 @dataclass
@@ -290,6 +296,17 @@ CATALOG: tuple[ToolDef, ...] = (
                                                                                     ["body"]), (ENGINE,)),
     ToolDef("generate_speech", "media", "media:generate", "Request a speech.", _obj({"body": {"type": "object"}},
                                                                                      ["body"]), (ENGINE,)),
+    # Préparation du scénario (Studio, hors campagne) : mêmes outils de media sous le scope de service media:prepare.
+    ToolDef("prepare_image", "media", "media:generate", "Request a prepared scene image.",
+            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_image", extra_scopes=("media:prepare",)),
+    ToolDef("prepare_speech", "media", "media:generate", "Request a prepared voice.",
+            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_speech", extra_scopes=("media:prepare",)),
+    ToolDef("prepare_sound", "media", "media:generate", "Search a sound bank for a scene ambiance.",
+            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_sound", extra_scopes=("media:prepare",)),
+    ToolDef("get_prepared_job", "media", "media:read", "Read a preparation media job.",
+            _obj({"ident": _S}, ["ident"]), (ENGINE,), remote="get_job", extra_scopes=("media:prepare",)),
+    ToolDef("get_prepared_asset", "media", "media:read", "Read a preparation asset.",
+            _obj({"ident": _S}, ["ident"]), (ENGINE,), {"lang": "lang"}, remote="get_asset", extra_scopes=("media:prepare",)),
     ToolDef("apply_damage", "characters", "characters:state", "Apply arbitrated damage to a character.",
             _obj({"ident": _S, "amount": _I, "expected_version": _I, "operation_id": _S},
                  ["ident", "amount", "expected_version", "operation_id"]), (ENGINE,), {"lang": "lang"},
@@ -476,10 +493,10 @@ class ToolRegistry:
                     if not token:
                         raise Forbidden("A user token is required for this operation", reason="user_token_required")
                 else:
-                    token = await self._tokens.token(d.audience, [d.scope], view=view)
+                    token = await self._tokens.token(d.audience, [d.scope, *d.extra_scopes], view=view)
                 if ctx.authorize:
                     await ctx.authorize()
-                res = await backend.call(d.name, args, token=token, request_id=ctx.request_id)
+                res = await backend.call(d.mcp_name, args, token=token, request_id=ctx.request_id)
                 # Mutations return their receipt before the caller rechecks authority:
                 # an already committed effect must survive expiry/cancellation.
                 if ctx.authorize and d.scope.endswith(':read'):
