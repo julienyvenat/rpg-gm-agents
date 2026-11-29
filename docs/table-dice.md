@@ -144,3 +144,27 @@ modèle ne décide d'aucun effet.
 
 Vérification : `tests/test_table_conditions.py` (pose et retrait une seule fois par tour, refus en consultation,
 durées écoulées dans les outils et les faits de scène, modèle scripté qui retire un état échu).
+
+## Zones d'effet (CDC Zones d'effet, lot 6)
+
+Source : CDC « Zones d'effet » v1.0, ZE-18. Le MJ IA place les zones des monstres et des pièges, lit les créatures
+touchées calculées par rpg-rules et corrige la liste avant application, par les mêmes routes et les mêmes droits que
+le MJ humain (outils MCP de la table, voir rpg-table `docs/zones.md`).
+
+| Outil local | Rôles | Outil de la table | Effet |
+| --- | --- | --- | --- |
+| `zone_shapes` | arbitre, narrateur | `zone_catalog` | Formes du système de règles et grille de la carte |
+| `list_zones` | arbitre, narrateur | `list_zones` | Gabarits en attente (avec `touched`), zones durables et pièges (`durable`), cachés compris |
+| `check_zone` | arbitre, narrateur | `check_zone` | Portée et créatures touchées d'un gabarit (souffle, sort d'une créature, forme libre), sans rien appliquer |
+| `place_zone` | arbitre, narrateur | `place_zone` | Pose le gabarit ; avec `effect` (et `hidden`), une zone du MJ armée tout de suite (piège) |
+| `apply_zone` | arbitre, narrateur | `apply_zone` | Applique avec la liste corrigée (`targets`) : rpg-rules résout l'effet |
+| `cancel_zone`, `move_zone`, `end_zone` | arbitre, narrateur | idem | Retire un gabarit, déplace ou termine une zone durable |
+| `reveal_zone` | narrateur | `reveal_zone` | Montre une zone cachée (`discovered` après un jet de Perception réussi) |
+
+- Les écritures sont refusées en consultation d'un MJ humain (vue MJ) ; la lecture reste permise.
+- `operation_id` dérivé du tour et de la demande ; la vérification et le placement d'une même zone dans un tour
+  partagent leur `placement_id`, comme sur le pavé. Un tour rejoué ne place ni n'applique rien deux fois.
+- Une zone `visibility: hidden` n'est jamais évoquée dans la narration avant sa découverte.
+
+Vérification : `tests/test_table_zones.py` (souffle vérifié, placé, liste corrigée et appliquée une seule fois par
+tour ; piège caché posé, listé, révélé, terminé ; refus en consultation).
