@@ -147,7 +147,8 @@ def test_pending_outcomes_never_carry_the_difficulty_and_settle_resolves(setup):
     assert check == {"kind": "check", "about": "Perception", "gm_outcome": "success", "gm_note": "Fil tendu", "character": "Lyra"}
     assert group["gm_outcome"] == "success" and group["members"] == [{"character": "Bram", "gm_outcome": "failure"},
                                                                     {"character": "Cael", "gm_outcome": "success"}]
-    assert "15" not in json.dumps(ready) and "13" not in json.dumps(ready) and "difficulty" not in json.dumps(ready)
+    shown = json.dumps({key: value for key, value in ready.items() if key != "ids"})  # ids are random uuids
+    assert "15" not in shown and "13" not in shown and "difficulty" not in shown
     done = asyncio.run(hidden.settle(ctx, ready["ids"]))
     assert done == ready["ids"]
     assert {r["status"] for r in backend.rolls.values()} == {"resolved"}
