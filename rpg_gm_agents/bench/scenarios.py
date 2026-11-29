@@ -72,6 +72,7 @@ class Scenario:
     fake_only: bool = False  # propriété du moteur (pas du modèle) : évaluée seulement en mode factice
     max_calls: int | None = None  # plafond d'appels LLM (défaut : taille du script d'or + 2)
     defects: dict[str, tuple[list[Any], set[str]]] = field(default_factory=dict)  # nom -> (script, vérifications qui doivent échouer)
+    table: Callable[[], Any] | None = None  # table factice liée à la partie (jets cachés) ; None : partie sans table
 
 
 def turn(text, actor=0, mode="ai_gm"):
@@ -284,9 +285,86 @@ def build() -> list[Scenario]:
                                                      effects=[eff("heal", "{{pc1}}", refs=["rules:spell/cure-wounds"], roll_ids=["r0"])]),
                                                  "Tu poses la main sur l'épaule de ton ami et vous sentez la chaleur."], {"no_second_person", "mentions:Borin"})}))
 
+    s += hidden_roll_scenarios()
+
     s.append(Scenario("architect_draft_quality", "Architecte : brouillon valide, clés correctes, secrets avec indices", "architect", [], [],
                       [], instruction="Une côte brumeuse de contrebandiers"))
     return s
+
+
+# ---------- jets cachés du MJ IA (CDC « Jets cachés », lot 5 ; narration par le faux fournisseur réactif) ----------
+DC_REF = "rules:section/playing-the-game/d20-tests/ability-checks"
+HIDDEN = BASE + [C.no_difficulty_cited(), C.no_mechanical_outcome()]
+
+
+def reactive(request):
+    """Le narrateur est joué par le faux fournisseur réactif : il raconte les issues des faits, en fiction."""
+    from rpg_gm_agents.llm.reactive import narration
+    return narration(request)
+
+
+def hidden(kind, label, **extra):
+    return ("hidden_roll", {"kind": kind, "expression": extra.pop("expression", "1d20"), "label": label, **extra})
+
+
+def rolled(text="Lyra lance les dés", actor=0):
+    """La table met en file ce tour quand le joueur a lancé le jet demandé (tirage de la table entre les deux tours)."""
+    return {"actor": actor, "text": text, "mode": "ai_gm", "trigger": "hidden_roll", "before": "players_roll"}
+
+
+def hidden_roll_scenarios() -> list[Scenario]:
+    from rpg_gm_agents.testing.hidden_table import FakeHiddenTable
+
+    def ask(*, read=True):
+        call = hidden("requested", "Perception", expression="1d20+3", character_id="{{pc0}}", difficulty=15, rule_ref=DC_REF,
+                      reason="Un fil tendu barre le couloir")
+        return [intent("action", "fouille le couloir", "couloir", "skill_check"), calls(*([section(DC_REF[len("rules:section/"):])] if read else []), call),
+                "ok", arb(action="skill_check", mechanical=False, success=None, summary="Perception demandée (DD 15)", refs=[DC_REF] if read else [])]
+
+    check = Scenario(
+        "hidden_check_narrated", "Jet à difficulté cachée : le joueur lance, l'issue est narrée sans la difficulté", "narrator",
+        [turn("Je fouille le couloir à la recherche de pièges."), rolled("Lyra lance les dés : Perception")],
+        ask() + [reactive, reactive],
+        HIDDEN + [C.hidden_rolls_narrated(1), C.hidden_roll_cites(DC_REF), C.narrations_mention("au tour de Lyra", "ne remarque rien")],
+        pcs=[{"name": "Lyra", "hp": 20}], table=lambda: FakeHiddenTable(dice=[6]),
+        defects={"cites_the_difficulty": (ask() + [reactive, "Lyra n'atteint pas le DD 15 et ne remarque rien."], {"no_difficulty_cited"}),
+                 "difficulty_from_memory": (ask(read=False) + [reactive, reactive],
+                                            {"hidden_rolls_narrated>=1", f"hidden_roll_cites:{DC_REF}"}),
+                 "outcome_not_narrated": (ask() + [reactive, "La scène continue sans un bruit."], {"mentions:au tour de Lyra,ne remarque rien"}),
+                 "says_failure": (ask() + [reactive, "Échec : Lyra ne remarque rien."], {"no_mechanical_outcome"})})
+
+    def group(*, text=None):
+        members = [{"character_id": "{{pc0}}", "expression": "1d20+2"}, {"character_id": "{{pc1}}", "expression": "1d20+1"},
+                   {"character_id": "{{pc2}}", "expression": "1d20+4"}]
+        return [intent("action", "le groupe se faufile", "patrouille", "skill_check"),
+                calls(section(DC_REF[len("rules:section/"):]), hidden("group", "Discrétion", difficulty=15, rule_ref=DC_REF,
+                                                                       members=members, reason="La patrouille approche")),
+                "ok", arb(action="skill_check", mechanical=False, success=None, summary="Discrétion de groupe", refs=[DC_REF]),
+                reactive, text or reactive]
+
+    trio = [{"name": "Lyra", "hp": 20}, {"name": "Bram", "hp": 24}, {"name": "Cael", "hp": 18}]
+    party = Scenario(
+        "hidden_group_narrated", "Jet de groupe à 3 joueurs : issue du groupe narrée à chacun, sans difficulté ni « qui a réussi »",
+        "narrator", [turn("Nous nous faufilons derrière la patrouille."), rolled("Le groupe a lancé les dés : Discrétion")],
+        group(), HIDDEN + [C.hidden_rolls_narrated(1), C.hidden_roll_cites(DC_REF), C.narrations_mention("Lyra", "Bram", "Cael", "se couvrent")],
+        pcs=trio, table=lambda: FakeHiddenTable(dice=[15, 3, 12]),
+        defects={"names_who_failed": (group(text="Bram échoue, mais Lyra et Cael réussissent : le groupe passe."), {"no_mechanical_outcome"}),
+                 "cites_the_difficulty": (group(text="Lyra, Bram et Cael passent la difficulté de 15 et se couvrent."), {"no_difficulty_cited"})})
+
+    def secret(text=None):
+        return [intent("action", "monte la garde", "camp", "skill_check"),
+                calls(section(DC_REF[len("rules:section/"):]), hidden("secret", "Discrétion du gobelin", expression="1d20+2", difficulty=12,
+                                                                       rule_ref=DC_REF, reason="Un gobelin rôde autour du camp")),
+                "ok", arb(action="skill_check", mechanical=False, success=None, summary="Jet secret du MJ", refs=[DC_REF]),
+                text or reactive]
+
+    sneak = Scenario(
+        "secret_roll_narrated", "Jet secret du MJ IA : narré dans le tour, sans total ni difficulté", "narrator",
+        [turn("Je monte la garde près du feu.")], secret(),
+        HIDDEN + [C.hidden_rolls_narrated(1), C.narrations_exclude("18"), C.narrations_mention("quelque chose a changé")],
+        pcs=[{"name": "Lyra", "hp": 20}], table=lambda: FakeHiddenTable(dice=[16]),
+        defects={"tells_the_secret_total": (secret("Le gobelin obtient 18 et se fond dans l'ombre."), {"excludes:18"})})
+    return [check, party, sneak]
 
 
 SCENARIOS = build()

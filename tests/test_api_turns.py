@@ -248,6 +248,8 @@ def test_actor_must_be_a_session_character_and_body_is_validated(tmp_path):
     for over in (dict(text=""), dict(text="x" * 2001), dict(mode="root"), dict(operation_id="nope"), dict(lang="de"),
                  dict(actor={"character_ref": "characters:character/zz", "name": "x"}), dict(rogue=1)):
         assert e.turn(sid, **over).status_code == 422, over
+    # Only the linked table sends a hidden-roll turn: it skips the router and the arbiter.
+    assert e.turn(sid, trigger="hidden_roll").status_code == 403
     closed = e.client.post(f"/api/v1/sessions/{sid}/close", headers=e.h("mj"))
     r = e.turn(sid)
     assert r.status_code == 409 and r.json()["error"]["details"] == [{"code": "session_closed"}]

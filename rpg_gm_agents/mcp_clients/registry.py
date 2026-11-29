@@ -96,6 +96,19 @@ def scrub_for_players(node: Any) -> Any:
     return node
 
 
+def read_refs(tool: str, args: dict[str, Any], data: Any) -> set[str]:
+    """Références citables d'une lecture de règle réussie (même forme que les citations de l'arbitre)."""
+    body = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(body, dict):
+        return set()
+    if tool == "get_entity" and isinstance(body.get("id"), str) and "/" in body["id"]:
+        return {"rules:" + body["id"]}
+    if tool == "get_section":
+        ident = body.get("id") or args.get("section_id")
+        return {"rules:section/" + ident} if isinstance(ident, str) else set()
+    return set()
+
+
 @dataclass(frozen=True)
 class ToolDef:
     name: str
@@ -134,6 +147,10 @@ class CallContext:
     authorize: Any = field(default=None,repr=False)
     # Cache LECTURE du tour (voir ToolRegistry.call) : None = pas de cache. Propre à ce contexte, donc à ce tour ou cette consultation.
     read_cache: dict[str, Any] | None = field(default=None, repr=False)
+    # Règles réellement lues pendant ce tour (rules:section/<id>, rules:<type>/<slug>) : seules citables (jets cachés, IA-1).
+    rules_read: set[str] = field(default_factory=set, repr=False)
+    # Jets cachés créés par le MJ IA pendant ce tour (hidden-roll/<uuid>) : leur issue est narrée puis close (IA-3).
+    hidden_rolls: list[str] = field(default_factory=list, repr=False)
 
     @property
     def codex_universe_id(self) -> str | None:
@@ -469,6 +486,8 @@ class ToolRegistry:
                     res = ToolResult(True, scrub_for_players(res.data) or {})
             if cache is not None and d.name in CACHED_READS and res.ok and d.character_arg:
                 cache[f"get_character:{args[d.character_arg]}"] = copy.deepcopy(res.data)
+            if res.ok and d.service == "rules":
+                ctx.rules_read.update(read_refs(d.name, args, res.data))
             ok, error_code = res.ok, res.error_code
             return res
         except GMError as e:
