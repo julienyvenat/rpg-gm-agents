@@ -521,6 +521,8 @@ def build_router(svc: Services) -> APIRouter:
         else:
             if body.subject_sub is not None:
                 raise Forbidden('Delegation requires the table identity')
+            if body.trigger is not None:
+                raise Forbidden('Only the linked table sends a hidden-roll turn')
             role = await require_member(p, g.campaign_ref, svc.membership)  # écriture : appartenance courante
         if body.mode == "human_gm" and role != "gm":
             raise Forbidden("GM role required")

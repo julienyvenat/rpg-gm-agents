@@ -95,7 +95,14 @@ class FakeHiddenTable:
         if tool == "get_table_state":
             return ToolResult(True, {"session_id": TABLE, "version": self.version, "mode": "narration"})
         if tool == "list_hidden_rolls":
-            return ToolResult(True, {"items": [dict(self.rolls[i]) for i in self.order], "total": len(self.order)})
+            # Same paging as rpg-table: oldest first, 50 by default; recent = every open roll plus the 200 newest closed.
+            rows = [self.rolls[i] for i in self.order]
+            if arguments.get("recent"):
+                closed = [r["hidden_roll_id"] for r in rows if r["status"] not in ("requested", "rolled")][-200:]
+                rows = [r for r in rows if r["status"] in ("requested", "rolled") or r["hidden_roll_id"] in closed]
+            else:
+                rows = rows[:50]
+            return ToolResult(True, {"items": [dict(r) for r in rows], "total": len(rows)})
         key = (tool, arguments.get("operation_id"))
         if key in self.receipts:
             return ToolResult(True, self.receipts[key])

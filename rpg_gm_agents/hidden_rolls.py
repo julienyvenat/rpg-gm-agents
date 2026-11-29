@@ -157,7 +157,8 @@ class HiddenRollTable:
         table_id = self.table._table_id(session_id)
         if table_id is None:
             return []
-        data = await self.table.call("list_hidden_rolls", {"session_id": table_id}, limit=1024 * 1024)
+        # Every open roll plus the newest closed ones: the oldest-first default page hides new rolls past 50 rows.
+        data = await self.table.call("list_hidden_rolls", {"session_id": table_id, "recent": True}, limit=1024 * 1024)
         return [item for item in data.get("items", []) if isinstance(item, dict)]
 
     async def pending(self, session_id: str, names: dict[str, str]) -> dict[str, Any]:

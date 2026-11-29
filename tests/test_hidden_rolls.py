@@ -73,7 +73,8 @@ def test_difficulty_needs_a_rule_read_this_turn_and_cited(setup):
     made = call(world, "hidden_roll", body | {"rule_ref": DC_TABLE, "reason": "Un fil tendu barre le couloir"}, ctx)
     assert made.ok and made.data["status"] == "requested" and made.data["character_id"] == pcs[0]
     shown = {k: v for k, v in made.data.items() if k != "next"}
-    assert "difficulty" not in json.dumps(shown) and "15" not in json.dumps(shown)
+    plain = json.dumps({k: v for k, v in shown.items() if not k.endswith("_id")})  # ids are random uuids
+    assert "difficulty" not in json.dumps(shown) and "15" not in plain
     sent = [args for tool, args in backend.calls if tool == "hidden_roll"][0]
     assert sent["target"] == "characters:character/" + pcs[0] and sent["difficulty"] == 15 and sent["rule_ref"] == DC_TABLE
     assert sent["session_id"] == TABLE and sent["lang"] == "fr" and ("rpg-table", ("table:state", "table:write"), "gm") in tokens.requests
@@ -180,6 +181,27 @@ def test_difficulty_guard_and_scrub():
         assert not cites_difficulty(text), text
     assert scrub("Lyra avance. Le DD 15 la bloque. Elle recule.") == "Lyra avance. Elle recule."
 
+
+
+def test_pending_still_sees_new_rolls_after_fifty_closed_ones(setup):
+    """The table pages oldest first, 50 by default: the AI GM asks for every open roll plus the newest closed ones."""
+    world, backend, _, pcs, ctx = setup
+    backend.dice = [10] * 60
+    hidden = HiddenRollTable(linked(backend)[0])
+    for n in range(55):
+        call(world, "hidden_roll", {"kind": "secret", "expression": "1d20", "label": f"n{n}"}, ctx)
+    settled = 0
+    while ids := asyncio.run(hidden.pending("gm-session", {}))["ids"]:  # at most MAX_FACTS outcomes per turn
+        settled += len(asyncio.run(hidden.settle(ctx, ids)))
+    assert settled == 55
+    call(world, *READ_DC, ctx)
+    call(world, "hidden_roll", {"kind": "requested", "expression": "1d20", "label": "Perception", "character_id": pcs[0],
+                                "difficulty": 15, "rule_ref": DC_TABLE}, ctx)
+    waiting = asyncio.run(hidden.pending("gm-session", {pcs[0]: "Lyra"}))
+    assert [r["character"] for r in waiting["requests"]] == ["Lyra"]
+    backend.players_roll()
+    assert len(asyncio.run(hidden.pending("gm-session", {}))["ids"]) == 1
+    assert any(args.get("recent") for tool, args in backend.calls if tool == "list_hidden_rolls")
 
 def test_narrator_facts_carry_outcomes_and_scrub_the_arbiter_note():
     hidden = {"outcomes": [{"kind": "check", "about": "Perception", "gm_outcome": "failure", "gm_note": "x", "character": "Lyra"}],
