@@ -127,7 +127,11 @@ def register_scene_tools(registry, scenes):
         player(ctx)
         target = scene_id(args['scene_id']) if args.get('scene_id') else None
         result = await scenes.command(ctx.session_id, 'set_off_script', {'off_script': False}, ctx.turn_id)
-        if target:
+        current = ((await scenes.overview(ctx.session_id, ctx.lang) or {}).get('current') or {}).get('scene_id')
+        if target and target == current:
+            # Les joueurs reviennent à la scène en cours : sa narration préparée a déjà été jouée, rien n'est rejoué.
+            result |= {'scene': {'applied': False, 'reason': 'already_current'}}
+        elif target:
             try:
                 result |= {'scene': await scenes.command(ctx.session_id, 'launch_prepared_scene',
                                                          {'scene_id': target, 'lang': ctx.lang}, ctx.turn_id)}

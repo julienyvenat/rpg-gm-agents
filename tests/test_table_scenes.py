@@ -147,5 +147,15 @@ def test_the_reactive_fake_ai_gm_brings_the_players_back_after_the_delay():
     assert before_delay == {'off': 0, 'launch': 0} and 'ramène' not in early
     assert 'ramène Lyra' in late and 'Le quai' in late
     assert backend.sent('set_off_script')[0]['off_script'] is False
-    assert backend.sent('launch_prepared_scene')[0]['scene_id'] == 'scene/dock'
+    assert backend.sent('launch_prepared_scene') == []  # retour à la scène en cours : sa narration n'est pas rejouée
     assert backend.catalog['off_script']['active'] is False
+
+
+def test_returning_to_another_scene_launches_it(scene_world):
+    world, backend, _, ctx = scene_world
+    backend.off(20)
+    result = call(world, 'return_to_scenario', {'scene_id': 'scene/cliff'}, ctx)
+    assert result.data['scene']['scene_id'] == 'scene/cliff'
+    assert backend.sent('launch_prepared_scene')[0]['scene_id'] == 'scene/cliff'
+    again = call(world, 'return_to_scenario', {'scene_id': 'scene/cliff'}, ctx)  # même tour : rien de rejoué
+    assert again.data['scene']['reason'] == 'already_current' or len({a['operation_id'] for a in backend.sent('launch_prepared_scene')}) == 1
