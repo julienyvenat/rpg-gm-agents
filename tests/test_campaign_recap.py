@@ -88,3 +88,27 @@ def test_the_table_of_a_human_gm_reads_the_campaign_recap_for_a_member(tmp_path)
     assert e.client.get(url, headers=table()).status_code == 404  # toujours pour un membre nommé
     assert e.client.get(url, params={"subject_sub": "user/ana"}, headers=table(sub="service/gm-agents")).status_code == 403
     assert e.client.get(url, params={"subject_sub": "user/ana"}, headers=headers(e, "ana")).status_code == 403
+
+
+def test_the_table_of_an_ai_gm_reads_the_session_recap_with_its_own_scope(tmp_path):
+    """MJ IA : la table (jeton `gm-agents:run`) lit le résumé de la séance liée pour le membre qui regarde."""
+    from types import SimpleNamespace
+
+    from rpg_gm_agents.table_dice import TableLink
+    e, sid = closed_demo(tmp_path)
+    nxt, table_id = play(e, []), str(uuid.uuid4())
+    with Session(e.services.engine) as db:
+        db.add(TableLink(session_id=nxt, table_session_id=table_id, campaign_ref=CAMP))
+        db.commit()
+    seen = []
+
+    async def authorize(principal, table, subject, **kw):
+        seen.append((principal.sub, table, subject, kw.get("need_gm", False)))
+        return SimpleNamespace(stamp="s")
+    e.services.bridge.authorize, e.services.bridge.verify_binding = authorize, lambda game, authority: None
+    token = e.issuer.mint(sub="service/table", token_use="service", roles=["service"], scope=["gm-agents:run"],
+                          campaigns={CAMP: "gm"})
+    r = e.client.get(f"/api/v1/sessions/{nxt}/recap", params={"subject_sub": "user/ana"},
+                     headers={"Authorization": "Bearer " + token})
+    assert r.status_code == 200 and r.json()["session_ref"] == f"session/{HUB_SESSION}"
+    assert seen == [("service/table", table_id, "user/ana", False)]  # un joueur peut le relire (MC-11)

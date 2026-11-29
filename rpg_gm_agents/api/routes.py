@@ -475,7 +475,7 @@ def build_router(svc: Services) -> APIRouter:
     async def session_recap(session_id: str, p: P, subject_sub: str | None = None):
         """« Précédemment dans la campagne… » pour cette séance : résumé joueurs de la séance close précédente. Joueurs et
         MJ ; jamais la mémoire complète (MC-8)."""
-        p.require_scope("gm-agents:turn")
+        p.require_scope("gm-agents:turn" if p.is_user else "gm-agents:run")
         g = load(session_id)
         if not p.is_user and svc.table.linked(session_id):
             await delegated(g, p, subject_sub)  # la table, pour le membre qui regarde (joueur ou MJ)
