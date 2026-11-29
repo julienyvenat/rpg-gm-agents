@@ -365,7 +365,9 @@ class CampaignMemoryService:
             if self.memory is None:
                 return None
             return self.memory.context(subject.id, "gm"), self.memory.context(subject.id, "player")
-        lines = await self.journal(ctx, subject, 0)
+        res = await self.registry.call(ENGINE, "read_log", {"ident": subject.hub_id, "limit": 1, "offset": 0}, ctx)
+        total = int(res.data.get("total") or 0) if res.ok and isinstance(res.data, dict) else 0
+        lines = await self.journal(ctx, subject, max(0, total - MAX_JOURNAL))  # la fin de la séance, pas son début
 
         def window(rows: list[str]) -> list[str]:
             kept, size = [], 0

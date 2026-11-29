@@ -93,3 +93,19 @@ def test_only_the_table_announces_a_human_gm_session(tmp_path):
     r = e2.client.post(f"/api/v1/hub-sessions/{ai_id}/memory/scene-end", headers=table(e2), json={})
     assert r.status_code == 409  # MJ IA : la session liée a sa propre transcription
     assert not e.hub.entries and not e2.hub.entries
+
+
+def test_summaries_of_a_long_session_read_its_end(tmp_path, monkeypatch):
+    import rpg_gm_agents.campaign_memory as module
+    monkeypatch.setattr(module, "MAX_JOURNAL", 3)
+    e, hub_id = human_table(tmp_path)
+    e.hub.logs[hub_id].append(entry("narration", "public", "Le gardien surgit enfin dans la grotte.", "user/mj"))
+    memory = e.services.campaign_memory
+    subject = memory.subject(hub_id) if memory.subject(hub_id) else None
+    if subject is None:
+        memory.register(hub_id, {"campaign_ref": CAMP, "universe_ref": "codex:universe/aria",
+                                 "edition_id": "dnd5e-srd-5.2.1", "session": {"names": {"fr": "x"}}})
+        subject = memory.subject(hub_id)
+    gm_view, public = e.client.portal.call(lambda: memory.views(memory._ctx(subject), subject))
+    assert gm_view.lines[-1].endswith("grotte.") and len(gm_view.lines) == 3
+    assert not any("traversée" in line for line in gm_view.lines)  # le début de la séance n'est plus lu
