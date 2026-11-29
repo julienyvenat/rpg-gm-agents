@@ -216,7 +216,13 @@ class CreatorProfile:
 
     async def state(self, claude_token: str, universe_id: str, rid: str) -> dict[str, Any]:
         """Avancement de l'univers pour le guide : lectures du codex au nom du membre, règles de `creator_guide`."""
-        universe = await self._call(claude_token, "get_universe", universe_id, {"bilingual": True}, "fr", rid)
+        try:
+            universe = await self._call(claude_token, "get_universe", universe_id, {"bilingual": True}, "fr", rid)
+        except CreatorError as error:
+            if error.error.get("code") != "not_found":
+                raise
+            # Pas encore créé (ou univers d'un autre membre, que le codex ne distingue pas) : tout reste à faire.
+            return creator_guide.progress(None, {})
         totals = await asyncio.gather(*(self._call(claude_token, "list_entities", universe_id,
                                                    {"types": [t], "limit": 1}, "fr", rid) for t in creator_guide.COUNTED))
         counts = {t: int(page.get("total", 0)) for t, page in zip(creator_guide.COUNTED, totals)}

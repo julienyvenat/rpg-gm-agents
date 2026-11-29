@@ -158,6 +158,8 @@ def test_guided_creation_end_to_end_with_a_test_mcp_client(setup):
     assert ok(celia.call("creator_get_authoring_schema"))["entity_types"]
     ok(celia.call("creator_list_rule_systems"))
     U = "universe/brume"
+    empty = ok(celia.call("creator_get_guide", universe_id=U))["progress"]  # pas encore créé : tout reste à faire
+    assert empty["next_step"] == "cadre" and not any(s["done"] for s in empty["steps"])
     ok(celia.call("creator_create_universe", universe_id=U, name=text("Îles des Brumes", "Mist Isles"),
                   edition_id="dnd5e-srd-5.2.1", description=text("Fantasy sombre, archipel, âge de la voile"),
                   conversation_id=CONV))
@@ -205,8 +207,9 @@ def test_writes_are_refused_outside_the_member_universes_and_allowed_to_an_invit
     codex.universes["universe/aube"]["co"].add("user/cora")  # invitation acceptée au hub
     ok(Rpc(client, CORA).call("creator_create_entity", universe_id="universe/aube", entity=entity))
     assert [u["role"] for u in ok(Rpc(client, CORA).call("creator_list_universes"))["items"]] == ["co_creator"]
-    failed, _ = Rpc(client, EVE).call("creator_get_guide", universe_id="universe/aube")
-    assert failed
+    # L'univers d'un autre membre se lit comme un univers inconnu : aucun avancement révélé.
+    assert ok(Rpc(client, EVE).call("creator_get_guide", universe_id="universe/aube"))["progress"] == \
+        ok(Rpc(client, EVE).call("creator_get_guide", universe_id="universe/inconnu"))["progress"]
     # Un univers mal formé n'atteint jamais le hub ni le codex.
     before = (len(tokens.calls), len(codex.calls))
     for bad in ("campaign/x", "universe/../x", "universe/A"):
@@ -214,7 +217,8 @@ def test_writes_are_refused_outside_the_member_universes_and_allowed_to_an_invit
         assert failed and body["error"]["code"] == "validation_error"
     assert (len(tokens.calls), len(codex.calls)) == before
     # Le jeton demandé au hub est toujours celui de l'univers de l'appel (ou, pour lister, sans univers).
-    assert set(tokens.calls) == {(CELIA, "universe/aube"), (CORA, "universe/aube"), (EVE, "universe/aube"), (CORA, None)}
+    assert set(tokens.calls) == {(CELIA, "universe/aube"), (CORA, "universe/aube"), (EVE, "universe/aube"), (EVE, "universe/inconnu"),
+                                (CORA, None)}
 
 
 def test_revoked_connection_is_refused(setup):
