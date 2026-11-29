@@ -155,7 +155,7 @@ def records(observations: list[Observation], planned: Planned, *, scene_ref: str
         key = entry_key(obs.kind, ref=ref, slug=obs.slug or obs.title)
         if key is None:
             continue
-        scene = obs.scene if obs.scene in scenes else scene_ref
+        scene = codex_ref(obs.scene) if obs.scene in scenes else scene_ref  # même forme que la scène en cours
         out[key] = {"key": key, "kind": obs.kind, "title": obs.title.strip()[:200], "text": obs.text.strip()[:4000],
                     "attitude": obs.attitude if obs.kind == "npc" else None, "subject_ref": ref,
                     "status": obs.status, "scene_ref": scene, "lang": lang}

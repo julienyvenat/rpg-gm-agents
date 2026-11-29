@@ -38,6 +38,8 @@ MAX_READ = 200  # entrées de mémoire relues par passage (le modèle voit les p
 PAGE = 50
 OUTCOMES = ("created", "updated", "unchanged", "protected")
 IDLE_S = 900.0  # transcription en attente depuis 15 min sans nouveau message : relevée par le rattrapage
+STALE_S = 14 * 86400.0  # séance sans message depuis 14 jours : plus interrogée par le rattrapage (abandonnée)
+MAX_FAILURES = 5  # échecs de suite : le rattrapage ne relance plus la séance (un nouveau tour, si)
 
 
 def _aware(value):
@@ -51,6 +53,15 @@ def _label(value: Any, lang: str) -> str | None:
     return str(value)[:200] if isinstance(value, str) and value.strip() else None
 
 
+def origin(body: dict[str, Any], known: list[dict[str, Any]]) -> dict[str, Any]:
+    """MC-2 : une entrée déjà en mémoire garde sa séance et sa scène d'origine quand l'IA la met à jour."""
+    entry = next((e for e in known if e.get("key") == body["key"]), None)
+    if entry is None:
+        return body
+    first = str(entry.get("session_ref") or "").removeprefix("session/")
+    return {**body, "session_id": first or body["session_id"], "scene_ref": entry.get("scene_ref") or body.get("scene_ref")}
+
+
 def _scene_ref(value: str | None) -> str | None:
     ref = codex_ref(value)
     return ref if ref and ref.startswith("codex:scene/") else None
@@ -60,7 +71,7 @@ class CampaignMemoryService:
     def __init__(self, *, engine, settings, llm, registry) -> None:
         self.engine, self.settings, self.llm, self.registry = engine, settings, llm, registry
         self._locks: dict[str, asyncio.Lock] = {}
-        self._again: dict[str, bool] = {}  # un passage demandé pendant qu'un autre tourne : relancé ensuite
+        self._queued: dict[str, dict[str, Any]] = {}  # au plus un passage en attente du verrou par session
         self._tasks: set[asyncio.Task] = set()
         self._planned: dict[str, Planned] = {}  # scénario lu une fois par session et par processus
 
@@ -89,8 +100,16 @@ class CampaignMemoryService:
             return {"session_id": session_id, "upto_seq": row.upto_seq, "pending_messages": max(0, last - row.upto_seq),
                     "scene_ref": row.scene_ref, "scenario_ref": row.scenario_ref, "final_done": row.final_done,
                     "passes": row.passes, "last_outcome": row.last_outcome, "last_error": row.last_error,
+                    "failures": row.failures, "spent_tokens": row.spent_tokens, "spent_eur": round(row.spent_eur, 6),
                     "counts": dict(row.counts or {}), "running": self._locks.get(session_id, asyncio.Lock()).locked(),
                     "updated_at": row.updated_at}
+
+    def _spend(self, session_id: str, budget) -> None:
+        with Session(self.engine) as db:
+            row = self.cursor(db, session_id)
+            row.spent_tokens, row.spent_eur = row.spent_tokens + budget.tokens, row.spent_eur + budget.eur
+            db.add(row)
+            db.commit()
 
     def _save(self, session_id: str, **changes) -> None:
         with Session(self.engine) as db:
@@ -135,27 +154,26 @@ class CampaignMemoryService:
         return self.schedule(session_id, "session_end", final=True)
 
     def schedule(self, session_id: str, reason: str, *, final: bool = False, then_scene: str | None = None) -> bool:
-        """Lance un passage en tâche de fond ; un passage déjà en cours sur la session est suivi d'un second."""
+        """Lance un passage en tâche de fond. Au plus un passage attend le verrou de la session : une demande arrivée
+        pendant un passage (tour, fin de scène ou de séance, rattrapage) rejoint celui qui attend, jamais perdue."""
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return False
-        lock = self._locks.setdefault(session_id, asyncio.Lock())
-        if lock.locked():
-            self._again[session_id] = self._again.get(session_id, False) or final
+        queued = self._queued.get(session_id)
+        if queued is not None:
+            queued["final"] = queued["final"] or final
+            queued["then_scene"] = then_scene or queued["then_scene"]
             return True
-        task = loop.create_task(self._background(session_id, reason, final, then_scene))
+        self._queued[session_id] = {"reason": reason, "final": final, "then_scene": then_scene}
+        task = loop.create_task(self._background(session_id))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return True
 
-    async def _background(self, session_id: str, reason: str, final: bool, then_scene: str | None) -> None:
+    async def _background(self, session_id: str) -> None:
         try:
-            await self.run(session_id, reason=reason, final=final)
-            if then_scene is not None:
-                self._save(session_id, scene_ref=then_scene)
-            while self._again.pop(session_id, None) is not None:
-                await self.run(session_id, reason="follow_up", final=self._session_closed(session_id))
+            await self.run(session_id, queued=True)
         except Exception as exc:  # noqa: BLE001 - une tâche de fond ne fait jamais tomber le service
             log_event("campaign_memory.pass", reason="crashed", session_id=session_id, error_type=type(exc).__name__)
 
@@ -163,11 +181,6 @@ class CampaignMemoryService:
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
             await asyncio.sleep(0)
-
-    def _session_closed(self, session_id: str) -> bool:
-        with Session(self.engine) as db:
-            game = db.get(GameSession, session_id)
-            return bool(game and game.status == "closed")
 
     # ---------- lectures amont ----------
 
@@ -255,10 +268,16 @@ class CampaignMemoryService:
 
     # ---------- passage ----------
 
-    async def run(self, session_id: str, *, reason: str = "manual", final: bool = False) -> dict[str, Any]:
+    async def run(self, session_id: str, *, reason: str = "manual", final: bool = False, queued: bool = False
+                  ) -> dict[str, Any]:
         lock = self._locks.setdefault(session_id, asyncio.Lock())
         async with lock:  # un passage à la fois par session (le verrou reste : une entrée par session du processus)
+            job = self._queued.pop(session_id, None) if queued else None
+            if job is not None:  # demandes réunies pendant l'attente du verrou
+                reason, final = job["reason"], job["final"]
             report = await self._run(session_id, reason, final)
+            if job is not None and job["then_scene"] is not None:
+                self._save(session_id, scene_ref=job["then_scene"])
         log_event("campaign_memory.pass", reason=report["outcome"], session_id=session_id, code=report.get("error"))
         return report
 
@@ -269,7 +288,7 @@ class CampaignMemoryService:
                 raise GMError("Unknown session", reason="session_not_found")
             cursor = self.cursor(db, session_id)
             upto, scene_ref, scenario_ref, final_done = cursor.upto_seq, cursor.scene_ref, cursor.scenario_ref, cursor.final_done
-            passes = cursor.passes
+            passes, failures = cursor.passes, cursor.failures
         report: dict[str, Any] = {"session_id": session_id, "reason": reason, "outcome": "unchanged", "counts": {},
                                   "batches": 0, "upto_seq": upto}
         hub_id = self.hub_session(session_id)
@@ -303,7 +322,7 @@ class CampaignMemoryService:
                 observations = await observe(self.llm, [line for _, line in chunk], planned, known, budget, lang=game.lang,
                                              max_tokens=min(2500, cfg.memory_max_tokens // 4))
                 for body in records(observations, planned, scene_ref=scene_ref, lang=game.lang):
-                    entry = await self._record(ctx, {**body, "session_id": hub_id}, counts)
+                    entry = await self._record(ctx, origin({**body, "session_id": hub_id}, known), counts)
                     if entry is not None:
                         known.insert(0, entry)
                 upto = chunk[-1][0]
@@ -314,32 +333,34 @@ class CampaignMemoryService:
                 missed = {e["key"]: e for e in known if e.get("kind") == "place_missed" and isinstance(e.get("key"), str)
                           and e["key"].startswith(KEY_PREFIX)}
                 for body in missed_places(planned, visited, missed, lang=game.lang):
-                    await self._record(ctx, {**body, "session_id": hub_id}, counts)
+                    await self._record(ctx, origin({**body, "session_id": hub_id}, known), counts)
                 final_done = True
         except GMError as exc:
             error = exc.reason or exc.code
-            self._save(session_id, passes=passes + 1, last_outcome="failed", last_error=error, counts=counts)
+            self._save(session_id, passes=passes + 1, failures=failures + 1, last_outcome="failed", last_error=error,
+                       counts=counts)
             return {**report, "outcome": "failed", "error": error, "counts": counts, "upto_seq": upto,
                     "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)}}
         finally:
-            from rpg_gm_agents.turns import add_spend
-            add_spend(self.engine, session_id, sb)  # la dépense de l'IA de mémoire compte dans celle de la séance
+            # Suivie à part : jamais imputée au plafond de la séance, que l'IA de mémoire ne doit pas pouvoir épuiser.
+            self._spend(session_id, budget)
         written = sum(counts.get(k, 0) for k in ("created", "updated"))
         outcome = "recorded" if written else "unchanged"
-        self._save(session_id, passes=passes + 1, last_outcome=outcome, last_error=None, counts=counts,
+        self._save(session_id, passes=passes + 1, failures=0, last_outcome=outcome, last_error=None, counts=counts,
                    final_done=final_done)
         return {**report, "outcome": outcome, "counts": counts, "upto_seq": upto, "final_done": final_done,
                 "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)}}
 
     async def catch_up(self, *, limit: int = 20, idle_s: float = IDLE_S) -> list[dict[str, Any]]:
         """Rattrapage : séance close (session du MJ IA ou du hub) sans passage de fin de séance, transcription restée en
-        attente (IA de mémoire indisponible pendant la partie, lot sous le seuil depuis plus de `idle_s`)."""
+        attente (IA de mémoire indisponible pendant la partie, lot sous le seuil depuis plus de `idle_s`). Une séance en
+        échec `MAX_FAILURES` fois de suite, ou sans message depuis `STALE_S`, n'est plus relancée."""
         candidates: list[tuple[GameSession, CampaignMemoryCursor, int, float]] = []
         with Session(self.engine) as db:
             for link in db.exec(select(TableLink)).all():
                 game = db.get(GameSession, link.session_id)
                 cursor = self.cursor(db, link.session_id)
-                if game is None or cursor.final_done:
+                if game is None or cursor.final_done or cursor.failures >= MAX_FAILURES:
                     continue
                 last = db.exec(select(MemoryMessage).where(MemoryMessage.session_id == game.id)
                                .order_by(MemoryMessage.seq.desc())).first()
@@ -350,6 +371,8 @@ class CampaignMemoryService:
             if len(reports) >= limit:
                 break
             hub_id = self.hub_session(game.id)
+            if game.status != "closed" and age >= STALE_S:
+                continue  # abandonnée : le hub n'est plus interrogé
             closed = game.status == "closed" or (hub_id is not None and await self.hub_closed(self._ctx(game), hub_id))
             stale = last > cursor.upto_seq and (age >= idle_s or cursor.last_outcome == "failed")
             if closed or stale:

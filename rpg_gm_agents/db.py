@@ -140,6 +140,9 @@ class CampaignMemoryCursor(SQLModel, table=True):
     scenario_ref: Optional[str] = None  # scenario/<slug> du codex, quand le hub ou la table le donne
     final_done: bool = False  # passage de fin de séance (lieux ratés) fait après la clôture
     passes: int = 0
+    failures: int = 0  # échecs de suite (remis à zéro au premier succès)
+    spent_tokens: int = 0  # dépense de l'IA de mémoire, suivie à part du plafond de la séance
+    spent_eur: float = 0.0
     last_outcome: Optional[str] = None  # recorded | unchanged | failed | skipped
     last_error: Optional[str] = None
     counts: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))

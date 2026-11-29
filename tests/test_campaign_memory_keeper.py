@@ -1,6 +1,7 @@
 """IA de mémoire de campagne (CDC mémoire, lot 1 : MC-1 à MC-4, MC-6 ; §13 « après une séance de démo » et « entrée
 corrigée par le MJ jamais réécrite »). Faux fournisseur réactif, faux hub qui reproduit `record` du hub (clé stable,
 entrée corrigée protégée), faux codex avec le scénario du Phare des Brumes."""
+import asyncio
 import copy
 import uuid
 
@@ -32,13 +33,14 @@ class FakeHub:
         self.entries: dict[str, dict] = {}
         self.calls: list[tuple[str, dict]] = []
         self.state, self.scenario, self.down = state, scenario, False
+        self.sessions = {HUB_SESSION}
         self.clock = 0
 
     def handler(self, tool, args, token):
         self.calls.append((tool, copy.deepcopy(args)))
         if self.down:
             return ToolResult(False, {"error": {"code": "service_unavailable"}}, "service_unavailable")
-        assert args.get("ident") in (CAMP.removeprefix("campaign/"), HUB_SESSION)
+        assert args.get("ident") in {CAMP.removeprefix("campaign/"), *self.sessions}
         if tool == "get_session_context":
             # Même forme que `SessionContext` du hub (rpg-hub#12 : `scenario_ref` du lancement de la partie).
             return {"session": {"id": "session/" + HUB_SESSION, "state": self.state}, "campaign_ref": CAMP, "gm_type": "ai",
@@ -51,8 +53,9 @@ class FakeHub:
         if tool == "record_memory":
             body = dict(args["body"])
             assert set(body) <= {"key", "kind", "title", "text", "attitude", "subject_ref", "scene_ref", "status", "lang",
-                                 "session_id"} and body["session_id"] == HUB_SESSION
+                                 "session_id"} and body["session_id"] in self.sessions
             key, fields = body.pop("key"), {k: v for k, v in body.items() if k != "session_id"}
+            fields["session_ref"] = "session/" + body["session_id"]  # le hub réécrit la séance à chaque mise à jour
             row = self.entries.get(key)
             self.clock += 1
             if row is None:
@@ -320,3 +323,68 @@ def test_cursor_never_goes_back(tmp_path):
     memory._save(sid, upto_seq=3)
     with Session(e.services.engine) as db:
         assert db.get(CampaignMemoryCursor, sid).upto_seq == 5
+
+
+# ---------- revue : demandes jamais perdues, origine conservée, rattrapage borné, dépense à part ----------
+def test_a_request_made_during_a_pass_is_never_lost(tmp_path):
+    e = env(tmp_path)
+    sid = play(e, DEMO)
+    link(e, sid)
+    e.hub.state = "closed"
+    memory = e.services.campaign_memory
+
+    async def scenario():
+        async with memory._locks.setdefault(sid, asyncio.Lock()):  # un rattrapage tient le verrou
+            assert memory.session_end(sid) and memory.schedule(sid, "batch")
+            assert len(memory._tasks) == 1  # une seule attente, demandes réunies
+        await memory.drain()
+    e.client.portal.call(scenario)
+    status = memory.status(sid)
+    assert status["final_done"] and status["pending_messages"] == 0 and e.hub.by_kind("place_missed")
+
+
+def test_an_updated_entry_keeps_its_origin_session_and_scene(tmp_path):
+    """MC-2 : un PNJ revu à la séance 2 reste « rencontré » à la séance 1, dans sa scène."""
+    e = env(tmp_path)
+    first = play(e, DEMO[:1])
+    link(e, first)
+    e.client.post(f"/api/v1/sessions/{first}/memory/scene-end", headers=headers(e), json={"scene_ref": "scene/quai"})
+    e.drain()
+    key = entry_key("npc", ref="npc/maelle")
+    second, other = play(e, []), str(uuid.uuid4())
+    e.hub.sessions.add(other)
+    with Session(e.services.engine) as db:
+        db.add(TableLink(session_id=second, table_session_id=other, campaign_ref=CAMP))
+        db.commit()
+    e.services.memory.append(second, "player", "Elarion: Maëlle, tu nous as trahis !", visibility="all")
+    report = e.client.portal.call(lambda: e.services.campaign_memory.run(second, reason="manual"))
+    entry = e.hub.entries[key]
+    assert report["counts"].get("updated") and entry["attitude"] == "indifferent"  # l'attitude suit la partie
+    assert entry["session_ref"] == "session/" + HUB_SESSION and entry["scene_ref"] == "codex:scene/quai"
+
+
+def test_catch_up_gives_up_after_repeated_failures(tmp_path):
+    e = env(tmp_path)
+    sid = play(e, DEMO[:1])
+    link(e, sid)
+    e.hub.down = True
+    memory = e.services.campaign_memory
+    outcomes = [[r["outcome"] for r in e.client.portal.call(lambda: memory.catch_up(idle_s=0))] for _ in range(7)]
+    assert outcomes == [["failed"]] * 5 + [[], []] and memory.status(sid)["failures"] == 5
+    e.hub.down = False
+    e.services.memory.append(sid, "player", "Elarion: Je salue Maëlle.", visibility="all")
+    assert e.client.portal.call(lambda: memory.run(sid, reason="batch"))["outcome"] == "recorded"  # un tour relance
+    assert memory.status(sid)["failures"] == 0
+
+
+def test_memory_spending_never_eats_the_session_budget(tmp_path):
+    from rpg_gm_agents.db import GameSession
+    e = env(tmp_path)
+    sid = play(e, DEMO)
+    link(e, sid)
+    with Session(e.services.engine) as db:
+        before = db.get(GameSession, sid).spent_tokens
+    e.client.portal.call(lambda: e.services.campaign_memory.run(sid, reason="manual"))
+    with Session(e.services.engine) as db:
+        assert db.get(GameSession, sid).spent_tokens == before
+    assert e.services.campaign_memory.status(sid)["spent_tokens"] > 0  # suivie à part, visible du MJ
