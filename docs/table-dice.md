@@ -116,3 +116,55 @@ applique les effets.
 Vérification : `tests/test_table_rules.py` (double de table, modèle scripté) et `tests/test_rules_engine_real.py`
 (vrais hub, rules, characters, codex, media et table ; l'arbitre scripté lance un jet de sauvegarde, pose un état,
 voit un sort non traduit renvoyé au MJ et le tranche ; la console de l'hôte le liste).
+
+## États sur les jetons (lot 5)
+
+Source : CDC « États sur les jetons » v1.0, ET-15. Le MJ IA pose, révèle et retire des états par les mêmes routes que
+le MJ humain. rpg-rules décide de la sauvegarde, des immunités, du cumul et de ce qui prend fin (ET-0, ET-2) : le
+modèle ne décide d'aucun effet.
+
+| Outil local | Rôles | Outil de la table | Effet |
+| --- | --- | --- | --- |
+| `list_conditions` | arbitre, narrateur | `list_conditions` | États du système de règles : id, nom, effets et fins (bornés) |
+| `pose_condition` | arbitre, narrateur | `pose_condition` | Pose un état : `target`, `condition`, `source`, `save {ability, dc}`, `end_triggers`, `level`, `visibility` (`known`/`hidden`) |
+| `remove_condition` | arbitre, narrateur | `remove_condition` | Retire un état (`token_id`, `instance`), ses états inclus suivent la règle |
+| `reveal_condition` | narrateur | `reveal_condition` | Révèle un état caché aux joueurs |
+| `end_concentration` | arbitre, narrateur | `end_concentration` | Concentration rompue : rpg-rules retire les états qui en dépendent |
+| `list_due_conditions` | arbitre, narrateur | `list_due_conditions` | États d'une heure ou plus dont la durée est écoulée : le MJ IA décide |
+
+- Les écritures sont refusées en consultation d'un MJ humain (vue MJ) : c'est lui qui agit à la table.
+- `operation_id` dérivé du tour et de la demande, comme `resolve_rules` : un tour rejoué ne pose rien deux fois.
+- Le résumé d'une résolution porte `notices` : ce que les états ont changé sur chaque jet, tel que la table l'a dit
+  aux joueurs (« Désavantage appliqué : Empoisonné »). `advance_game_clock` renvoie aussi `ended` (repos) et `due`.
+- **Notification des durées (ET-9)** : à chaque tour, les faits de scène (`table_combat.scene_facts`) listent les
+  états des jetons publics non cachés et les durées d'une heure ou plus écoulées, avec leur `token_id` et leur
+  `instance`, pour que le MJ IA décide et en tienne compte dans sa narration. Une durée écoulée secrète (état caché ou
+  jeton caché) n'y est que comptée, jamais nommée : le MJ IA la lit avec `list_due_conditions` (`hidden: true`).
+- Un tour rejoué après un changement de version de la table rend le reçu enregistré (même opération, même commande).
+
+Vérification : `tests/test_table_conditions.py` (pose et retrait une seule fois par tour, refus en consultation,
+durées écoulées dans les outils et les faits de scène, modèle scripté qui retire un état échu).
+
+## Zones d'effet (CDC Zones d'effet, lot 6)
+
+Source : CDC « Zones d'effet » v1.0, ZE-18. Le MJ IA place les zones des monstres et des pièges, lit les créatures
+touchées calculées par rpg-rules et corrige la liste avant application, par les mêmes routes et les mêmes droits que
+le MJ humain (outils MCP de la table, voir rpg-table `docs/zones.md`).
+
+| Outil local | Rôles | Outil de la table | Effet |
+| --- | --- | --- | --- |
+| `zone_shapes` | arbitre, narrateur | `zone_catalog` | Formes du système de règles et grille de la carte |
+| `list_zones` | arbitre, narrateur | `list_zones` | Gabarits en attente (avec `touched`), zones durables et pièges (`durable`), cachés compris |
+| `check_zone` | arbitre, narrateur | `check_zone` | Portée et créatures touchées d'un gabarit (souffle, sort d'une créature, forme libre), sans rien appliquer |
+| `place_zone` | arbitre, narrateur | `place_zone` | Pose le gabarit ; avec `effect` (et `hidden`), une zone du MJ armée tout de suite (piège) |
+| `apply_zone` | arbitre, narrateur | `apply_zone` | Applique avec la liste corrigée (`targets`) : rpg-rules résout l'effet |
+| `cancel_zone`, `move_zone`, `end_zone` | arbitre, narrateur | idem | Retire un gabarit, déplace ou termine une zone durable |
+| `reveal_zone` | narrateur | `reveal_zone` | Montre une zone cachée (`discovered` après un jet de Perception réussi) |
+
+- Les écritures sont refusées en consultation d'un MJ humain (vue MJ) ; la lecture reste permise.
+- `operation_id` dérivé du tour et de la demande ; la vérification et le placement d'une même zone dans un tour
+  partagent leur `placement_id`, comme sur le pavé. Un tour rejoué ne place ni n'applique rien deux fois.
+- Une zone `visibility: hidden` n'est jamais évoquée dans la narration avant sa découverte.
+
+Vérification : `tests/test_table_zones.py` (souffle vérifié, placé, liste corrigée et appliquée une seule fois par
+tour ; piège caché posé, listé, révélé, terminé ; refus en consultation).

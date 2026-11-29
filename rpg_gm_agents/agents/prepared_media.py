@@ -1,0 +1,99 @@
+"""Médias des éléments préparés (CDC « Préparation du scénario en amont », lot 2 : PS-2, PS-4, PS-6).
+
+Une fois les textes d'une scène prêts, chaque élément reçoit son fichier de rpg-media, sans action du créateur :
+narration et répliques des PNJ en voix, image de la scène, ambiance cherchée dans une banque de sons (avec source,
+licence et attribution). Les textes d'attente restent du texte en v1.
+
+Le suivi tient dans le champ `media` de l'élément du codex (vue MJ seulement) :
+`{"input": <empreinte de la demande>, "job": "job/…"}` tant que le job tourne, puis `"assets": ["media:asset/…"]`, ou
+`"error": <code>`. Une demande dont l'empreinte n'a pas changé n'est jamais renvoyée ; un texte, un prompt, une requête
+ou une voix qui change refait le seul média touché. Un élément corrigé à la main n'est jamais touché (PS-6).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from typing import Any
+
+# Champs d'un élément tels que le codex les accepte en écriture (PreparedElementIn).
+FIELDS = ("kind", "key", "position", "npc_id", "text", "data", "media", "origin", "license", "status", "error_code",
+          "source_hash")
+# Codes d'un job qui méritent une nouvelle tentative à un passage suivant ; tout autre échec rend l'élément « à revoir ».
+TRANSIENT = {"hub_unavailable", "worker_interrupted", "provider_rate_limited", "rate_limited", "upstream_unavailable",
+             "upstream_timeout", "upstream_not_configured"}
+SCENE_IMAGE = (1536, 1024)  # format « scene » de rpg-media
+
+
+def element_in(element: dict[str, Any]) -> dict[str, Any]:
+    out = {name: element.get(name) for name in FIELDS}
+    out["data"] = out["data"] or {}
+    out["origin"] = out["origin"] if out["origin"] in ("generated", "sound_bank") else "generated"
+    return out
+
+
+def _text(element: dict[str, Any], lang: str) -> tuple[str, str] | None:
+    text = element.get("text") or {}
+    for code in (lang, "fr", "en"):
+        value = text.get(code)
+        if isinstance(value, str) and value.strip():
+            return value.strip(), code
+    return None
+
+
+def npc_voice(npc_id: str, voices: tuple[str, ...]) -> str | None:
+    """Voix stable d'un PNJ parmi celles de l'opérateur : la même d'une scène et d'une préparation à l'autre."""
+    if not voices:
+        return None
+    return voices[int(hashlib.sha256(npc_id.encode()).hexdigest(), 16) % len(voices)]
+
+
+def request_for(element: dict[str, Any], universe_ref: str, lang: str, settings) -> tuple[str, dict[str, Any]] | None:
+    """(outil, corps) de la demande de média d'un élément, ou None s'il n'en a pas (ou pas encore de texte)."""
+    kind, data = element["kind"], element.get("data") or {}
+    if kind in ("narration", "npc_line"):
+        found = _text(element, lang)
+        if found is None:
+            return None
+        voice = (settings.preparer_narrator_voice if kind == "narration"
+                 else npc_voice(element.get("npc_id") or "", settings.preparer_npc_voices) or settings.preparer_narrator_voice)
+        speech = {"text": found[0], "lang": found[1], "format": settings.preparer_speech_format}
+        if voice:
+            speech["voice_id"] = voice
+        return "prepare_speech", {"speech": speech, "provider": settings.preparer_speech_provider, "universe_ref": universe_ref}
+    if kind == "image" and isinstance(data.get("prompt"), str) and data["prompt"].strip():
+        width, height = SCENE_IMAGE
+        image = {"type": "scene", "prompt": data["prompt"].strip(), "width": width, "height": height, "lang": "en"}
+        return "prepare_image", {"image": image, "provider": settings.preparer_image_provider, "universe_ref": universe_ref}
+    if kind == "music" and isinstance(data.get("query"), str) and data["query"].strip():
+        sound = {"query": data["query"].strip()[:200], "lang": lang if lang in ("fr", "en") else "en"}
+        return "prepare_sound", {"sound": sound, "provider": settings.preparer_sound_provider, "universe_ref": universe_ref}
+    return None
+
+
+def digest(tool: str, body: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps([tool, body], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def safe_code(value: Any) -> str:
+    code = re.sub(r"[^a-z0-9_]", "_", str(value or "media_failed").lower())[:100]
+    return code or "media_failed"
+
+
+def uuid_of(ref: str, prefix: str) -> str:
+    return ref.removeprefix("media:").removeprefix(prefix)
+
+
+def license_from(asset: dict[str, Any], lang: str) -> dict[str, Any] | None:
+    """Licence d'un son de banque, telle que le codex la garde (PS-4) ; None si la provenance est incomplète."""
+    provenance = asset.get("provenance") or {}
+    attribution = provenance.get("attribution") or {}
+    text = attribution.get(lang) or attribution.get("en") or attribution.get("fr")
+    source, licence = provenance.get("source"), provenance.get("license")
+    if not all(isinstance(value, str) and value for value in (source, licence, text)):
+        return None
+    url = provenance.get("source_ref")
+    out = {"source": source[:300], "license": licence[:200], "attribution": text[:500]}
+    if isinstance(url, str) and url.startswith("https://"):
+        out["url"] = url[:500]
+    return out

@@ -1,6 +1,6 @@
 # Banc d'évaluation
 
-Non-régression des prompts et des modèles : parties scriptées rejouables (19 situations : règles de l'arbitre, citations, cohérence
+Non-régression des prompts et des modèles : parties scriptées rejouables (22 situations : règles de l'arbitre, citations, cohérence
 narrative, secrets MJ, routeur, mémoire, injection, rejouabilité, architecte) évaluées par **code** (jamais par comparaison de texte
 libre, jamais par un juge LLM), avec coût (EUR, jetons) et latence mesurés sur les vrais appels du modèle.
 
@@ -30,6 +30,15 @@ Le rejeu de `deterministic_replay` est compté dans les coûts.
 ```
 `prompts` remplace un prompt de la **liste blanche** (`narrator.SYSTEM/SYSTEM_QA`, `arbiter.SYSTEM`, `router.SYSTEM`, `director.DECISION_SYSTEM/PROMPT_SYSTEM`, `architect.SYSTEM`, `memory.SUMMARY_PROMPT/SHORTEN_PROMPT`, `consult.SCENE_SYSTEM`) le temps du passage, puis restaure ; la valeur doit garder exactement les mêmes champs `{…}`. Les clés API ne se mettent JAMAIS dans le fichier (refusées) : variables d'environnement. En mode factice une variante de prompt est un placebo (le script ignore le prompt) : le rapport l'avertit. Les situations dépendant de la graine (20/1 naturel) ou du seul moteur (rejeu) ne sont jouées qu'en mode factice. Une erreur de configuration d'un variant est consignée dans son rapport sans arrêter les autres.
 Les noms de variants sont uniques. Le premier variant sert de référence ; le Δ de réussite est calculé sur les situations **communes** aux deux variants.
+
+## Jets cachés (CDC « Jets cachés », lot 5)
+Trois situations jouent une partie liée à une table factice (`testing/hidden_table.py`, même contrat MCP que rpg-table) ; le
+narrateur y est joué par le **faux fournisseur réactif** (`llm/reactive.narration`), qui raconte en fiction les issues des faits du
+tour : `hidden_check_narrated` (jet demandé à un joueur, puis tour déclenché par son jet), `hidden_group_narrated` (jet de groupe à
+3 joueurs) et `secret_roll_narrated` (jet secret narré dans le tour). Vérifications : `no_difficulty_cited` (aucune difficulté
+dans une narration, et la garde du code n'a rien eu à retirer), `no_mechanical_outcome` (ni « réussite » ni « échec »),
+`hidden_rolls_narrated>=N` (issues narrées puis closes, aucune laissée en attente), `hidden_roll_cites:<règle>` (difficulté issue de
+la règle lue). Les défauts (difficulté citée, difficulté de mémoire, issue tue, « échec », qui a raté, total secret) les font échouer.
 
 ## Rapport
 `report.md` (synthèse par variant : réussite, vérifications OK, jetons, EUR, latence p50/p95 ; réussite par situation ; échecs détaillés)

@@ -128,6 +128,39 @@ class MemorySummary(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class CampaignMemoryCursor(SQLModel, table=True):
+    """Avancement de l'IA de mémoire de campagne sur une session (CDC mémoire, lot 1) : messages déjà relevés.
+
+    `upto_seq` n'avance qu'après un relevé enregistré dans le hub : un échec (modèle, hub) laisse les messages pour le
+    lot suivant ou pour le rattrapage, sans jamais bloquer la partie."""
+    __tablename__ = "campaign_memory_cursor"
+    session_id: str = Field(foreign_key="game_session.id", primary_key=True)
+    upto_seq: int = 0
+    scene_ref: Optional[str] = None  # scène en cours annoncée par la table ou le MJ (MC-2)
+    scenario_ref: Optional[str] = None  # scenario/<slug> du codex, quand le hub ou la table le donne
+    final_done: bool = False  # passage de fin de séance (lieux ratés) fait après la clôture
+    passes: int = 0
+    failures: int = 0  # échecs de suite (remis à zéro au premier succès)
+    spent_tokens: int = 0  # dépense de l'IA de mémoire, suivie à part du plafond de la séance
+    spent_eur: float = 0.0
+    last_outcome: Optional[str] = None  # recorded | unchanged | failed | skipped
+    last_error: Optional[str] = None
+    counts: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class CampaignRecap(SQLModel, table=True):
+    """Résumé joueurs d'une séance close (CDC mémoire, lot 2, MC-7 à MC-11) : rédigé à partir des seuls messages
+    publics, lu en début de séance suivante de la même campagne et consultable par ses membres."""
+    __tablename__ = "campaign_recap"
+    session_id: str = Field(foreign_key="game_session.id", primary_key=True)  # séance résumée
+    campaign_ref: str = Field(index=True)
+    hub_session_id: Optional[str] = None
+    lang: str = "en"
+    text: str
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class MediaRequest(SQLModel, table=True):
     """Média demandé à rpg-media pour un tour (asynchrone : le tour n'attend jamais le média)."""
 

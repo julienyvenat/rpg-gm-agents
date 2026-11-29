@@ -32,6 +32,8 @@ from rpg_gm_agents.turns import TurnRequest, character_id
 MAX_OPEN_SESSIONS = 5
 CAMPAIGN = r"^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$"
 EDITION = r"^[a-z0-9][a-z0-9._-]{0,63}$"
+SCENE_REF = r"^(?:codex:)?scene/[A-Za-z0-9][A-Za-z0-9_.:-]{0,150}$"
+SCENARIO_REF = r"^(?:codex:)?scenario/[A-Za-z0-9][A-Za-z0-9_.:-]{0,150}$"
 CHAR_REF = r"^(?:characters:)?character/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 
 
@@ -93,6 +95,8 @@ class TurnBody(Strict):
     lang: Optional[Literal["en", "fr"]] = None
     mode: Literal["ai_gm", "human_gm"] = "ai_gm"
     operation_id: uuid.UUID
+    # Posé par la table quand un joueur a lancé un jet demandé par le MJ IA : le tour narre l'issue (jets cachés, IA-3).
+    trigger: Optional[Literal["hidden_roll"]] = None
 
 
 class MediaOut(Strict):
@@ -182,6 +186,8 @@ def build_router(svc: Services) -> APIRouter:
                 '/api/v1/sessions/{session_id}/turns/{turn_id}/cancel',
                 '/api/v1/sessions/{session_id}/roster','/api/v1/sessions/{session_id}/roster/sync',
                 '/api/v1/sessions/{session_id}/suspend','/api/v1/sessions/{session_id}/resume',
+                '/api/v1/sessions/{session_id}/memory','/api/v1/sessions/{session_id}/memory/scene-end',
+                '/api/v1/sessions/{session_id}/recap','/api/v1/campaigns/{campaign_id}/recap',
                 '/api/v1/consult/arbiter','/api/v1/consult/narrator','/api/v1/consult/scene'}
             if request.scope['route'].path not in allowed:
                 raise Forbidden('A user identity is required')
@@ -423,7 +429,78 @@ def build_router(svc: Services) -> APIRouter:
                 s.add(row)
                 s.commit()
             s.refresh(row)
-            return session_out(row)
+        if svc.campaign_memory is not None:
+            svc.campaign_memory.session_end(session_id)  # fin de séance : relevé final en tâche de fond (MC-4)
+        return session_out(row)
+
+    # ---------- mémoire de campagne (CDC mémoire, lot 1) : relevé automatique, état réservé au MJ ----------
+    class SceneEndBody(Strict):
+        scene_ref: Optional[str] = Field(default=None, pattern=SCENE_REF)  # scène qui se termine (origine des entrées)
+        next_scene_ref: Optional[str] = Field(default=None, pattern=SCENE_REF)
+        scenario_ref: Optional[str] = Field(default=None, pattern=SCENARIO_REF)
+        subject_sub: Optional[str] = Field(default=None, max_length=100)
+
+    async def memory_gm(session_id: str, p: Principal, subject_sub: str | None) -> GameSession:
+        p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
+        g = load(session_id)
+        if not p.is_user and svc.table.linked(session_id):
+            await delegated(g, p, subject_sub, need_gm=True)  # la table, pour l'hôte MJ de la partie
+        else:
+            if subject_sub is not None:
+                raise Forbidden('Delegation requires the table identity')
+            await require_member(p, g.campaign_ref, svc.membership, need_gm=True)  # comme la clôture de session
+        return g
+
+    @r.get("/sessions/{session_id}/memory")
+    async def memory_status(session_id: str, p: P, subject_sub: str | None = None):
+        await memory_gm(session_id, p, subject_sub)
+        return svc.campaign_memory.status(session_id)
+
+    @r.post("/sessions/{session_id}/memory/scene-end", status_code=202)
+    async def memory_scene_end(session_id: str, body: SceneEndBody, p: P):
+        """Fin de scène annoncée par la table ou le MJ : relevé du lot en tâche de fond ; la réponse n'attend pas l'IA."""
+        await memory_gm(session_id, p, body.subject_sub)
+        scheduled = svc.campaign_memory.scene_end(session_id, scene_ref=body.scene_ref, scenario_ref=body.scenario_ref,
+                                                  next_scene_ref=body.next_scene_ref)
+        return {**svc.campaign_memory.status(session_id), "scheduled": scheduled}
+
+    # ---------- résumé joueurs (CDC mémoire, lot 2) : lu en début de séance, consultable par tous les membres ----------
+    def recap_out(row) -> dict:
+        if row is None:
+            raise NotFound("No recap yet")
+        return {"campaign_ref": row.campaign_ref, "session_ref": f"session/{row.hub_session_id}" if row.hub_session_id else None,
+                "lang": row.lang, "text": row.text, "created_at": row.created_at}
+
+    @r.get("/sessions/{session_id}/recap")
+    async def session_recap(session_id: str, p: P, subject_sub: str | None = None):
+        """« Précédemment dans la campagne… » pour cette séance : résumé joueurs de la séance close précédente. Joueurs et
+        MJ ; jamais la mémoire complète (MC-8)."""
+        p.require_scope("gm-agents:turn" if p.is_user else "gm-agents:run")
+        g = load(session_id)
+        if not p.is_user and svc.table.linked(session_id):
+            await delegated(g, p, subject_sub)  # la table, pour le membre qui regarde (joueur ou MJ)
+        else:
+            if subject_sub is not None:
+                raise Forbidden('Delegation requires the table identity')
+            await require_member(p, g.campaign_ref, svc.membership)
+        return recap_out(svc.campaign_memory.recap_for(g.campaign_ref, before=session_id))
+
+    @r.get("/campaigns/{campaign_id}/recap")
+    async def campaign_recap(campaign_id: uuid.UUID, p: P, subject_sub: str | None = None):
+        """Dernier résumé joueurs de la campagne, pour un membre : table d'un MJ humain (pas de session de MJ IA liée),
+        pour le membre `subject_sub`, ou utilisateur membre."""
+        ref = 'campaign/' + str(campaign_id)
+        if not p.is_user:
+            bridge.credentials(p)
+            await require_member(p, ref, svc.membership, need_gm=True)  # la table, allouée MJ de la campagne
+            if not isinstance(subject_sub, str) or await svc.membership.role(subject_sub, ref) is None:
+                raise NotFound("Not found")
+        else:
+            if subject_sub is not None:
+                raise Forbidden('Delegation requires the table identity')
+            p.require_scope("gm-agents:turn")
+            await require_member(p, ref, svc.membership)
+        return recap_out(svc.campaign_memory.recap_for(ref))
 
     class RosterSyncBody(Strict):
         operation_id:uuid.UUID
@@ -519,6 +596,8 @@ def build_router(svc: Services) -> APIRouter:
         else:
             if body.subject_sub is not None:
                 raise Forbidden('Delegation requires the table identity')
+            if body.trigger is not None:
+                raise Forbidden('Only the linked table sends a hidden-roll turn')
             role = await require_member(p, g.campaign_ref, svc.membership)  # écriture : appartenance courante
         if body.mode == "human_gm" and role != "gm":
             raise Forbidden("GM role required")
@@ -532,9 +611,9 @@ def build_router(svc: Services) -> APIRouter:
                           text=body.text, lang=body.lang or g.lang, mode=body.mode, operation_id=str(body.operation_id),
                           request_id=request_id_var.get() or str(uuid.uuid4()),
                           subject_sub=authority.subject_sub if authority else p.sub,
-                          command_hash=fingerprint(body.model_dump(mode='json')),
+                          command_hash=fingerprint(body.model_dump(mode='json', exclude={'trigger'} if body.trigger is None else None)),
                           authority_hash=authority.stamp if authority else '',authorize=guard,
-                          roster_revision=bridge.roster_revision(g.id) if authority else None)
+                          roster_revision=bridge.roster_revision(g.id) if authority else None, trigger=body.trigger or '')
         stream = await svc.turns.start(req, role)
 
         async def frames():

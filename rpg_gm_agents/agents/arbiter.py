@@ -62,6 +62,11 @@ PROCÉDURE
    jetons qui participent. Sinon false et []. Tu ne tires JAMAIS l'initiative et ne démarres rien toi-même : le code s'en charge.
 10. Les résistances, vulnérabilités, PV temporaires, jets de mort, concentration et objets consommés ne sont pas gérés par le service :
    mentionne-les dans `summary` mais n'invente aucun effet pour eux.
+11. Jets cachés (partie liée à une table) : quand l'issue doit rester secrète (un PNJ se cache, un piège à repérer, une réaction),
+   utilise `hidden_roll` au lieu de roll_dice. Lis d'abord la règle qui fixe la difficulté (get_section
+   playing-the-game/d20-tests/ability-checks pour l'échelle des DD, ou le sort / le monstre) et cite-la dans `rule_ref`.
+   kind=secret : ton propre jet ; kind=requested : le PJ concerné lance (character_id) ; kind=group : plusieurs PJ, chacun avec
+   l'expression de sa fiche. N'écris jamais la difficulté dans `summary` : le narrateur racontera l'issue, en fiction.
 
 EFFICACITÉ (tu as au plus 8 tours d'outils, ensuite le tour échoue)
 - Appelle plusieurs outils dans le MÊME tour quand ils sont indépendants (ex. get_entity du sort, get_character_mechanics, roll_dice).

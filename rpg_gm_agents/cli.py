@@ -26,6 +26,13 @@ def main(argv: list[str] | None = None) -> int:
     translate.add_argument("--lang", choices=("fr", "en"), default="fr", help="langue de la justification")
     translate.add_argument("--target", action="append", help="règle à traduire (répétable) ; défaut : la file « requested »")
     translate.add_argument("--limit", type=int, default=10, help="nombre maximal de règles (1 à 50)")
+    prepare = sub.add_parser("prepare", help="agent de préparation : préparer les scènes enregistrées dans le Studio (hors partie)")
+    prepare.add_argument("--lang", choices=("fr", "en"), default="fr", help="langue des textes préparés")
+    prepare.add_argument("--scene", action="append", metavar="UNIVERSE:OWNER",
+                         help="scène ou univers à préparer, ex. universe/x:scene/y (répétable) ; défaut : la file du codex")
+    prepare.add_argument("--limit", type=int, default=10, help="scènes par passage (1 à 50)")
+    prepare.add_argument("--watch", action="store_true", help="vider la file en continu (préparation automatique)")
+    prepare.add_argument("--interval", type=float, default=30.0, help="pause entre deux passages quand la file est vide (s)")
     args = parser.parse_args(argv)
 
     if args.cmd == "serve":
@@ -91,6 +98,35 @@ def main(argv: list[str] | None = None) -> int:
         try:
             report = asyncio.run(TranslatorService(build_services()).run(edition=args.edition, lang=args.lang,
                                                                           targets=args.target, limit=args.limit))
+        except GMError as exc:
+            print(f"rpg-gm-agents: {exc.message} ({exc.reason})", file=sys.stderr)
+            return 2
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if not report["counts"].get("failed") else 1
+    elif args.cmd == "prepare":
+        import asyncio
+        import json
+        from rpg_gm_agents.errors import GMError
+        from rpg_gm_agents.preparation_service import PreparationService
+        from rpg_gm_agents.services import build_services
+        owners = []
+        for value in args.scene or []:
+            universe, _, owner = value.partition(":")
+            if not universe.startswith("universe/") or not owner:
+                print("rpg-gm-agents: --scene attend universe/<slug>:scene/<slug> (ou universe/<slug>:universe/<slug>)",
+                      file=sys.stderr)
+                return 2
+            owners.append((universe, owner))
+        if args.watch and (owners or args.interval < 1):
+            print("rpg-gm-agents: --watch vide la file du codex (sans --scene), intervalle d'au moins 1 s", file=sys.stderr)
+            return 2
+        try:
+            service = PreparationService(build_services())
+            if args.watch:
+                asyncio.run(service.watch(lang=args.lang, limit=args.limit, interval=args.interval,
+                                          on_report=lambda report: print(json.dumps(report, ensure_ascii=False), flush=True)))
+                return 0
+            report = asyncio.run(service.run(lang=args.lang, owners=owners or None, limit=args.limit))
         except GMError as exc:
             print(f"rpg-gm-agents: {exc.message} ({exc.reason})", file=sys.stderr)
             return 2

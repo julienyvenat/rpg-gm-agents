@@ -305,7 +305,7 @@ Variables : `LLM_PROVIDER` (`openrouter|openai|gemini|fake`),
 `MODEL_DIRECTOR`, `MODEL_ARCHITECT`, `MAX_TOKENS_PER_TURN` (défaut 60000),
 `MAX_TOKENS_PER_SESSION` (1500000, voir `docs/budget.md`), `MAX_COST_EUR_PER_TURN` (0,10),
 `MAX_COST_EUR_PER_SESSION` (5,00), `RULES_MCP_URL`, `CHARACTERS_MCP_URL`,
-`CODEX_MCP_URL`, `MEDIA_MCP_URL`, `GM_AGENTS_DATABASE_URL`,
+`CODEX_MCP_URL`, `MEDIA_MCP_URL`, `HUB_MCP_URL` (mémoire de campagne, MJ seul), `GM_AGENTS_DATABASE_URL`,
 `GM_AGENTS_ENV` (`dev|production`). Les plafonds sont vérifiés avant chaque
 appel LLM ; dépassement → `budget_exceeded` (+ `scope` turn|session et `unit` tokens|eur dans `details[0]`), tour interrompu proprement.
 

@@ -25,7 +25,7 @@ from rpg_gm_agents.memory import SessionMemory
 from rpg_gm_agents.turns import TurnService
 from rpg_gm_agents.table_dice import TableDice, register_mode_tool, register_private_tools, register_rules_tools
 
-SERVICES = ("rules", "characters", "codex", "media")
+SERVICES = ("rules", "characters", "codex", "media", "hub")
 
 
 @dataclass
@@ -44,6 +44,7 @@ class Services:
     budgets: SessionBudgets
     table: Any = None
     architect: Any = None  # ArchitectService (posé par build_router)
+    campaign_memory: Any = None  # CampaignMemoryService : IA de mémoire de campagne (CDC mémoire, lot 1)
 
 
 def _token_provider(env: Mapping[str, str], settings: Settings) -> TokenProvider:
@@ -103,12 +104,24 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     register_mode_tool(registry, table)
     register_private_tools(registry, table)
     register_rules_tools(registry, table)
+    from rpg_gm_agents.hidden_rolls import register_hidden_roll_tools
+    hidden = register_hidden_roll_tools(registry, table)
+    from rpg_gm_agents.table_scenes import TableScenes, register_scene_tools
+    scenes = TableScenes(table)  # contenu préparé du scénario, lu et déclenché à la table (préparation, lot 5)
+    register_scene_tools(registry, scenes)
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
                         arbiter=arbiter, narrator=narrator, media=media, budgets=budgets, dice_factory=table.roller,
-                        combat=TableCombat(table))
+                        combat=TableCombat(table), hidden=hidden)
+    turns.scenes = scenes
+    from rpg_gm_agents.campaign_memory import CampaignMemoryService
+    campaign_memory = CampaignMemoryService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory)
+    turns.campaign_memory = campaign_memory  # relevé par lots après les tours, jamais attendu par le tour
+    narrator.recaps = lambda campaign_ref, session_id: getattr(
+        campaign_memory.recap_for(campaign_ref, before=session_id), "text", None)  # « Précédemment… » (lot 2)
     turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
     _recover_jobs(engine)
-    return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets, table)
+    return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets, table,
+                    campaign_memory=campaign_memory)
 
 
 def _recover_jobs(engine) -> None:

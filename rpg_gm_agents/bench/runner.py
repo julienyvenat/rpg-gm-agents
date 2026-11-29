@@ -134,14 +134,23 @@ async def _play(sc: Scenario, variant: Variant) -> RunResult:
     inner = FakeProvider([_resolve(x, ids) for x in _script(sc, variant)]) if variant.mode == "fake" else make_provider(settings)
     rec = RecordingProvider(inner)
     llm = LLMClient(rec, settings)
+    backends = {"rules": world.rules, "characters": world.chars, "codex": world.codex, "media": world.media}
+    script: dict[str, Any] = {"turns": sc.turns, "seed": sc.seed, "lang": sc.lang}
+    table = sc.table() if sc.table else None
+    if table is not None:
+        # Partie liée à une table factice (jets cachés) ; « before » nomme une action de la table entre deux tours.
+        from rpg_gm_agents.testing.hidden_table import TABLE
+        backends["table"] = table
+        script |= {"table_session_id": TABLE, "turns": [dict(t, before=getattr(table, t["before"])) if isinstance(t.get("before"), str)
+                                                         else t for t in sc.turns]}
     svc = build_services(settings=settings, llm=llm, offline_dice=True, engine=make_engine("sqlite://"), enable_planned=sc.codex,
-                         backends={"rules": world.rules, "characters": world.chars, "codex": world.codex, "media": world.media},
-                         tokens=StaticTokenProvider({a: "T" for a in ("rpg-rules", "rpg-characters", "rpg-media")} |
+                         backends=backends,
+                         tokens=StaticTokenProvider({a: "T" for a in ("rpg-rules", "rpg-characters", "rpg-media", "rpg-table")} |
                                                     {"rpg-codex": "T", "rpg-codex:player": "TP"}))
-    res = RunResult(sc.id, variant.name, 0, world=world, pcs=ids)
+    res = RunResult(sc.id, variant.name, 0, world=world, pcs=ids, extra={"table": table} if table is not None else {})
     t0 = time.monotonic()
     try:
-        transcript = await play_script({"turns": sc.turns, "seed": sc.seed, "lang": sc.lang}, svc, ids, [p["name"] for p in sc.pcs])
+        transcript = await play_script(script, svc, ids, [p["name"] for p in sc.pcs])
         res.turns = [t["events"] for t in transcript]
     except Exception as exc:  # noqa: BLE001
         res.error = f"{type(exc).__name__}: {str(exc)[:200]}"
