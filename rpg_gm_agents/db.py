@@ -129,12 +129,13 @@ class MemorySummary(SQLModel, table=True):
 
 
 class CampaignMemoryCursor(SQLModel, table=True):
-    """Avancement de l'IA de mémoire de campagne sur une session (CDC mémoire, lot 1) : messages déjà relevés.
+    """Avancement de l'IA de mémoire de campagne sur une séance (CDC mémoire, lot 1) : messages déjà relevés. Clé : la
+    session du MJ IA, ou l'UUID de la séance du hub pour un MJ humain (`MemoryJournalSession`).
 
     `upto_seq` n'avance qu'après un relevé enregistré dans le hub : un échec (modèle, hub) laisse les messages pour le
     lot suivant ou pour le rattrapage, sans jamais bloquer la partie."""
     __tablename__ = "campaign_memory_cursor"
-    session_id: str = Field(foreign_key="game_session.id", primary_key=True)
+    session_id: str = Field(primary_key=True)
     upto_seq: int = 0
     scene_ref: Optional[str] = None  # scène en cours annoncée par la table ou le MJ (MC-2)
     scenario_ref: Optional[str] = None  # scenario/<slug> du codex, quand le hub ou la table le donne
@@ -149,11 +150,23 @@ class CampaignMemoryCursor(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class MemoryJournalSession(SQLModel, table=True):
+    """Séance d'un MJ humain annoncée par la table (CDC mémoire, MC-4) : sans transcription du MJ IA, la mémoire est
+    relevée dans le journal de la séance du hub."""
+    __tablename__ = "memory_journal_session"
+    hub_session_id: str = Field(primary_key=True)
+    campaign_ref: str = Field(index=True)
+    universe_ref: str
+    edition_id: str
+    lang: str = "en"
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class CampaignRecap(SQLModel, table=True):
     """Résumé joueurs d'une séance close (CDC mémoire, lot 2, MC-7 à MC-11) : rédigé à partir des seuls messages
     publics, lu en début de séance suivante de la même campagne et consultable par ses membres."""
     __tablename__ = "campaign_recap"
-    session_id: str = Field(foreign_key="game_session.id", primary_key=True)  # séance résumée
+    session_id: str = Field(primary_key=True)  # séance résumée : session du MJ IA, ou UUID hub (MJ humain)
     campaign_ref: str = Field(index=True)
     hub_session_id: Optional[str] = None
     lang: str = "en"

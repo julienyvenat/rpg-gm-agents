@@ -1,7 +1,8 @@
 """Remplissage automatique de la mémoire de campagne du hub (CDC « Mémoire de campagne », lot 1 : MC-1 à MC-4, MC-6).
 
-Le service relit la transcription d'une session (actions des joueurs, narration et notes du MJ IA, `MemoryMessage`) par
-lots, jamais à chaque message : pendant la partie dès qu'un volume de transcription attend
+Le service relit la transcription d'une séance par lots, jamais à chaque message : celle du MJ IA (actions des joueurs,
+narration et notes du MJ IA, `MemoryMessage`) ou, pour un MJ humain, le journal de la séance du hub (narrations,
+messages, jets ; séance annoncée par la table, `MemoryJournalSession`). Relevé : pendant la partie dès qu'un volume de transcription attend
 (`GM_AGENTS_MEMORY_BATCH_CHARS`), à chaque fin de scène annoncée par la table ou le MJ, et à la clôture de la séance.
 Le passage de fin de séance ajoute les lieux prévus par le scénario mais ratés, puis rédige les deux résumés de la
 séance (lot 2) : résumé MJ dans la mémoire du hub, résumé joueurs gardé ici pour la séance suivante (`recap_for`). Aucune
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import func
@@ -27,11 +29,13 @@ from rpg_gm_agents.agents import recap
 from rpg_gm_agents.agents.memory_keeper import (KEY_PREFIX, MAX_PLANNED, Planned, codex_ref, missed_places,
                                                 observe, records)
 from rpg_gm_agents.config import Limits
-from rpg_gm_agents.db import CampaignMemoryCursor, CampaignRecap, GameSession, MemoryMessage, utcnow
+from rpg_gm_agents.db import (CampaignMemoryCursor, CampaignRecap, GameSession, MemoryJournalSession, MemoryMessage,
+                              utcnow)
 from rpg_gm_agents.errors import GMError
 from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
+from rpg_gm_agents.memory import MAX_WINDOW_CHARS, MemoryContext, clean
 from rpg_gm_agents.table_dice import TableLink
 
 BATCH_CHARS = 10_000  # un appel au modèle par tranche de transcription, jamais tronquée : découpée
@@ -43,6 +47,21 @@ OUTCOMES = ("created", "updated", "unchanged", "protected")
 IDLE_S = 900.0  # transcription en attente depuis 15 min sans nouveau message : relevée par le rattrapage
 STALE_S = 14 * 86400.0  # séance sans message depuis 14 jours : plus interrogée par le rattrapage (abandonnée)
 MAX_FAILURES = 5  # échecs de suite : le rattrapage ne relance plus la séance (un nouveau tour, si)
+MAX_JOURNAL = 2000  # entrées du journal du hub relues par passage (MJ humain)
+GM_LINES = ("narration", "effect")  # entrées du journal écrites par le MJ
+
+
+@dataclass
+class Subject:
+    """Séance dont la mémoire est relevée : session du MJ IA (transcription locale) ou séance d'un MJ humain (journal)."""
+    id: str  # clé du curseur et du résumé : session du MJ IA, ou UUID de la séance du hub
+    hub_id: str
+    campaign_ref: str
+    universe_ref: str
+    edition_id: str
+    lang: str
+    closed: bool  # close côté gm-agents (la séance du hub, elle, est lue au hub)
+    journal: bool
 
 
 def _aware(value):
@@ -66,14 +85,18 @@ def origin(body: dict[str, Any], known: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _scene_ref(value: str | None) -> str | None:
+    """Scène du codex (`codex:scene/<slug>`) ou, à défaut, titre de scène donné par la table (texte libre du hub)."""
     ref = codex_ref(value)
-    return ref if ref and ref.startswith("codex:scene/") else None
+    if ref and ref.startswith("codex:scene/"):
+        return ref
+    return clean(value or "", 200) or None
 
 
 class CampaignMemoryService:
-    def __init__(self, *, engine, settings, llm, registry, memory=None) -> None:
+    def __init__(self, *, engine, settings, llm, registry, memory=None, membership=None) -> None:
         self.engine, self.settings, self.llm, self.registry = engine, settings, llm, registry
         self.memory = memory  # SessionMemory : vues MJ et joueurs de la transcription, pour les résumés (lot 2)
+        self.membership = membership  # rôle de l'auteur d'un message du journal (MJ humain)
         self._locks: dict[str, asyncio.Lock] = {}
         self._queued: dict[str, dict[str, Any]] = {}  # au plus un passage en attente du verrou par session
         self._tasks: set[asyncio.Task] = set()
@@ -87,21 +110,84 @@ class CampaignMemoryService:
             link = db.get(TableLink, session_id)
             return str(link.table_session_id) if link else None
 
+    def subject(self, session_id: str) -> Subject | None:
+        with Session(self.engine) as db:
+            game = db.get(GameSession, session_id)
+            if game is not None:
+                link = db.get(TableLink, session_id)
+                if link is None:
+                    return None  # partie hors hub : pas de mémoire de campagne
+                return Subject(game.id, str(link.table_session_id), game.campaign_ref, game.universe_ref, game.edition_id,
+                               game.lang, game.status == "closed", False)
+            row = db.get(MemoryJournalSession, session_id)
+            if row is None:
+                return None
+            return Subject(row.hub_session_id, row.hub_session_id, row.campaign_ref, row.universe_ref, row.edition_id,
+                           row.lang, False, True)
+
+    def register(self, hub_session_id: str, context: dict[str, Any], lang: str | None = None) -> None:
+        """MJ humain : la table annonce la séance du hub ; sa mémoire sera relevée dans le journal (idempotent)."""
+        with Session(self.engine) as db:
+            if db.get(MemoryJournalSession, hub_session_id) is not None:
+                return
+            names = (context.get("session") or {}).get("names") or {}
+            lang = lang or next((code for code in names if code in ("fr", "en")), "en")
+            db.add(MemoryJournalSession(hub_session_id=hub_session_id, campaign_ref=context["campaign_ref"],
+                                        universe_ref=context["universe_ref"], edition_id=context["edition_id"], lang=lang))
+            db.commit()
+
     def cursor(self, db, session_id: str) -> CampaignMemoryCursor:
         row = db.get(CampaignMemoryCursor, session_id)
         return row if row is not None else CampaignMemoryCursor(session_id=session_id)
 
-    def pending(self, session_id: str, after: int) -> list[MemoryMessage]:
+    def pending(self, session_id: str, after: int) -> list[tuple[int, str, str]]:
+        """Transcription du MJ IA après `after` : (rang, `rôle: texte`, visibilité all|gm)."""
         with Session(self.engine) as db:
-            return list(db.exec(select(MemoryMessage).where(MemoryMessage.session_id == session_id,
-                                                            MemoryMessage.seq > after).order_by(MemoryMessage.seq)).all())
+            rows = db.exec(select(MemoryMessage).where(MemoryMessage.session_id == session_id,
+                                                       MemoryMessage.seq > after).order_by(MemoryMessage.seq)).all()
+            return [(m.seq, f"{m.role}: {m.text}", m.visibility) for m in rows]
+
+    async def journal(self, ctx: CallContext, subject: Subject, after: int) -> list[tuple[int, str, str]]:
+        """Journal de la séance du hub (MJ humain), vue MJ, après les `after` premières entrées. Mêmes lignes que la
+        transcription du MJ IA : narration et effets du MJ, messages des joueurs, jets."""
+        out: list[tuple[int, str, str]] = []
+        roles: dict[str, str | None] = {}
+        offset = after
+        while len(out) < MAX_JOURNAL:
+            res = await self.registry.call(ENGINE, "read_log", {"ident": subject.hub_id, "limit": 200, "offset": offset}, ctx)
+            if not res.ok or not isinstance(res.data, dict):
+                raise GMError("The session log is not available", reason=f"journal_{res.error_code}"[:60])
+            items = [item for item in res.data.get("items", []) if isinstance(item, dict)]
+            for item in items:
+                offset += 1
+                text = clean(str(item.get("text") or ""))
+                if not text:
+                    continue
+                kind = item.get("type")
+                if kind in GM_LINES:
+                    role = "gm"
+                elif kind == "message":
+                    actor = (item.get("data") or {}).get("actor_sub")
+                    if isinstance(actor, str) and actor not in roles and self.membership is not None:
+                        roles[actor] = await self.membership.role(actor, subject.campaign_ref)
+                    role = "gm" if roles.get(actor) == "gm" else "player"
+                else:
+                    role = str(kind or "event")[:20]  # jet, etc.
+                out.append((offset, f"{role}: {text}", "all" if item.get("visibility") == "public" else "gm"))
+            if len(items) < 200 or offset >= int(res.data.get("total") or 0):
+                break
+        return out
 
     def status(self, session_id: str) -> dict[str, Any]:
-        """État du relevé pour le MJ (jamais le contenu de la mémoire, qui vit dans le hub)."""
+        """État du relevé pour le MJ (jamais le contenu de la mémoire, qui vit dans le hub). MJ humain : le nombre de
+        messages en attente n'est connu qu'au hub (`null`)."""
+        journal = self.subject(session_id)
+        journal = journal is not None and journal.journal
         with Session(self.engine) as db:
             row = self.cursor(db, session_id)
             last = db.exec(select(func.max(MemoryMessage.seq)).where(MemoryMessage.session_id == session_id)).one() or 0
-            return {"session_id": session_id, "upto_seq": row.upto_seq, "pending_messages": max(0, last - row.upto_seq),
+            return {"session_id": session_id, "upto_seq": row.upto_seq,
+                    "pending_messages": None if journal else max(0, last - row.upto_seq),
                     "scene_ref": row.scene_ref, "scenario_ref": row.scenario_ref, "final_done": row.final_done,
                     "passes": row.passes, "last_outcome": row.last_outcome, "last_error": row.last_error,
                     "failures": row.failures, "spent_tokens": row.spent_tokens, "spent_eur": round(row.spent_eur, 6),
@@ -188,9 +274,10 @@ class CampaignMemoryService:
 
     # ---------- lectures amont ----------
 
-    def _ctx(self, game: GameSession) -> CallContext:
-        return CallContext(view="gm", session_id=game.id, turn_id=f"memory-{uuid.uuid4()}", campaign_ref=game.campaign_ref,
-                           universe_ref=game.universe_ref, edition_id=game.edition_id, lang=game.lang)
+    def _ctx(self, subject: Subject) -> CallContext:
+        return CallContext(view="gm", session_id=subject.id, turn_id=f"memory-{uuid.uuid4()}",
+                           campaign_ref=subject.campaign_ref, universe_ref=subject.universe_ref,
+                           edition_id=subject.edition_id, lang=subject.lang)
 
     async def hub_context(self, ctx: CallContext, hub_id: str) -> dict[str, Any]:
         res = await self.registry.call(ENGINE, "get_session_context", {"ident": hub_id}, ctx)
@@ -272,28 +359,51 @@ class CampaignMemoryService:
 
     # ---------- résumés de fin de séance (lot 2) ----------
 
-    async def _summaries(self, ctx: CallContext, game: GameSession, hub_id: str, known: list[dict[str, Any]], budget,
+    async def views(self, ctx: CallContext, subject: Subject) -> tuple[MemoryContext, MemoryContext] | None:
+        """Vues MJ et joueurs de toute la séance, pour les résumés. Joueurs : seulement ce qui a été public (MC-8)."""
+        if not subject.journal:
+            if self.memory is None:
+                return None
+            return self.memory.context(subject.id, "gm"), self.memory.context(subject.id, "player")
+        lines = await self.journal(ctx, subject, 0)
+
+        def window(rows: list[str]) -> list[str]:
+            kept, size = [], 0
+            for line in reversed(rows):  # les plus récents d'abord, comme la fenêtre du MJ IA
+                if size + len(line) > MAX_WINDOW_CHARS:
+                    break
+                kept.append(line)
+                size += len(line)
+            return list(reversed(kept))
+        return (MemoryContext("", window([line for _, line, _ in lines])),
+                MemoryContext("", window([line for _, line, visibility in lines if visibility == "all"])))
+
+    async def _summaries(self, ctx: CallContext, subject: Subject, known: list[dict[str, Any]], budget,
                          counts: dict[str, int]) -> None:
         """Résumé MJ (mémoire du hub, MJ seul) et résumé joueurs (vue joueurs seulement, MC-8), une fois chacun."""
-        if self.memory is None:
-            return
-        key = f"{KEY_PREFIX}summary/session-{hub_id}"
-        if not any(entry.get("key") == key for entry in known):
-            text = await recap.gm_summary(self.llm, self.memory.context(game.id, "gm"), known, budget, lang=game.lang)
-            title = "Résumé de la séance" if game.lang == "fr" else "Session summary"
-            await self._record(ctx, {"key": key, "kind": "summary", "title": title, "text": text, "attitude": None,
-                                     "subject_ref": None, "status": "closed", "scene_ref": None, "lang": game.lang,
-                                     "session_id": hub_id}, counts)
+        key = f"{KEY_PREFIX}summary/session-{subject.hub_id}"
         with Session(self.engine) as db:
-            done = db.get(CampaignRecap, game.id) is not None
-        public = self.memory.context(game.id, "player")
+            done = db.get(CampaignRecap, subject.id) is not None
+        summarized = any(entry.get("key") == key for entry in known)
+        if summarized and done:
+            return
+        views = await self.views(ctx, subject)
+        if views is None:
+            return
+        gm_view, public = views
+        if not summarized and (gm_view.summary or gm_view.lines):
+            text = await recap.gm_summary(self.llm, gm_view, known, budget, lang=subject.lang)
+            title = "Résumé de la séance" if subject.lang == "fr" else "Session summary"
+            await self._record(ctx, {"key": key, "kind": "summary", "title": title, "text": text, "attitude": None,
+                                     "subject_ref": None, "status": "closed", "scene_ref": None, "lang": subject.lang,
+                                     "session_id": subject.hub_id}, counts)
         if done or not (public.summary or public.lines):
             return
-        text = await recap.player_recap(self.llm, public, budget, lang=game.lang)
+        text = await recap.player_recap(self.llm, public, budget, lang=subject.lang)
         with Session(self.engine) as db:
-            if db.get(CampaignRecap, game.id) is None:
-                db.add(CampaignRecap(session_id=game.id, campaign_ref=game.campaign_ref, hub_session_id=hub_id,
-                                     lang=game.lang, text=text))
+            if db.get(CampaignRecap, subject.id) is None:
+                db.add(CampaignRecap(session_id=subject.id, campaign_ref=subject.campaign_ref,
+                                     hub_session_id=subject.hub_id, lang=subject.lang, text=text))
                 db.commit()
         counts["recap"] = 1
 
@@ -324,24 +434,31 @@ class CampaignMemoryService:
         return report
 
     async def _run(self, session_id: str, reason: str, final: bool) -> dict[str, Any]:
+        subject = self.subject(session_id)
         with Session(self.engine) as db:
-            game = db.get(GameSession, session_id)
-            if game is None:
+            if subject is None and db.get(GameSession, session_id) is None:
                 raise GMError("Unknown session", reason="session_not_found")
             cursor = self.cursor(db, session_id)
             upto, scene_ref, scenario_ref, final_done = cursor.upto_seq, cursor.scene_ref, cursor.scenario_ref, cursor.final_done
             passes, failures = cursor.passes, cursor.failures
         report: dict[str, Any] = {"session_id": session_id, "reason": reason, "outcome": "unchanged", "counts": {},
                                   "batches": 0, "upto_seq": upto}
-        hub_id = self.hub_session(session_id)
-        if hub_id is None:
+        if subject is None:
             return {**report, "outcome": "skipped", "error": "no_hub_session"}
-        ctx = self._ctx(game)
-        if final and not final_done and game.status != "closed":
+        hub_id = subject.hub_id
+        ctx = self._ctx(subject)
+        if final and not final_done and not subject.closed:
             final = await self.hub_closed(ctx, hub_id)
         final = final and not final_done
-        messages = self.pending(session_id, upto)
+        try:
+            messages = await self.journal(ctx, subject, upto) if subject.journal else self.pending(session_id, upto)
+        except GMError as exc:
+            error = exc.reason or exc.code
+            self._save(session_id, passes=passes + 1, failures=failures + 1, last_outcome="failed", last_error=error)
+            return {**report, "outcome": "failed", "error": error}
         if not messages and not final:
+            if subject.journal:
+                self._save(session_id)  # relu : le rattrapage attend `idle_s` avant de relire le journal
             return report
         cfg = self.settings
         sb = SessionBudget(Limits(cfg.memory_max_tokens, cfg.memory_max_tokens, cfg.memory_max_eur, cfg.memory_max_eur))
@@ -351,19 +468,18 @@ class CampaignMemoryService:
             planned = await self.planned(ctx, scenario_ref, hub_id)
             known = await self.known(ctx)
             batches, batch, size = [], [], 0
-            for m in messages:
-                line = f"{m.role}: {m.text}"
+            for seq, line, _ in messages:
                 if batch and size + len(line) > BATCH_CHARS:
                     batches.append(batch)
                     batch, size = [], 0
-                batch.append((m.seq, line))
+                batch.append((seq, line))
                 size += len(line) + 1
             if batch:
                 batches.append(batch)
             for chunk in batches[:MAX_BATCHES_PER_PASS]:
-                observations = await observe(self.llm, [line for _, line in chunk], planned, known, budget, lang=game.lang,
-                                             max_tokens=min(2500, cfg.memory_max_tokens // 4))
-                for body in records(observations, planned, scene_ref=scene_ref, lang=game.lang):
+                observations = await observe(self.llm, [line for _, line in chunk], planned, known, budget,
+                                             lang=subject.lang, max_tokens=min(2500, cfg.memory_max_tokens // 4))
+                for body in records(observations, planned, scene_ref=scene_ref, lang=subject.lang):
                     entry = await self._record(ctx, origin({**body, "session_id": hub_id}, known), counts)
                     if entry is not None:
                         known.insert(0, entry)
@@ -374,9 +490,9 @@ class CampaignMemoryService:
                 visited = {e.get("subject_ref") for e in known if e.get("kind") == "place_visited" and not e.get("removed")}
                 missed = {e["key"]: e for e in known if e.get("kind") == "place_missed" and isinstance(e.get("key"), str)
                           and e["key"].startswith(KEY_PREFIX)}
-                for body in missed_places(planned, visited, missed, lang=game.lang):
+                for body in missed_places(planned, visited, missed, lang=subject.lang):
                     await self._record(ctx, origin({**body, "session_id": hub_id}, known), counts)
-                await self._summaries(ctx, game, hub_id, known, budget, counts)
+                await self._summaries(ctx, subject, known, budget, counts)
                 final_done = True
         except GMError as exc:
             error = exc.reason or exc.code
@@ -398,7 +514,7 @@ class CampaignMemoryService:
         """Rattrapage : séance close (session du MJ IA ou du hub) sans passage de fin de séance, transcription restée en
         attente (IA de mémoire indisponible pendant la partie, lot sous le seuil depuis plus de `idle_s`). Une séance en
         échec `MAX_FAILURES` fois de suite, ou sans message depuis `STALE_S`, n'est plus relancée."""
-        candidates: list[tuple[GameSession, CampaignMemoryCursor, int, float]] = []
+        candidates: list[tuple[str, CampaignMemoryCursor, bool, float]] = []  # (séance, curseur, en attente, âge)
         with Session(self.engine) as db:
             for link in db.exec(select(TableLink)).all():
                 game = db.get(GameSession, link.session_id)
@@ -408,18 +524,25 @@ class CampaignMemoryService:
                 last = db.exec(select(MemoryMessage).where(MemoryMessage.session_id == game.id)
                                .order_by(MemoryMessage.seq.desc())).first()
                 age = (utcnow() - _aware(last.created_at)).total_seconds() if last is not None else 0.0
-                candidates.append((game, cursor, last.seq if last is not None else 0, age))
+                candidates.append((game.id, cursor, last is not None and last.seq > cursor.upto_seq, age))
+            # MJ humain : le journal n'est lu qu'au hub ; relu quand le dernier passage date de plus de `idle_s`.
+            for row in db.exec(select(MemoryJournalSession)).all():
+                cursor = self.cursor(db, row.hub_session_id)
+                if cursor.final_done or cursor.failures >= MAX_FAILURES:
+                    continue
+                seen = cursor.updated_at if db.get(CampaignMemoryCursor, row.hub_session_id) else row.created_at
+                candidates.append((row.hub_session_id, cursor, True, (utcnow() - _aware(seen)).total_seconds()))
         reports = []
-        for game, cursor, last, age in candidates:
+        for session_id, cursor, waiting, age in candidates:
             if len(reports) >= limit:
                 break
-            hub_id = self.hub_session(game.id)
-            if game.status != "closed" and age >= STALE_S:
+            subject = self.subject(session_id)
+            if subject is None or not subject.closed and age >= STALE_S:
                 continue  # abandonnée : le hub n'est plus interrogé
-            closed = game.status == "closed" or (hub_id is not None and await self.hub_closed(self._ctx(game), hub_id))
-            stale = last > cursor.upto_seq and (age >= idle_s or cursor.last_outcome == "failed")
+            closed = subject.closed or await self.hub_closed(self._ctx(subject), subject.hub_id)
+            stale = waiting and (age >= idle_s or cursor.last_outcome == "failed")
             if closed or stale:
-                reports.append(await self.run(game.id, reason="catch_up", final=closed))
+                reports.append(await self.run(session_id, reason="catch_up", final=closed))
         return reports
 
     async def sweep(self, *, interval: float, limit: int = 20) -> None:
