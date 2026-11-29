@@ -99,7 +99,7 @@ def scrub_for_players(node: Any) -> Any:
 @dataclass(frozen=True)
 class ToolDef:
     name: str
-    service: str  # rules | characters | codex | media | local
+    service: str  # rules | characters | codex | media | hub | local
     scope: str  # scope exact demandé au jeton de service
     description: str
     parameters: dict[str, Any]  # schéma visible du modèle (sans les arguments injectés)
@@ -109,6 +109,7 @@ class ToolDef:
     planned: bool = False  # prévu par la spec mais pas encore publié par le service : refusé tant qu'il manque
     character_arg: str | None = None  # argument désignant un PJ : doit appartenir au contexte (session)
     user_token: bool = False  # jamais le jeton de service : exige le jeton de l'UTILISATEUR présent dans le contexte
+    gm_only: bool = False  # contenu réservé au MJ (mémoire de campagne) : refusé et masqué dans un contexte joueur
 
     @property
     def audience(self) -> str:
@@ -144,6 +145,16 @@ class CallContext:
         except ValueError:
             raise GMError("Invalid stored universe reference", reason="invalid_universe_ref") from None
 
+    @property
+    def hub_campaign_id(self) -> str | None:
+        """UUID local de la campagne pour l'argument `ident` d'un outil du hub (`campaign/<uuid>` → `<uuid>`)."""
+        if self.campaign_ref is None:
+            return None
+        try:
+            return str(uuid.UUID(self.campaign_ref.removeprefix("campaign/")))
+        except ValueError:
+            raise GMError("Invalid stored campaign reference", reason="invalid_campaign_ref") from None
+
 
 @dataclass
 class ToolTrace:
@@ -170,6 +181,9 @@ _RULES_INJECT = {"edition": "edition_id", "lang": "lang"}
 _CODEX_INJECT = {"universe_id": "codex_universe_id", "campaign_ref": "campaign_ref", "lang": "lang"}
 _CODEX_WRITE_INJECT = {"universe_id": "codex_universe_id", "campaign_ref": "campaign_ref"}
 _ARB = ("arbiter",)
+_HUB_INJECT = {"ident": "hub_campaign_id"}
+_MEMORY_KINDS = ["fact", "npc", "promise", "lead", "place_visited", "place_missed", "summary"]
+_MEMORY_STATUS = {"type": "string", "enum": ["open", "closed"]}
 
 CATALOG: tuple[ToolDef, ...] = (
     ToolDef("list_editions", "rules", "rules:read", "List the rules editions with their attribution.",
@@ -237,6 +251,17 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"npc_id": _S}, ["npc_id"]), ("narrator", *CLAUDE), _CODEX_INJECT, audience_view=True),
     ToolDef("get_scene", "codex", "codex:read", "Read a scenario scene by id (scene/<slug>).",
             _obj({"scene_id": _S}, ["scene_id"]), ("narrator", "claude_gm"), _CODEX_INJECT, audience_view=True),
+    # Mémoire de campagne du hub (CDC mémoire, MC-16) : MJ seul, jamais lue pour un contenu destiné aux joueurs.
+    ToolDef("get_memory_overview", "hub", "hub:read",
+            "Campaign memory, start-of-session read (GM only): counts, open leads and promises, missed places, NPCs and "
+            "their attitude, latest session summary. Call it once when a session starts, then use search_memory.",
+            _obj({}), ("narrator",), _HUB_INJECT, gm_only=True),
+    ToolDef("search_memory", "hub", "hub:read",
+            "Targeted search in the campaign memory (GM only): established facts, NPCs met, promises, leads, places "
+            "visited or missed, session summaries. Filter by kind, status (open/closed) and words of the title or text.",
+            _obj({"kind": {"type": "string", "enum": _MEMORY_KINDS}, "status": _MEMORY_STATUS,
+                  "q": {"type": "string", "minLength": 1, "maxLength": 200}, **_PAGE}),
+            ("narrator",), _HUB_INJECT, gm_only=True),
     ToolDef("list_styles", "media", "media:read", "List image styles and formats available for the universe.",
             _obj({"type": {"type": "string", "enum": ["portrait", "scene", "battlemap", "cover"]}}),
             ("director",), {"universe_ref": "universe_ref", "lang": "lang"}),
@@ -264,6 +289,9 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"ident": _S, "ref": _S, "expected_version": _I, "operation_id": _S},
                  ["ident", "ref", "expected_version", "operation_id"]), (ENGINE,), {"lang": "lang"},
             character_arg="ident"),
+    # IA de mémoire (lot 1) : relevé idempotent par clé stable ; une entrée corrigée par le MJ n'est jamais réécrite.
+    ToolDef("record_memory", "hub", "hub:append", "Record a campaign memory observation.",
+            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), _HUB_INJECT, gm_only=True),
     # Écriture codex : toujours au nom de l'UTILISATEUR (spec §8.1), jamais avec les droits du service.
     ToolDef("create_entity", "codex", "codex:write", "Create a codex entity (publication of a reviewed draft).",
             _obj({"entity": {"type": "object"}}, ["entity"]), (ENGINE,), _CODEX_WRITE_INJECT, user_token=True),
@@ -301,15 +329,19 @@ class ToolRegistry:
     def _def(self, name: str) -> ToolDef | None:
         return self._local[name][0] if name in self._local else BY_NAME.get(name)
 
-    def tools_for(self, role: str) -> list[ToolDef]:
+    def tools_for(self, role: str, view: str | None = None) -> list[ToolDef]:
+        """`view="player"` masque les outils réservés au MJ : le modèle qui écrit pour les joueurs ne les voit pas.
+        Les outils du hub n'apparaissent que si HUB_MCP_URL est configuré."""
         if role == ENGINE:
             return []
         defs = [*CATALOG, *(d for d, _ in self._local.values())]
-        return [d for d in defs if role in d.roles and (self.enable_planned or not d.planned)]
+        return [d for d in defs if role in d.roles and (self.enable_planned or not d.planned)
+                and not (d.gm_only and view == "player")
+                and not (d.service == "hub" and "hub" not in self._backends)]  # hub optionnel : pas d'outil mort
 
-    def specs_for(self, role: str) -> list[ToolSpec]:
+    def specs_for(self, role: str, view: str | None = None) -> list[ToolSpec]:
         """Spécifications exposées au modèle : seulement les outils du rôle, sans les arguments injectés."""
-        return [ToolSpec(d.name, d.description, d.parameters) for d in self.tools_for(role)]
+        return [ToolSpec(d.name, d.description, d.parameters) for d in self.tools_for(role, view)]
 
     async def call_for_llm(self, role: str, name: str, arguments: dict[str, Any], ctx: CallContext) -> str:
         """Appel déclenché par un modèle : toujours une chaîne JSON sûre (jamais d'exception de transport)."""
@@ -364,6 +396,9 @@ class ToolRegistry:
             if d is None or role not in d.roles:
                 error_code = "tool_not_allowed"
                 return ToolResult(False, {"error": {"code": error_code}}, error_code)
+            if d.gm_only and ctx.view != "gm":
+                error_code = "forbidden"  # la mémoire complète n'est jamais lue pour un contenu destiné aux joueurs
+                return ToolResult(False, {"error": {"code": error_code}}, error_code)
             if d.planned and not self.enable_planned:
                 error_code = "tool_unavailable"
                 return ToolResult(False, {"error": {"code": error_code}}, error_code)
@@ -383,6 +418,9 @@ class ToolRegistry:
                 value = getattr(ctx, attr)
                 if value is not None:
                     args[arg] = value
+            if d.service == "hub" and "ident" not in args:
+                error_code = "campaign_required"  # jamais d'appel au hub sans la campagne de la session
+                return ToolResult(False, {"error": {"code": error_code}}, error_code)
             cache = ctx.read_cache
             if cache is not None and d.character_arg:
                 key = f"get_character:{args[d.character_arg]}"

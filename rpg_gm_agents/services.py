@@ -25,7 +25,7 @@ from rpg_gm_agents.memory import SessionMemory
 from rpg_gm_agents.turns import TurnService
 from rpg_gm_agents.table_dice import TableDice, register_mode_tool, register_private_tools, register_rules_tools
 
-SERVICES = ("rules", "characters", "codex", "media")
+SERVICES = ("rules", "characters", "codex", "media", "hub")
 
 
 @dataclass

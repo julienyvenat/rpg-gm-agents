@@ -166,7 +166,7 @@ class Narrator:
         system = (SYSTEM_QA.format(lang=req.lang) if req.intent == "system" else
                   SYSTEM.format(lang=req.lang, audience=req.view, audience_rule=AUDIENCE_RULE[req.view]))
         msgs = [Message("system", system), Message("user", self._context_block(req, mem))]
-        resp, _ = await self.llm.run_tools("narrator", msgs, self.registry.specs_for("narrator"), execute, budget,
+        resp, _ = await self.llm.run_tools("narrator", msgs, self.registry.specs_for("narrator", ctx.view), execute, budget,
                                            max_rounds=self.max_rounds, max_tokens=900)
         text = trim_to_sentence(resp.content or "")
         if not text:
