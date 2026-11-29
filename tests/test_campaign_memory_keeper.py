@@ -99,7 +99,7 @@ def codex(previous):
 
 def env(tmp_path, **settings):
     e = Env(tmp_path, provider=ReactiveFakeProvider(),
-            members={("user/mj", CAMP): "gm", ("user/ana", CAMP): "player"},
+            members={("user/mj", CAMP): "gm", ("user/ana", CAMP): "player", ("service/table", CAMP): "gm"},
             settings_over={"memory_sweep_s": 0, **settings})
     for pc in (e.pc, e.pc2):
         e.world.characters.sheets[pc]["campaign_ref"] = CAMP

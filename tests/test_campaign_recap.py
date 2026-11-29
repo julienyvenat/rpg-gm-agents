@@ -72,3 +72,19 @@ def test_the_ai_gm_narrator_uses_the_player_recap_not_the_memory(tmp_path):
     prompt = " ".join(m.content or "" for m in narration.messages)
     assert "PREVIOUSLY IN THE CAMPAIGN" in prompt and text in prompt
     assert SECRET not in prompt
+
+
+def test_the_table_of_a_human_gm_reads_the_campaign_recap_for_a_member(tmp_path):
+    """MJ humain : pas de session de MJ IA liée, la table lit le résumé de la campagne pour le membre qui regarde."""
+    e, sid = closed_demo(tmp_path)
+    url = f"/api/v1/campaigns/{CAMP.removeprefix('campaign/')}/recap"
+
+    def table(**claims):
+        return {"Authorization": "Bearer " + e.issuer.mint(**{"sub": "service/table", "token_use": "service",
+                "roles": ["service"], "scope": ["gm-agents:run"], "campaigns": {CAMP: "gm"}, **claims})}
+    r = e.client.get(url, params={"subject_sub": "user/ana"}, headers=table())
+    assert r.status_code == 200 and r.json()["session_ref"] == f"session/{HUB_SESSION}" and SECRET not in r.text
+    assert e.client.get(url, params={"subject_sub": "user/" + str(uuid.uuid4())}, headers=table()).status_code == 404
+    assert e.client.get(url, headers=table()).status_code == 404  # toujours pour un membre nommé
+    assert e.client.get(url, params={"subject_sub": "user/ana"}, headers=table(sub="service/gm-agents")).status_code == 403
+    assert e.client.get(url, params={"subject_sub": "user/ana"}, headers=headers(e, "ana")).status_code == 403

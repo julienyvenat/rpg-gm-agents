@@ -187,7 +187,7 @@ def build_router(svc: Services) -> APIRouter:
                 '/api/v1/sessions/{session_id}/roster','/api/v1/sessions/{session_id}/roster/sync',
                 '/api/v1/sessions/{session_id}/suspend','/api/v1/sessions/{session_id}/resume',
                 '/api/v1/sessions/{session_id}/memory','/api/v1/sessions/{session_id}/memory/scene-end',
-                '/api/v1/sessions/{session_id}/recap',
+                '/api/v1/sessions/{session_id}/recap','/api/v1/campaigns/{campaign_id}/recap',
                 '/api/v1/consult/arbiter','/api/v1/consult/narrator','/api/v1/consult/scene'}
             if request.scope['route'].path not in allowed:
                 raise Forbidden('A user identity is required')
@@ -486,13 +486,20 @@ def build_router(svc: Services) -> APIRouter:
         return recap_out(svc.campaign_memory.recap_for(g.campaign_ref, before=session_id))
 
     @r.get("/campaigns/{campaign_id}/recap")
-    async def campaign_recap(campaign_id: uuid.UUID, p: P):
-        """Dernier résumé joueurs de la campagne, pour un membre (MJ humain sans session de MJ IA compris)."""
-        if not p.is_user:
-            raise Forbidden('A user identity is required')
-        p.require_scope("gm-agents:turn")
+    async def campaign_recap(campaign_id: uuid.UUID, p: P, subject_sub: str | None = None):
+        """Dernier résumé joueurs de la campagne, pour un membre : table d'un MJ humain (pas de session de MJ IA liée),
+        pour le membre `subject_sub`, ou utilisateur membre."""
         ref = 'campaign/' + str(campaign_id)
-        await require_member(p, ref, svc.membership)
+        if not p.is_user:
+            bridge.credentials(p)
+            await require_member(p, ref, svc.membership, need_gm=True)  # la table, allouée MJ de la campagne
+            if not isinstance(subject_sub, str) or await svc.membership.role(subject_sub, ref) is None:
+                raise NotFound("Not found")
+        else:
+            if subject_sub is not None:
+                raise Forbidden('Delegation requires the table identity')
+            p.require_scope("gm-agents:turn")
+            await require_member(p, ref, svc.membership)
         return recap_out(svc.campaign_memory.recap_for(ref))
 
     class RosterSyncBody(Strict):
