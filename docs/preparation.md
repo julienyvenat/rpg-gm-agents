@@ -46,7 +46,11 @@ action du créateur (PS-2, PS-4) ; code : `rpg_gm_agents/agents/prepared_media.p
 - **Corrigé à la main** (PS-6) : aucun média n'est demandé pour lui, même sa voix.
 - **Échecs** : `hub_unavailable`, `worker_interrupted` ou une limite de débit sont retentés au passage suivant ; tout autre
   échec (refus de media, fournisseur non configuré, `sound_not_found`…) met l'élément `error` (« à revoir »), en gardant
-  son texte : la scène reste jouable et la demande est traitée.
+  son texte : la scène reste jouable et la demande est traitée. Ce texte n'est pas redemandé au modèle : seule une
+  modification de la scène (empreinte changée) ou une regénération demandée par le créateur relance l'élément.
+- **Coût** : `openrouter-image` n'accepte que les modèles gratuits approuvés et le budget de media (0 EUR par défaut) ;
+  sans modèle gratuit configuré, l'image passe « à revoir ». Le fournisseur local d'images (CDC Identité des PNJ) le
+  remplacera.
 - Voix Qwen3-TTS des PNJ : à brancher quand le fournisseur local de media existera (CDC Identité des PNJ) ; d'ici là,
   Piper en repli (décision de Julien du 28/11/2026).
 

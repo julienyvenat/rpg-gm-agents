@@ -158,6 +158,8 @@ def test_a_hand_corrected_element_gets_no_media_job():
     # PS-6 : aucune génération n'est lancée pour la narration corrigée, même sa voix
     assert all(body.get("speech", {}).get("text") != "Texte écrit par la créatrice." for _, body, _ in media.submitted)
     assert len(media.submitted) > before
+    # 4 répliques regénérées en voix ; aucune voix pour la narration corrigée (clé narration/main)
+    assert sum(tool == "generate_speech" for tool, _, _ in media.submitted[before:]) == 4
     assert scene(codex)[("narration", "main")]["text"] == {"fr": "Texte écrit par la créatrice."}
 
 
@@ -219,3 +221,31 @@ def test_npc_voices_are_stable_per_npc():
         voices.setdefault(owner.split("#")[0], set()).add(body["speech"]["voice_id"])
     assert voices["main"] == {"fr_FR-siwis-medium"}
     assert all(len(v) == 1 for v in voices.values()) and voices["npc/mara"] <= {"fr_FR-a", "fr_FR-b", "fr_FR-c"}
+
+
+def test_media_failures_on_different_passes_never_call_the_model_again():
+    """Revue : un média en échec ne renvoie pas sa partie au modèle ; la scène finit acquittée, « à revoir »."""
+    codex, media = FakeCodex(), FakeMedia()
+    provider = ReactiveFakeProvider()
+    svc, _ = services(codex, media, provider)
+    run(svc, owners=[(U, "scene/dock")])
+    calls = len(provider.requests)
+    media.fail["sound"] = "sound_not_found"
+    for job in media.jobs.values():  # l'ambiance échoue tout de suite ; l'image est encore en cours
+        if job["kind"] == "sound":
+            job.update(status="failed", error_code="sound_not_found")
+    run(svc, owners=[(U, "scene/dock")])
+    media.fail["image"] = "content_refused"
+    media.finish()
+    for _ in range(4):
+        run(svc, owners=[(U, "scene/dock")])
+    elements = scene(codex)
+    assert elements[("music", "main")]["error_code"] == "sound_not_found"
+    assert elements[("image", "main")]["error_code"] == "content_refused"
+    assert "scene/dock" not in codex.pending() and len(provider.requests) == calls
+    assert sum(tool == "generate_sound" for tool, _, _ in media.submitted) == 1
+    assert sum(tool == "generate_image" for tool, _, _ in media.submitted) == 1
+    # une modification de la scène les redemande, elles seulement avec le reste touché
+    codex.edit("scene/dock", body="La brume se déchire.")
+    run(svc, owners=[(U, "scene/dock")])
+    assert len(provider.requests) == calls + 1
