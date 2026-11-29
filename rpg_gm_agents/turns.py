@@ -89,6 +89,7 @@ class TurnService:
         self.combat = combat  # TableCombat | None : démarrage de combat côté table, par le moteur seulement
         self.media = media  # MediaDirector | None : jamais attendu par le tour
         self.hidden = hidden  # HiddenRollTable | None : issues des jets cachés du MJ IA à narrer (IA-3)
+        self.campaign_memory = None  # CampaignMemoryService | None : relevé par lots de la mémoire de campagne
         self.budgets = budgets or SessionBudgets()
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task] = set()
@@ -375,6 +376,8 @@ class TurnService:
             if not lock.locked() and self._locks.get(req.session_id) is lock:
                 self._locks.pop(req.session_id, None)  # pas de croissance non bornée du dictionnaire de verrous
             self._safe(self._launch_media, state, req, turn_id, seq, ctx_holder.get("ctx"), limits_holder.get("limits"))
+            if self.campaign_memory is not None and state["status"] == "completed":
+                self._safe(self.campaign_memory.after_turn, req.session_id)
 
     @staticmethod
     def _safe(fn, *args) -> None:
@@ -535,10 +538,12 @@ class TurnService:
             self.media.cancel_watchers()  # suivi de jobs media : jamais attendu à l'arrêt
 
     async def drain(self) -> None:
-        """Attend les tâches de fond (tests, arrêt propre)."""
-        while self._tasks:
+        """Attend les tâches de fond (tests, arrêt propre), relevés de mémoire de campagne compris (lancés à la fin des tours)."""
+        while self._tasks or self.campaign_memory is not None and self.campaign_memory._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
             await asyncio.sleep(0)  # Python 3.13 : un gather de tâches finies ne cède pas la main ; laisse tourner les rappels de fin
+            if self.campaign_memory is not None:
+                await self.campaign_memory.drain()
 
 
 def add_spend(engine, session_id: str, sb: SessionBudget) -> None:

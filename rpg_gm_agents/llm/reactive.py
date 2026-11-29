@@ -205,6 +205,63 @@ def scene_preparation(request: LLMRequest) -> dict[str, Any]:
     return out
 
 
+MEMORY_BLOCK = re.compile(r"<(planned|known)>(.*?)</\1>", re.S)
+TRANSCRIPT = re.compile(r"<transcript>\n?(.*?)\n?</transcript>", re.S)
+FRIENDLY = ("merci", "ami", "aide", "thank", "friend", "help")
+PROMISE = ("promet", "promis", "promise", "jure", "swear")
+LEAD = ("je me demande", "j'enquête", "je cherche", "i wonder", "i investigate", "i look for")
+ARTICLE = re.compile(r"^(?:le |la |les |l'|l’|the )", re.I)
+
+
+def _mentioned(name: str, text: str) -> bool:
+    """Nom cité dans le texte, avec ou sans son article (« le phare » est cité par « au phare »)."""
+    name = name.casefold().strip()
+    return bool(name) and (name in text or ARTICLE.sub("", name) in text)
+
+
+def memory_observations(request: LLMRequest) -> dict[str, Any]:
+    """Relevé factice de l'IA de mémoire : lieux et PNJ prévus dont le nom apparaît dans la transcription, une piste par
+    question ou recherche d'un joueur (« je me demande… »), une promesse par engagement d'un joueur. Déterministe : même transcription, même relevé."""
+    from rpg_gm_agents.agents.memory_keeper import slugify
+    last = _last_user(request)
+    blocks: dict[str, Any] = {}
+    for name, raw in MEMORY_BLOCK.findall(last):
+        try:
+            blocks[name] = json.loads(raw)
+        except ValueError:
+            blocks[name] = None
+    plan = blocks.get("planned") if isinstance(blocks.get("planned"), dict) else {}
+    found = TRANSCRIPT.search(last)
+    lines = [line for line in (found.group(1) if found else "").split("\n") if line.strip()]
+    text = " ".join(lines).casefold()
+    fr = "in French" in next((m.content or "" for m in request.messages if m.role == "system"), "")
+    out: list[dict[str, Any]] = []
+    for place in plan.get("places") or []:
+        name = place.get("name") if isinstance(place, dict) else None
+        if isinstance(name, str) and _mentioned(name, text):
+            out.append({"kind": "place_visited", "ref": place.get("id"), "title": name,
+                        "text": f"Le groupe s'est rendu à {name}." if fr else f"The party went to {name}."})
+    for npc in plan.get("npcs") or []:
+        name = npc.get("name") if isinstance(npc, dict) else None
+        if isinstance(name, str) and _mentioned(name, text):
+            near = [line.casefold() for line in lines if _mentioned(name, line.casefold())]
+            friendly = any(word in line for line in near for word in FRIENDLY)
+            out.append({"kind": "npc", "ref": npc.get("id"), "title": name,
+                        "attitude": "friendly" if friendly else "indifferent",
+                        "text": f"{name} a croisé la route du groupe." if fr else f"{name} crossed paths with the party."})
+    for line in lines:
+        if not line.startswith("player: "):
+            continue
+        said = line.removeprefix("player: ").split(": ", 1)[-1].strip()  # « player: <nom du PJ>: <texte> »
+        slug = slugify(" ".join(said.split()[:6]))
+        if ("?" in said or any(word in said.casefold() for word in LEAD)) and slug:
+            out.append({"kind": "lead", "slug": slug, "title": said[:120],
+                        "text": f"Question restée ouverte : {said[:300]}" if fr else f"Open question: {said[:300]}"})
+        elif any(word in said.casefold() for word in PROMISE) and slug:
+            out.append({"kind": "promise", "slug": slug, "title": said[:120], "text": said[:300]})
+    return {"observations": out[:40]}
+
+
 def minimal_instance(schema: dict[str, Any]) -> Any:
     """Instance minimale valide d'un JSON Schema (pydantic) : champs requis seulement, premier enum, `null` si permis,
     `$ref` locaux résolus. Les références récursives sont coupées par `null`/vide quand le schéma le permet."""
@@ -262,6 +319,7 @@ class ReactiveFakeProvider:
     - monteur de scène (`SceneDecision`) : `ignore` ; narrateur avec outils : narration FR en rotation ;
     - traducteur de règles (`RuleTranslation`) : recette en vigueur ou premier exemple, voir `rule_translation` ;
     - agent de préparation (`ScenePreparation`) : seulement les parties demandées, voir `scene_preparation` ;
+    - IA de mémoire de campagne (`MemoryObservations`) : lieux, PNJ, pistes et promesses, voir `memory_observations` ;
     - autre schéma : instance minimale valide ; ni outils ni schéma (résumés…) : texte court non vide.
     Déterministe : seule la rotation des narrations dépend d'un compteur. `requests` garde les requêtes reçues.
     """
@@ -306,6 +364,8 @@ class ReactiveFakeProvider:
             return rule_translation(request)
         if title == "ScenePreparation":
             return scene_preparation(request)
+        if title == "MemoryObservations":
+            return memory_observations(request)
         if title == "SceneSuggestion":
             return {"ambiance": "Lumière tamisée, crépitement du feu, odeur de bois humide ; tempo lent.",
                     "gm_tip": "Laissez un silence avant de faire parler le premier PNJ.", "image_worthy": False,

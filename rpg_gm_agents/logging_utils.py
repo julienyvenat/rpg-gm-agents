@@ -34,6 +34,7 @@ MESSAGES = {
     "architect.finalize_failed": "Architect finalization failed",
     "translator.rule": "Rule translation processed",
     "preparer.owner": "Scene preparation processed",
+    "campaign_memory.pass": "Campaign memory pass processed",
     "db.migrate": "Data migration applied",
 }
 LIBRARY_EVENT, LIBRARY_MESSAGE = "library_event", "Library event"

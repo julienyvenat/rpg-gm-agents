@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 from contextlib import asynccontextmanager, nullcontext
 
@@ -23,10 +24,17 @@ def create_app(services=None, *, claude_gateway=None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
         gateway = getattr(app.state, "claude_gateway", None)
+        services = app.state.services
         async with mcp_app.router.lifespan_context(mcp_app), (gateway.manager.run() if gateway else nullcontext()):
+            sweep = None
+            if services.campaign_memory is not None and services.settings.memory_sweep_s:
+                # Mémoire de campagne : fins de séance du hub et rattrapages, sans action du MJ (CDC mémoire, lot 1).
+                sweep = asyncio.create_task(services.campaign_memory.sweep(interval=services.settings.memory_sweep_s))
             try:
                 yield
             finally:
+                if sweep is not None:
+                    sweep.cancel()
                 await app.state.services.turns.shutdown()
                 if app.state.services.architect is not None:
                     await app.state.services.architect.shutdown()
