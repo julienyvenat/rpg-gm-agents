@@ -1,0 +1,31 @@
+# Mémoire de campagne (CDC « Mémoire de campagne », lots 1 et 2)
+
+La mémoire vit dans le hub (MJ seul, lot 0). Ce service la **remplit** sans action du MJ et rédige les **résumés**.
+
+## Relevé (lot 1)
+- Source : la transcription de la session (`MemoryMessage` : actions, narration, notes du MJ IA).
+- Par lots, en tâche de fond, jamais à chaque message : dès que `GM_AGENTS_MEMORY_BATCH_CHARS` caractères attendent, à
+  chaque fin de scène (`POST /api/v1/sessions/{id}/memory/scene-end`, table ou MJ) et à la clôture de la séance.
+- Écriture par `record_memory` (hub), clé stable `ai/<type>/<réf codex ou slug>` : un nouveau passage met à jour au lieu
+  de dupliquer ; une entrée corrigée par le MJ revient `protected` et n'est jamais réécrite (MC-6).
+- Fin de séance : lieux prévus par le scénario (`scenario_ref` du contexte de session du hub, ou de la fin de scène) que
+  le groupe a dépassés sans y aller → `place_missed`.
+- Échec du modèle ou du hub : le curseur ne bouge pas ; la boucle `GM_AGENTS_MEMORY_SWEEP_S` rattrape plus tard, et
+  traite aussi les séances closes côté hub.
+- `GET /api/v1/sessions/{id}/memory` : état du relevé, MJ seul (jamais le contenu de la mémoire).
+
+## Résumés (lot 2)
+- **Résumé MJ** : toute la transcription (vue MJ) et les entrées connues → entrée `summary` du hub,
+  clé `ai/summary/session-<uuid hub>`, MJ seul.
+- **Résumé joueurs** : deux à quatre phrases rédigées à partir de la **seule vue joueurs** (messages publics) : un
+  secret du MJ n'entre jamais dans la requête (MC-8). Gardé ici (`campaign_recap`), une fois par séance.
+- Lecture : `GET /api/v1/sessions/{id}/recap` (résumé de la séance close précédente de la campagne ; table pour un membre
+  avec `subject_sub`, ou utilisateur membre) et `GET /api/v1/campaigns/{uuid}/recap` (dernier résumé), joueurs compris.
+- Le narrateur du MJ IA reçoit ce résumé joueurs (« PREVIOUSLY IN THE CAMPAIGN ») ; il ne lit jamais la mémoire
+  complète, car toute sa narration part aux joueurs (décision du 28/11/2026).
+- Voix et lecture en début de séance : côté rpg-table (voix Piper en direct de rpg-media).
+
+## Réglages
+`MODEL_MEMORY` (sinon le modèle du narrateur), `GM_AGENTS_MEMORY_MAX_TOKENS` / `_MAX_EUR` (plafond d'un passage, compté
+dans la dépense de la séance), `GM_AGENTS_MEMORY_BATCH_CHARS` (0 : fin de scène et de séance seulement),
+`GM_AGENTS_MEMORY_SWEEP_S` (0 : pas de rattrapage automatique).
