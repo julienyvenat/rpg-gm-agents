@@ -263,22 +263,22 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"q": _S, "types": {"type": "array", "items": _S, "maxItems": 10}, **_PAGE}, ["q"]),
             ("narrator", "architect", *CLAUDE), _CODEX_INJECT, audience_view=True),
     ToolDef("get_location", "codex", "codex:read", "Read a location by id (location/<slug>).",
-            _obj({"location_id": _S}, ["location_id"]), ("narrator", *CLAUDE), _CODEX_INJECT, audience_view=True),
+            _obj({"location_id": _S}, ["location_id"]), ("narrator", ENGINE, *CLAUDE), _CODEX_INJECT, audience_view=True),
     ToolDef("get_npc", "codex", "codex:read", "Read an NPC by id (npc/<slug>).",
-            _obj({"npc_id": _S}, ["npc_id"]), ("narrator", *CLAUDE), _CODEX_INJECT, audience_view=True),
+            _obj({"npc_id": _S}, ["npc_id"]), ("narrator", ENGINE, *CLAUDE), _CODEX_INJECT, audience_view=True),
     ToolDef("get_scene", "codex", "codex:read", "Read a scenario scene by id (scene/<slug>).",
             _obj({"scene_id": _S}, ["scene_id"]), ("narrator", "claude_gm"), _CODEX_INJECT, audience_view=True),
     # Mémoire de campagne du hub (CDC mémoire, MC-16) : MJ seul, jamais lue pour un contenu destiné aux joueurs.
     ToolDef("get_memory_overview", "hub", "hub:read",
             "Campaign memory, start-of-session read (GM only): counts, open leads and promises, missed places, NPCs and "
             "their attitude, latest session summary. Call it once when a session starts, then use search_memory.",
-            _obj({}), ("narrator",), _HUB_INJECT, gm_only=True),
+            _obj({}), ("narrator", ENGINE), _HUB_INJECT, gm_only=True),
     ToolDef("search_memory", "hub", "hub:read",
             "Targeted search in the campaign memory (GM only): established facts, NPCs met, promises, leads, places "
             "visited or missed, session summaries. Filter by kind, status (open/closed) and words of the title or text.",
             _obj({"kind": {"type": "string", "enum": _MEMORY_KINDS}, "status": _MEMORY_STATUS,
                   "q": {"type": "string", "minLength": 1, "maxLength": 200}, **_PAGE}),
-            ("narrator",), _HUB_INJECT, gm_only=True),
+            ("narrator", ENGINE), _HUB_INJECT, gm_only=True),
     ToolDef("list_styles", "media", "media:read", "List image styles and formats available for the universe.",
             _obj({"type": {"type": "string", "enum": ["portrait", "scene", "battlemap", "cover"]}}),
             ("director",), {"universe_ref": "universe_ref", "lang": "lang"}),
@@ -309,6 +309,12 @@ CATALOG: tuple[ToolDef, ...] = (
     # IA de mémoire (lot 1) : relevé idempotent par clé stable ; une entrée corrigée par le MJ n'est jamais réécrite.
     ToolDef("record_memory", "hub", "hub:append", "Record a campaign memory observation.",
             _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), _HUB_INJECT, gm_only=True),
+    # IA de mémoire (lot 1) : contexte de la session du hub (scénario de la partie) et scènes prévues du codex (vue MJ),
+    # pour l'origine des entrées (MC-2) et les lieux prévus mais ratés (MC-1). Lus par le code seulement.
+    ToolDef("get_session_context", "hub", "hub:read", "Read a hub session context (campaign, universe, scenario).",
+            _obj({"ident": _S}, ["ident"]), (ENGINE,)),
+    ToolDef("list_scenes", "codex", "codex:read", "List the scenes of a scenario in act/scene order (GM view).",
+            _obj({"scenario_id": _S, **_PAGE}, ["scenario_id"]), (ENGINE,), _CODEX_INJECT),
     # Écriture codex : toujours au nom de l'UTILISATEUR (spec §8.1), jamais avec les droits du service.
     ToolDef("create_entity", "codex", "codex:write", "Create a codex entity (publication of a reviewed draft).",
             _obj({"entity": {"type": "object"}}, ["entity"]), (ENGINE,), _CODEX_WRITE_INJECT, user_token=True),

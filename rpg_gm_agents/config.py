@@ -10,10 +10,10 @@ from typing import Mapping
 
 from rpg_gm_agents.errors import ConfigError
 
-ROLES = ("router", "arbiter", "narrator", "director", "architect", "translator", "preparer")
+ROLES = ("router", "arbiter", "narrator", "director", "architect", "translator", "preparer", "memory")
 # Rôles sans modèle propre : reprennent celui d'un autre rôle (MODEL_TRANSLATOR / MODEL_PREPARER facultatifs, sinon
-# MODEL_ARCHITECT).
-FALLBACK_ROLES = {"translator": "architect", "preparer": "architect"}
+# MODEL_ARCHITECT ; MODEL_MEMORY facultatif, sinon MODEL_NARRATOR).
+FALLBACK_ROLES = {"translator": "architect", "preparer": "architect", "memory": "narrator"}
 PROVIDERS = ("openrouter", "openai", "gemini", "fake")
 KEY_URLS = {"openrouter": "https://openrouter.ai/keys", "openai": "https://platform.openai.com/api-keys",
             "gemini": "https://aistudio.google.com/apikey"}
@@ -97,6 +97,10 @@ class Settings:
     translator_max_eur: float = 0.50
     preparer_max_tokens: int = 200_000  # plafond d'un passage de l'agent de préparation (toutes scènes du passage)
     preparer_max_eur: float = 1.00
+    memory_max_tokens: int = 60_000  # plafond d'un passage de l'IA de mémoire de campagne (un lot de transcription)
+    memory_max_eur: float = 0.30
+    memory_batch_chars: int = 6_000  # relevé pendant la partie dès que ce volume de transcription attend (0 : fin de scène/séance seulement)
+    memory_sweep_s: float = 120.0  # boucle du service : fins de séance du hub et rattrapages (0 : désactivée)
     auth_sheet_ttl_s: float = 0.0  # cache opt-in des champs d'autorité de la fiche PJ (0 = désactivé, défaut : chaque garde relit la fiche)
 
     def model_for(self, role: str) -> str:
@@ -197,6 +201,14 @@ class Settings:
         if prep[0] < 1000 or prep[1] <= 0:
             raise ConfigError("Invalid preparer limit", reason="bad_limits")
         try:
+            mem = (int(e.get("GM_AGENTS_MEMORY_MAX_TOKENS", "60000")), float(e.get("GM_AGENTS_MEMORY_MAX_EUR", "0.30")),
+                   int(e.get("GM_AGENTS_MEMORY_BATCH_CHARS", "6000")), float(e.get("GM_AGENTS_MEMORY_SWEEP_S", "120")))
+        except ValueError:
+            raise ConfigError("Invalid memory limit", reason="bad_limits") from None
+        if (mem[0] < 1000 or mem[1] <= 0 or not (mem[2] == 0 or 1000 <= mem[2] <= 100_000)
+                or not (mem[3] == 0 or 10 <= mem[3] <= 3600)):
+            raise ConfigError("Invalid memory limit", reason="bad_limits")
+        try:
             sheet_ttl = float(e.get("GM_AGENTS_AUTH_SHEET_TTL_S", "0"))
         except ValueError:
             raise ConfigError("Invalid authority cache TTL", reason="bad_limits") from None
@@ -222,6 +234,7 @@ class Settings:
             auth_sheet_ttl_s=sheet_ttl, architect_max_tokens=arch[0], architect_max_eur=arch[1],
             translator_max_tokens=trans[0], translator_max_eur=trans[1],
             preparer_max_tokens=prep[0], preparer_max_eur=prep[1],
+            memory_max_tokens=mem[0], memory_max_eur=mem[1], memory_batch_chars=mem[2], memory_sweep_s=mem[3],
             media_watch_delays=watch,
             media_mode=media, media_min_turns=media_min, media_max_per_session=media_max,
             media_image_provider=e.get("MEDIA_IMAGE_PROVIDER", "openrouter-image"),

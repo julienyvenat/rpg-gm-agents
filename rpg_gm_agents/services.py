@@ -44,6 +44,7 @@ class Services:
     budgets: SessionBudgets
     table: Any = None
     architect: Any = None  # ArchitectService (posé par build_router)
+    campaign_memory: Any = None  # CampaignMemoryService : IA de mémoire de campagne (CDC mémoire, lot 1)
 
 
 def _token_provider(env: Mapping[str, str], settings: Settings) -> TokenProvider:
@@ -108,9 +109,13 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
                         arbiter=arbiter, narrator=narrator, media=media, budgets=budgets, dice_factory=table.roller,
                         combat=TableCombat(table), hidden=hidden)
+    from rpg_gm_agents.campaign_memory import CampaignMemoryService
+    campaign_memory = CampaignMemoryService(engine=engine, settings=settings, llm=llm, registry=registry)
+    turns.campaign_memory = campaign_memory  # relevé par lots après les tours, jamais attendu par le tour
     turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
     _recover_jobs(engine)
-    return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets, table)
+    return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets, table,
+                    campaign_memory=campaign_memory)
 
 
 def _recover_jobs(engine) -> None:
