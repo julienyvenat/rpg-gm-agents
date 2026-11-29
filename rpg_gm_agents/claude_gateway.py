@@ -11,6 +11,9 @@ Le Claude d'un membre (son abonnement personnel) ajoute UN connecteur : `<GM_AGE
 - Aucun outil d'administration, aucun jet de dés lancé par Claude (CM-6, CM-7). Lectures : par le registre d'outils du
   service (contexte injecté, traces, filtrage joueur, contrôle d'univers). Outils de jeu du profil MJ (lot 3, CM-9 à
   CM-11) : relayés à la table (claude_play.py), qui fait foi et applique la supervision de l'hôte (lot 4, CM-12 à CM-14).
+- 4e profil « créateur d'univers » (CDC « Créer un univers par chat », lots 1 et 2 ; voir `claude_creator`) : outils
+  `creator_*` qui écrivent dans le codex au nom du membre, seulement dans ses univers (créés ou co-créés), et guide de
+  création servi comme ressource MCP.
 """
 from __future__ import annotations
 
@@ -33,6 +36,8 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 
+from rpg_gm_agents.claude_creator import (CREATOR_BY_NAME, CREATOR_TOOLS, INSTRUCTIONS as CREATOR_INSTRUCTIONS, PROMPT,
+                                          CreatorError, CreatorProfile, HubCodexTokens, tool_result)
 from rpg_gm_agents.claude_play import HANDLERS as PLAY, PlayContext, PlayRefused, ClaudeTable, refusal_payload
 from rpg_gm_agents.errors import ConfigError, GMError, UpstreamUnavailable
 from rpg_gm_agents.logging_utils import log_event
@@ -71,6 +76,8 @@ class ClaudePrincipal:
     grant_id: str
     exp: int
     campaigns: Mapping[str, CampaignGrant] = field(default_factory=dict)
+    creator: bool = False  # profil « créateur d'univers » ouvert par le hub
+
 
     def campaign(self, ref: Any, profile: str) -> CampaignGrant | None:
         grant = self.campaigns.get(ref) if isinstance(ref, str) else None
@@ -102,7 +109,10 @@ def parse_introspection(data: Any) -> ClaudePrincipal | None:
                                            tuple(c["characters"][:100]))
         if not all(isinstance(data.get(k), str) for k in ("sub", "username", "grant_id")) or not isinstance(data.get("exp"), int):
             raise ValueError()
-        return ClaudePrincipal(data["sub"], data["username"], data["grant_id"], data["exp"], campaigns)
+        if data.get("creator", False) not in (True, False):
+            raise ValueError()
+        return ClaudePrincipal(data["sub"], data["username"], data["grant_id"], data["exp"], campaigns,
+                               data.get("creator", False))
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -276,7 +286,8 @@ INSTRUCTIONS = (
     "révélation. Pour mener une partie que l'hôte vous a confiée : gm_current_state et gm_session_summary, puis "
     "gm_wait_for_event en boucle ; répondez aux actions par gm_narrate, demandez les jets par gm_request_roll. Profil aide du "
     "joueur (outils player_*) : seulement ce que voit le joueur ; répondre sur la fiche, les règles et ce que le personnage "
-    "sait, sans jamais proposer ni jouer une action. Ne lancez jamais de dés vous-même ; ne citez jamais une difficulté cachée.")
+    "sait, sans jamais proposer ni jouer une action. Ne lancez jamais de dés vous-même ; ne citez jamais une difficulté cachée. "
+    + CREATOR_INSTRUCTIONS)
 
 
 def result(payload: dict[str, Any], failed: bool = False) -> types.CallToolResult:
@@ -290,12 +301,16 @@ def error(code: str, request_id: str) -> types.CallToolResult:
 
 class ClaudeGateway:
     def __init__(self, registry, introspector, *, public_url: str, authorization_server: str,
-                 allowed_hosts: list[str] | None = None, play: ClaudeTable | None = None):
+                 allowed_hosts: list[str] | None = None, play: ClaudeTable | None = None, codex_tokens=None):
         self.registry, self.introspector, self.play = registry, introspector, play
+        self.creator = CreatorProfile(registry, codex_tokens) if codex_tokens is not None else None
         self.public_url, self.authorization_server = public_url.rstrip("/"), authorization_server.rstrip("/")
         self.resource = self.public_url + PATH
         server = Server("rpg-claude-gateway", version="0.1.0", instructions=INSTRUCTIONS,
-                        on_list_tools=self.list_tools, on_call_tool=self.call_tool)
+                        on_list_tools=self.list_tools, on_call_tool=self.call_tool,
+                        on_list_resources=self.list_resources, on_list_resource_templates=self.list_resource_templates,
+                        on_read_resource=self.read_resource, on_list_prompts=self.list_prompts,
+                        on_get_prompt=self.get_prompt)
         host = urlsplit(self.public_url).netloc
         self.manager = StreamableHTTPSessionManager(app=server, json_response=True, stateless=True,
             max_request_body_size=256 * 1024,
@@ -331,7 +346,8 @@ class ClaudeGateway:
         if principal is None:
             await self.unauthorized()(scope, receive, send)
             return
-        scope.setdefault("state", {})["claude_principal"] = principal
+        state = scope.setdefault("state", {})
+        state["claude_principal"], state["claude_token"] = principal, token  # jeton : jamais journalisé ni renvoyé
         await self.manager.handle_request(scope, receive, send)
 
     # -- MCP ------------------------------------------------------------------------------------------------------------
@@ -343,12 +359,54 @@ class ClaudeGateway:
         except AttributeError:
             return None
 
+    def _creator(self, ctx) -> ClaudePrincipal | None:
+        principal = self._principal(ctx)
+        return principal if principal is not None and principal.creator and self.creator is not None else None
+
     async def list_tools(self, ctx, params) -> types.ListToolsResult:
         principal = self._principal(ctx)
         roles = {g.profile for g in principal.campaigns.values()} if principal else set()
         tools = [LIST_CAMPAIGNS] + [types.Tool(name=t.name, description=t.description, input_schema=t.schema())
                                     for t in TOOLS if t.profile in roles]
+        if self._creator(ctx) is not None:
+            tools += [types.Tool(name=t.name, description=t.description, input_schema=t.schema()) for t in CREATOR_TOOLS]
         return types.ListToolsResult(tools=tools)
+
+    async def list_resources(self, ctx, params) -> types.ListResourcesResult:
+        return types.ListResourcesResult(resources=self.creator.resources() if self._creator(ctx) else [])
+
+    async def list_resource_templates(self, ctx, params) -> types.ListResourceTemplatesResult:
+        return types.ListResourceTemplatesResult(resource_templates=self.creator.templates() if self._creator(ctx) else [])
+
+    async def read_resource(self, ctx, params) -> types.ReadResourceResult:
+        from mcp.shared.exceptions import MCPError
+        uri = str(params.uri)
+        rid = str(uuid.uuid4())
+        code = "ok"
+        try:
+            if self._creator(ctx) is None:
+                raise CreatorError({"code": "not_found"})
+            text = await self.creator.read(ctx.request.state.claude_token, uri, rid)
+            return types.ReadResourceResult(contents=[types.TextResourceContents(uri=uri, mime_type="text/markdown",
+                                                                                 text=text)])
+        except (CreatorError, GMError) as exc:
+            code = exc.error["code"] if isinstance(exc, CreatorError) else exc.code
+            raise MCPError(-32002 if code == "not_found" else -32603, code) from None
+        finally:
+            log_event("claude.tool", tool="resources/read", code=code, grant=self._principal(ctx).grant_id
+                      if self._principal(ctx) else None, request_id=rid)
+
+    async def list_prompts(self, ctx, params) -> types.ListPromptsResult:
+        return types.ListPromptsResult(prompts=[PROMPT] if self._creator(ctx) else [])
+
+    async def get_prompt(self, ctx, params) -> types.GetPromptResult:
+        from mcp.shared.exceptions import MCPError
+        if self._creator(ctx) is None or params.name != PROMPT.name:
+            raise MCPError(-32602, "not_found")
+        try:
+            return self.creator.prompt(params.arguments)
+        except CreatorError:
+            raise MCPError(-32602, "validation_error") from None
 
     async def call_tool(self, ctx, params) -> types.CallToolResult:
         rid = str(uuid.uuid4())
@@ -367,6 +425,17 @@ class ClaudeGateway:
                      "universe_ref": g.universe_ref, "edition_id": g.edition_id,
                      **({"characters": list(g.characters)} if g.profile == "gm" else {})}
                     for g in principal.campaigns.values()]})
+            creator_tool = CREATOR_BY_NAME.get(name)
+            if creator_tool is not None:
+                if self._creator(ctx) is None:
+                    code = "not_found"
+                    return error(code, rid)
+                try:
+                    return await self.creator.call(ctx.request.state.claude_token, creator_tool, arguments, rid)
+                except CreatorError as exc:
+                    code = exc.error["code"]
+                    # Erreurs d'écriture exploitables par l'IA : code, message et détails (chemin, problème) du codex.
+                    return tool_result({"error": exc.error, "request_id": rid}, True)
             tool = BY_NAME.get(name)
             if tool is None:
                 code = "not_found"
@@ -416,7 +485,8 @@ class ClaudeGateway:
             code = "internal_error"
             return error(code, rid)
         finally:
-            log_event("claude.tool", tool=name if name in BY_NAME or name == "list_my_campaigns" else "unknown", code=code,
+            log_event("claude.tool", tool=name if name in BY_NAME or name in CREATOR_BY_NAME or name == "list_my_campaigns"
+                      else "unknown", code=code,
                       grant=principal.grant_id if principal else None, duration_ms=int((time.monotonic() - t0) * 1000),
                       request_id=rid)
 
@@ -459,7 +529,7 @@ def create_gateway(env: Mapping[str, str], services) -> ClaudeGateway | None:
     hosts = [h.strip() for h in env.get("GM_AGENTS_ALLOWED_HOSTS", "").split(",") if h.strip()]
     return ClaudeGateway(services.registry, HubIntrospector(hub, services.tokens, ttl=ttl), public_url=public,
                          authorization_server=authorization_server, allowed_hosts=hosts,
-                         play=ClaudeTable.from_services(services, env))
+                         play=ClaudeTable.from_services(services, env), codex_tokens=HubCodexTokens(hub, services.tokens))
 
 
 def mount(app, gateway: ClaudeGateway) -> None:

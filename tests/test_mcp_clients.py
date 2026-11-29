@@ -16,7 +16,7 @@ from mcp.types import CallToolResult, TextContent
 
 from rpg_gm_agents.errors import ConfigError, UpstreamUnavailable
 from rpg_gm_agents.mcp_clients.backend import CallableBackend, HttpMcpBackend, ToolResult
-from rpg_gm_agents.mcp_clients.registry import (CATALOG, ENGINE, LLM_ROLES, CallContext, ToolDef, ToolRegistry,
+from rpg_gm_agents.mcp_clients.registry import (CATALOG, CREATOR, ENGINE, LLM_ROLES, CallContext, ToolDef, ToolRegistry,
                                                 _obj, compact_result)
 from rpg_gm_agents.mcp_clients.tokens import FileTokenProvider, HubTokenProvider, StaticTokenProvider
 
@@ -422,7 +422,8 @@ def test_character_ident_must_belong_to_the_session():
 
 def test_create_entity_never_uses_the_service_token():
     d = next(x for x in CATALOG if x.name == "create_entity")
-    assert not d.planned and d.user_token and d.roles == (ENGINE,) and d.scope == "codex:write"
+    # Le code du service et le Claude du membre (profil créateur d'univers), toujours avec le jeton du membre.
+    assert not d.planned and d.user_token and d.roles == (ENGINE, CREATOR) and d.scope == "codex:write"
     reg, b = make_registry(planned=False)
     with pytest.raises(Exception) as e:  # pas de jeton utilisateur : refus, jamais de repli sur le jeton de service
         run(reg.call(ENGINE, "create_entity", {"entity": {}}, CTX))

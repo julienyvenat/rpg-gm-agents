@@ -136,6 +136,31 @@ for line in sys.stdin:
     elif cmd["op"] == "revoke_gm_client":
         issuer.revoke_service(admin.id, cookies['admin'], 'gm-agents')
         out = {'ok':True}
+    # ---- Créer un univers par chat (lots 1 et 2) : connexions Claude et co-créateurs ----
+    elif cmd["op"] == "member":  # membre supplémentaire (ex. sans aucune invitation)
+        if cmd["user"] not in cookies:
+            accounts.register(cmd["user"], PASSWORD, accounts.invite(admin.id))
+            cookies[cmd["user"]] = accounts.login(cmd["user"], PASSWORD, "harness")[1]
+        out = {"sub": accounts.authenticate(cookies[cmd["user"]])[0].id}
+    elif cmd["op"] == "claude_token":  # option « Claude comme MJ » activée et jeton personnel (Claude Code)
+        member = accounts.authenticate(cookies[cmd["user"]])[0]
+        app.state.claude.set_preference(member, True)
+        out = {"token": app.state.claude.personal_token(member, "Claude Code", 7)["token"]}
+    elif cmd["op"] == "revoke_claude":
+        app.state.claude.revoke_all(accounts.authenticate(cookies[cmd["user"]])[0])
+        out = {"ok": True}
+    elif cmd["op"] in ("co_creator_invite", "co_creator_remove"):
+        from rpg_hub.core.platform import Platform
+        universes = app.state.universes
+        universes.platform = Platform(issuer, settings)  # origines fixées par configure_services
+        owner = accounts.authenticate(cookies[cmd["owner"]])[0]
+        guest = accounts.authenticate(cookies[cmd["guest"]])[0]
+        if cmd["op"] == "co_creator_invite":
+            invitation = universes.invite(owner, cmd["universe"], "harness")
+            out = universes.accept(guest, invitation["token"], "harness")
+        else:
+            universes.remove(owner, cmd["universe"], guest.id, "harness")
+            out = {"ok": True}
     elif cmd["op"] == "membership_files":
         membership_files()
         out = {"ok": True}
