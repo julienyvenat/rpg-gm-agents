@@ -6,8 +6,8 @@ lots, jamais à chaque message : pendant la partie dès qu'un volume de transcri
 Le passage de fin de séance ajoute les lieux prévus par le scénario mais ratés. Aucune action du MJ n'est attendue.
 
 Robustesse (CDC §7) : un passage tourne en tâche de fond, après le tour ; la partie n'attend jamais l'IA de mémoire. Un
-échec (modèle, budget, hub) laisse le curseur où il était : les messages seront relevés au lot suivant, ou par le
-rattrapage `rpg-gm-agents memory`, à partir de la transcription conservée.
+échec (modèle, budget, hub) laisse le curseur où il était : les messages seront relevés au lot suivant, ou par la
+boucle de rattrapage du service (`sweep`), à partir de la transcription conservée.
 
 Écriture : outil `record_memory` du hub, au nom du service gm-agents, clé stable par chose observée. Le hub ne réécrit
 jamais une entrée corrigée par le MJ (`protected`, MC-6) ; ce service ne corrige ni ne retire jamais d'entrée.
