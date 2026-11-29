@@ -262,6 +262,20 @@ def memory_observations(request: LLMRequest) -> dict[str, Any]:
     return {"observations": out[:40]}
 
 
+def session_recap(request: LLMRequest, *, player: bool) -> dict[str, Any]:
+    """Résumé factice de fin de séance : reprend la transcription reçue (narration d'abord), donc ne contient que ce que
+    la requête contient ; le résumé joueurs est préfixé et court. Déterministe."""
+    last = _last_user(request)
+    found = TRANSCRIPT.search(last)
+    lines = [line for line in (found.group(1) if found else "").split("\n") if line.strip()]
+    said = [line.split(": ", 1)[-1] for line in lines if line.startswith("gm: ")] or [line.split(": ", 1)[-1] for line in lines]
+    fr = "in French" in next((m.content or "" for m in request.messages if m.role == "system"), "")
+    if player:
+        head = "Précédemment dans la campagne : " if fr else "Previously in the campaign: "
+        return {"text": (head + " ".join(said[:2]))[:600].strip() or head.strip()}
+    return {"text": (" ".join(lines) or ("Séance sans événement notable." if fr else "Uneventful session."))[:3000]}
+
+
 def minimal_instance(schema: dict[str, Any]) -> Any:
     """Instance minimale valide d'un JSON Schema (pydantic) : champs requis seulement, premier enum, `null` si permis,
     `$ref` locaux résolus. Les références récursives sont coupées par `null`/vide quand le schéma le permet."""
@@ -320,6 +334,7 @@ class ReactiveFakeProvider:
     - traducteur de règles (`RuleTranslation`) : recette en vigueur ou premier exemple, voir `rule_translation` ;
     - agent de préparation (`ScenePreparation`) : seulement les parties demandées, voir `scene_preparation` ;
     - IA de mémoire de campagne (`MemoryObservations`) : lieux, PNJ, pistes et promesses, voir `memory_observations` ;
+      résumés de fin de séance (`GMSessionSummary`, `PlayerRecap`) : reprise de la transcription reçue, voir `session_recap` ;
     - autre schéma : instance minimale valide ; ni outils ni schéma (résumés…) : texte court non vide.
     Déterministe : seule la rotation des narrations dépend d'un compteur. `requests` garde les requêtes reçues.
     """
@@ -366,6 +381,8 @@ class ReactiveFakeProvider:
             return scene_preparation(request)
         if title == "MemoryObservations":
             return memory_observations(request)
+        if title in ("GMSessionSummary", "PlayerRecap"):
+            return session_recap(request, player=title == "PlayerRecap")
         if title == "SceneSuggestion":
             return {"ambiance": "Lumière tamisée, crépitement du feu, odeur de bois humide ; tempo lent.",
                     "gm_tip": "Laissez un silence avant de faire parler le premier PNJ.", "image_worthy": False,
