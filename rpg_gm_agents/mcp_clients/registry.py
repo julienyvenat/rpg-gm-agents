@@ -25,6 +25,8 @@ ENGINE = "engine"  # le code du service (pas un LLM) : effets, médias, publicat
 CACHED_READS = frozenset({"get_character"})  # lectures dédoublonnées dans un tour (cache invalidé par toute mutation du PJ)
 CHARACTER_MUTATIONS = frozenset({"apply_damage", "heal", "spend_slot", "add_condition"})
 LLM_ROLES = ("router", "arbiter", "narrator", "director", "architect")
+# Passerelle « Claude comme MJ » (claude_gateway) : le Claude d'un membre appelle ces outils, jamais un modèle du service.
+CLAUDE = ("claude_gm", "claude_player")
 MAX_RESULT_CHARS = 12_000
 MAX_ATTRIBUTION_CHARS = 1_500
 MAX_TRACES = 10_000
@@ -195,16 +197,16 @@ CATALOG: tuple[ToolDef, ...] = (
     ToolDef("search_rules", "rules", "rules:read",
             "Find rules by FR or EN keywords. Returns short excerpts and ids; then use get_entity or get_section.",
             _obj({"query": _S, "types": {"type": "array", "items": _S, "maxItems": 10}, **_PAGE}, ["query"]),
-            ("arbiter", "narrator", "architect"), _RULES_INJECT),
+            ("arbiter", "narrator", "architect", *CLAUDE), _RULES_INJECT),
     ToolDef("get_section", "rules", "rules:read",
             "Read a full rules section by id (e.g. spells/casting-spells). Cite it as rules:section/<id>.",
-            _obj({"section_id": _S}, ["section_id"]), ("arbiter", "narrator", "architect"), _RULES_INJECT),
+            _obj({"section_id": _S}, ["section_id"]), ("arbiter", "narrator", "architect", *CLAUDE), _RULES_INJECT),
     ToolDef("get_entity", "rules", "rules:read",
             "Read a rules entity by slug or FR/EN name. `type` is one of: spell, monster, equipment (weapons, armor, gear), magic_item, "
             "condition, class, subclass, species, background, feat, glossary_term. Slugs are English kebab-case (longsword, burning-hands). "
             "Cite it as rules:<type>/<slug>.",
             _obj({"type": _S, "slug_or_name": _S}, ["type", "slug_or_name"]),
-            ("arbiter", "narrator", "architect"), _RULES_INJECT),
+            ("arbiter", "narrator", "architect", *CLAUDE), _RULES_INJECT),
     ToolDef("query_entities", "rules", "rules:read",
             "List entities using only the filters declared by list_entity_types.",
             _obj({"type": _S, "filters": {"type": "object", "maxProperties": 10}, **_PAGE}, ["type"]),
@@ -222,22 +224,33 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"target": _S, "recipe": {"type": "object"}, "rationale": {"type": "string", "maxLength": 4000},
                   "agent": _S, "model": _S, "base_version": {"type": ["string", "null"], "maxLength": 40}},
                  ["target", "recipe", "rationale"]), (ENGINE,), _RULES_INJECT),
+    # File de préparation du codex (CDC Préparation du scénario, lot 1) : agent de préparation, hors partie, jamais exposée
+    # à un modèle. Scope de service dédié `codex:prepare` (aucune lecture ni écriture d'entité).
+    ToolDef("get_preparation_queue", "codex", "codex:prepare", "List the scenes and universes waiting for preparation.",
+            _obj({**_PAGE}), (ENGINE,)),
+    ToolDef("get_preparation_material", "codex", "codex:prepare",
+            "Read the material of a scene (or universe stock) to prepare, with its current prepared elements.",
+            _obj({"universe_id": _S, "owner_id": _S}, ["universe_id", "owner_id"]), (ENGINE,)),
+    ToolDef("store_prepared_elements", "codex", "codex:prepare",
+            "Store prepared elements; elements corrected by hand are never overwritten.",
+            _obj({"universe_id": _S, "owner_id": _S, "submit": {"type": "object"}}, ["universe_id", "owner_id", "submit"]),
+            (ENGINE,)),
     ToolDef("get_character", "characters", "characters:read",
             "Read a character sheet by UUID (what the caller is allowed to see).",
-            _obj({"ident": _S}, ["ident"]), (ENGINE, "arbiter"), {"lang": "lang"}, character_arg="ident"),
+            _obj({"ident": _S}, ["ident"]), (ENGINE, "arbiter", *CLAUDE), {"lang": "lang"}, character_arg="ident"),
     ToolDef('get_character_authority', 'characters', 'characters:read',
             'Read fresh character authority metadata without gameplay state.',
             _obj({'ident': _S}, ['ident']), (ENGINE,), {}, character_arg='ident'),
     ToolDef("search_lore", "codex", "codex:read",
             "Search the world lore (locations, NPCs, factions, scenes) visible to the current audience.",
             _obj({"q": _S, "types": {"type": "array", "items": _S, "maxItems": 10}, **_PAGE}, ["q"]),
-            ("narrator", "architect"), _CODEX_INJECT, audience_view=True),
+            ("narrator", "architect", *CLAUDE), _CODEX_INJECT, audience_view=True),
     ToolDef("get_location", "codex", "codex:read", "Read a location by id (location/<slug>).",
-            _obj({"location_id": _S}, ["location_id"]), ("narrator",), _CODEX_INJECT, audience_view=True),
+            _obj({"location_id": _S}, ["location_id"]), ("narrator", *CLAUDE), _CODEX_INJECT, audience_view=True),
     ToolDef("get_npc", "codex", "codex:read", "Read an NPC by id (npc/<slug>).",
-            _obj({"npc_id": _S}, ["npc_id"]), ("narrator",), _CODEX_INJECT, audience_view=True),
+            _obj({"npc_id": _S}, ["npc_id"]), ("narrator", *CLAUDE), _CODEX_INJECT, audience_view=True),
     ToolDef("get_scene", "codex", "codex:read", "Read a scenario scene by id (scene/<slug>).",
-            _obj({"scene_id": _S}, ["scene_id"]), ("narrator",), _CODEX_INJECT, audience_view=True),
+            _obj({"scene_id": _S}, ["scene_id"]), ("narrator", "claude_gm"), _CODEX_INJECT, audience_view=True),
     # Mémoire de campagne du hub (CDC mémoire, MC-16) : MJ seul, jamais lue pour un contenu destiné aux joueurs.
     ToolDef("get_memory_overview", "hub", "hub:read",
             "Campaign memory, start-of-session read (GM only): counts, open leads and promises, missed places, NPCs and "

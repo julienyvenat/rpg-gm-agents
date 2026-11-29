@@ -127,6 +127,16 @@ un second terminal. Après crash, une intention d'annulation persistée devient
 `cancelled` ; un tour simplement interrompu devient `failed`. Les deux gardent
 leurs événements et ne sont jamais relancés automatiquement.
 
+## Suspension par l'hôte
+
+`POST /api/v1/sessions/{gm_uuid}/suspend` et `/resume` reçoivent
+`{operation_id: UUID, subject_sub: "user/<uuid>"}` : la console de l'hôte de la table (H-5) suspend ou reprend
+le MJ IA interne. Par délégation, seul un MJ courant de la campagne y a droit ; sans table liée, un utilisateur
+MJ de la campagne y a droit directement. Tant que la session est suspendue, tout nouveau tour est refusé (409,
+`details: [{code: session_suspended}]`) et `GET /sessions/{id}` expose `suspended: true`. Un tour déjà commencé
+n'est pas touché : la table l'annule par l'annulation persistante ci-dessus. La table reste l'autorité (elle
+bloque aussi sa file et refuse les écritures MCP du MJ IA suspendu) ; gm-agents est une seconde barrière.
+
 ## Consultations privées
 
 `POST /api/v1/consult/arbiter|narrator|scene` conserve ses champs existants et

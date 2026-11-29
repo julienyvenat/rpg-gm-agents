@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 
 from fastapi import FastAPI
 from mcp.server.transport_security import TransportSecuritySettings
@@ -11,7 +11,7 @@ from rpg_gm_agents.api.errors import install as install_errors
 from rpg_gm_agents.mcp.server import create_mcp
 
 
-def create_app(services=None) -> FastAPI:
+def create_app(services=None, *, claude_gateway=None) -> FastAPI:
     holder: dict = {}
     mcp = create_mcp(lambda: holder["app"])
     allowed_hosts = ["localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*", "[::1]", "[::1]:*"]
@@ -22,7 +22,8 @@ def create_app(services=None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app):
-        async with mcp_app.router.lifespan_context(mcp_app):
+        gateway = getattr(app.state, "claude_gateway", None)
+        async with mcp_app.router.lifespan_context(mcp_app), (gateway.manager.run() if gateway else nullcontext()):
             try:
                 yield
             finally:
@@ -47,4 +48,8 @@ def create_app(services=None) -> FastAPI:
         return {"status": "ok", "service": "rpg-gm-agents"}
 
     app.router.routes.append(Route("/mcp", endpoint=mcp_app, methods=["GET", "POST", "DELETE"]))
+    from rpg_gm_agents.claude_gateway import create_gateway, mount
+    gateway = claude_gateway or create_gateway(os.environ, app.state.services)
+    if gateway is not None:  # « Claude comme MJ » : passerelle MCP unique, seulement si l'opérateur l'expose
+        mount(app, gateway)
     return app

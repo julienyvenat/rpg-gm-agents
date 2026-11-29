@@ -14,12 +14,13 @@ from datetime import datetime, timezone
 SERVICE = "rpg-gm-agents"
 LOGGER_NAME = "rpg_gm_agents"
 # Liste blanche : aucun header, corps, prompt ou secret ne passe.
-ALLOWED = {"request_id", "method", "route", "status", "duration_ms", "session_id", "turn_id", "role", "model",
+ALLOWED = {"grant", "request_id", "method", "route", "status", "duration_ms", "session_id", "turn_id", "role", "model",
            "tokens_in", "tokens_out", "cost_eur", "tool", "ok", "code", "upstream", "error_code", "error_type", "rows",
            "reason", "scope", "unit", "limit", "spent", "cached"}
 MESSAGES = {
     "http.request": "HTTP request completed",
     "mcp.tool": "MCP invocation completed",
+    "claude.tool": "Claude gateway invocation completed",
     "tool.call": "Tool call completed",
     "turn.failed": "Turn failed",
     "budget.exceeded": "Budget exceeded",
@@ -32,6 +33,7 @@ MESSAGES = {
     "architect.failed": "Architect generation failed",
     "architect.finalize_failed": "Architect finalization failed",
     "translator.rule": "Rule translation processed",
+    "preparer.owner": "Scene preparation processed",
     "db.migrate": "Data migration applied",
 }
 LIBRARY_EVENT, LIBRARY_MESSAGE = "library_event", "Library event"

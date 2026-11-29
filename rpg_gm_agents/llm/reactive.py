@@ -19,6 +19,7 @@ PLAYER_TEXT = re.compile(r"<player_text>(.*?)</player_text>", re.S)
 ACTOR = re.compile(r"^PLAYER (.{1,60}) \(data\):$", re.M)
 INSTRUCTION = re.compile(r"<instruction>(.*?)</instruction>", re.S)
 RULE_BLOCK = re.compile(r"<(target|current_recipe|unparsed|examples)>(.*?)</\1>", re.S)
+PREP_BLOCK = re.compile(r"<(world|scene|location|npcs|requested)>(.*?)</\1>", re.S)
 
 NARRATIONS = (
     "{name} s'avance ; la scène retient son souffle un instant avant de reprendre son cours.",
@@ -94,6 +95,51 @@ def rule_translation(request: LLMRequest) -> dict[str, Any]:
             "rationale": "Traduction factice : recette reprise de la règle et des exemples, à relire par le gardien."}
 
 
+def _label(value: Any, lang: str = "fr") -> str:
+    if isinstance(value, dict):
+        return str(value.get(lang) or value.get("fr") or value.get("en") or "")
+    return str(value or "")
+
+
+def _words(value: Any, count: int) -> str:
+    return " ".join(_label(value).split()[:count])
+
+
+def scene_preparation(request: LLMRequest) -> dict[str, Any]:
+    """Préparation factice d'une scène (agent de préparation) : seulement les parties de `<requested>`, construites à
+    partir des noms et des premiers mots de la scène, du lieu et des PNJ. Une entrée modifiée change donc la sortie."""
+    blocks: dict[str, Any] = {}
+    for name, raw in PREP_BLOCK.findall(_last_user(request)):
+        try:
+            blocks[name] = json.loads(raw)
+        except ValueError:
+            blocks[name] = None
+    wanted = blocks.get("requested") if isinstance(blocks.get("requested"), dict) else {}
+    scene = blocks.get("scene") if isinstance(blocks.get("scene"), dict) else {}
+    place = blocks.get("location") if isinstance(blocks.get("location"), dict) else {}
+    world = blocks.get("world") if isinstance(blocks.get("world"), dict) else {}
+    npcs = {n.get("id"): n for n in blocks.get("npcs") or [] if isinstance(n, dict)}
+    where = _label(place.get("name")) or _label(world.get("name")) or "ce lieu"
+    title = _label(scene.get("name")) or where
+    out: dict[str, Any] = {"narration": None, "image_prompt": None, "music_mood": None, "music_query": None,
+                           "npc_lines": [], "waiting_texts": []}
+    if wanted.get("narration"):
+        out["narration"] = f"{title}. Vous arrivez : {where}. {_words(scene.get('body'), 30)} {_words(place.get('body'), 20)}".strip()
+    if wanted.get("image_prompt"):
+        out["image_prompt"] = f"Wide shot of {where}, {title}, cinematic fantasy lighting, no text"
+    if wanted.get("music"):
+        out["music_mood"] = f"Ambiance de {where}"
+        out["music_query"] = f"{where} ambience"[:200]
+    for item in wanted.get("npc_lines") or []:
+        npc = npcs.get(item.get("npc_id"), {})
+        name = _label(npc.get("name")) or "Le PNJ"
+        out["npc_lines"].append({"npc_id": item.get("npc_id"), "lines": [
+            f"{name} ({index + 1}) : « {_words(npc.get('body'), 12) or 'Bienvenue'}. »" for index in range(int(item.get("count", 0)))]})
+    count = wanted.get("waiting_texts") or 0
+    out["waiting_texts"] = [f"{where} : un instant passe ({index + 1})." for index in range(int(count))]
+    return out
+
+
 def minimal_instance(schema: dict[str, Any]) -> Any:
     """Instance minimale valide d'un JSON Schema (pydantic) : champs requis seulement, premier enum, `null` si permis,
     `$ref` locaux résolus. Les références récursives sont coupées par `null`/vide quand le schéma le permet."""
@@ -150,6 +196,7 @@ class ReactiveFakeProvider:
     - arbitre : texte sans outil, puis `ArbiterOutput` non mécanique (aucun jet, règle ni effet ; pas de refus) ;
     - monteur de scène (`SceneDecision`) : `ignore` ; narrateur avec outils : narration FR en rotation ;
     - traducteur de règles (`RuleTranslation`) : recette en vigueur ou premier exemple, voir `rule_translation` ;
+    - agent de préparation (`ScenePreparation`) : seulement les parties demandées, voir `scene_preparation` ;
     - autre schéma : instance minimale valide ; ni outils ni schéma (résumés…) : texte court non vide.
     Déterministe : seule la rotation des narrations dépend d'un compteur. `requests` garde les requêtes reçues.
     """
@@ -192,6 +239,8 @@ class ReactiveFakeProvider:
             return world_draft(request)
         if title == "RuleTranslation":
             return rule_translation(request)
+        if title == "ScenePreparation":
+            return scene_preparation(request)
         if title == "SceneSuggestion":
             return {"ambiance": "Lumière tamisée, crépitement du feu, odeur de bois humide ; tempo lent.",
                     "gm_tip": "Laissez un silence avant de faire parler le premier PNJ.", "image_worthy": False,
