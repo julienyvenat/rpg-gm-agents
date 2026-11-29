@@ -137,9 +137,10 @@ modèle ne décide d'aucun effet.
 - Le résumé d'une résolution porte `notices` : ce que les états ont changé sur chaque jet, tel que la table l'a dit
   aux joueurs (« Désavantage appliqué : Empoisonné »). `advance_game_clock` renvoie aussi `ended` (repos) et `due`.
 - **Notification des durées (ET-9)** : à chaque tour, les faits de scène (`table_combat.scene_facts`) listent les
-  états connus des joueurs et les durées d'une heure ou plus écoulées, avec leur `token_id` et leur `instance`, pour
-  que le MJ IA décide et en tienne compte dans sa narration. Un état caché y est marqué « never tell the players » ;
-  les jetons cachés n'y apparaissent pas.
+  états des jetons publics non cachés et les durées d'une heure ou plus écoulées, avec leur `token_id` et leur
+  `instance`, pour que le MJ IA décide et en tienne compte dans sa narration. Une durée écoulée secrète (état caché ou
+  jeton caché) n'y est que comptée, jamais nommée : le MJ IA la lit avec `list_due_conditions` (`hidden: true`).
+- Un tour rejoué après un changement de version de la table rend le reçu enregistré (même opération, même commande).
 
 Vérification : `tests/test_table_conditions.py` (pose et retrait une seule fois par tour, refus en consultation,
 durées écoulées dans les outils et les faits de scène, modèle scripté qui retire un état échu).

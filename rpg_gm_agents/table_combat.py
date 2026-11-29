@@ -95,31 +95,37 @@ def scene_facts(snapshot: dict | None, lang: str = 'en') -> str:
 
 
 def condition_facts(snapshot: dict, lang: str = 'en') -> str:
-    """Conditions on the tokens (CDC États, ET-15): those the players know, and the durations of an hour or more that
-    ran out, which the AI GM must decide on. A hidden one is named with a warning, never for the narration."""
-    known, due = [], []
+    """Conditions on the tokens (CDC États, ET-15) for the narrator, who speaks to the players: those on public tokens
+    that are not hidden, and the durations of an hour or more that ran out, which the AI GM must decide on. A secret one
+    (hidden condition or GM-only token) is only counted, never named: the AI GM reads it with list_due_conditions."""
+    shown, due, secret_due = [], [], 0
     for token in snapshot.get("tokens", []):
         if not isinstance(token, dict) or not isinstance(token.get("rules"), dict):
             continue
         rules, name = token["rules"], display_name(token.get("name"), lang)[:60]
+        ident = token.get("id") if isinstance(token.get("id"), str) and TOKEN_ID.fullmatch(token["id"]) else None
         meta = rules.get("condition_meta") if isinstance(rules.get("condition_meta"), dict) else {}
         for condition in rules.get("conditions") or []:
             if not isinstance(condition, dict) or not isinstance(condition.get("id"), str) or condition.get("parent"):
                 continue
             key = condition.get("instance") or f"{condition['id']}#{condition.get('source') or ''}"
             info = meta.get(key) if isinstance(meta.get(key), dict) else {}
-            secret = info.get("visibility") == "hidden" or token.get("visibility") == "gm"
+            secret = info.get("visibility") == "hidden" or token.get("visibility") != "public"
             if info.get("due") is not None:
-                due.append(f"{condition['id'][:80]} on {name} (token_id {token.get('id')}, instance {key[:200]})"
-                           + (" [hidden: never tell the players]" if secret else ""))
+                if secret or ident is None or len(key) > 400:
+                    secret_due += 1
+                else:
+                    due.append(f"{condition['id'][:80]} on {name} (token_id {ident}, instance {key})")
             elif not secret:
-                known.append(f"{name}: {condition['id'][:80]}")
+                shown.append(f"{name}: {condition['id'][:80]}")
     parts = []
-    if known:
-        parts.append("Conditions the players know: " + "; ".join(known[:20]) + ".")
+    if shown:
+        parts.append("Conditions on public tokens (players see them when they see the token): " + "; ".join(shown[:20]) + ".")
     if due:
         parts.append("Durations of an hour or more have run out, the table did not end them: decide for each whether it "
                      "ends (remove_condition) and reflect it in the narration: " + "; ".join(due[:10]) + ".")
+    if secret_due:
+        parts.append(f"{secret_due} secret duration(s) have run out: read list_due_conditions and decide, without telling the players.")
     return " ".join(parts)
 
 

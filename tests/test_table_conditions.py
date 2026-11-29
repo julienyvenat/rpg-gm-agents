@@ -1,5 +1,6 @@
 """The AI GM poses and ends conditions through the table and hears of due durations (CDC États sur les jetons, lot 5)."""
 import asyncio
+import uuid
 
 import pytest
 
@@ -16,7 +17,7 @@ from rpg_gm_agents.testing.world import calls
 from tests.test_table_mode import TABLE, linked
 from tests.test_table_rules import RulesTable, player
 
-GOBLIN, HERO = 'token/goblin', 'token/hero'
+GOBLIN, HERO = 'token/' + str(uuid.uuid4()), 'token/' + str(uuid.uuid4())
 DUE = [{'creature': GOBLIN, 'condition': 'condition/poisoned', 'instance': 'condition/poisoned@' + HERO, 'expires_at': 3600,
         'due': 3600, 'hidden': True}]
 
@@ -40,8 +41,11 @@ class ConditionTable(RulesTable):
         if tool not in ('pose_condition', 'remove_condition', 'reveal_condition', 'end_concentration'):
             return await super().call(tool, arguments, token=token, request_id=request_id)
         self.calls.append((tool, dict(arguments)))
+        # Like the table: a replayed operation answers with its receipt whatever the version, if the command is the same.
+        command = {k: v for k, v in arguments.items() if k != 'expected_version'}
         if arguments['operation_id'] in self.receipts:
-            return ToolResult(True, self.receipts[arguments['operation_id']])
+            known, receipt = self.receipts[arguments['operation_id']]
+            return ToolResult(True, receipt) if known == command else ToolResult(False, {'error': {'code': 'conflict'}}, 'conflict')
         if arguments['expected_version'] != self.version:
             return ToolResult(False, {'error': {'code': 'conflict'}}, 'conflict')
         self.version += 1
@@ -61,7 +65,7 @@ class ConditionTable(RulesTable):
             receipt = {'outcome': 'effects', 'version': self.version, 'rules': {'outcome': 'effects', 'effects': [
                 {'brick': 'effect.remove_condition', 'creature': GOBLIN, 'condition': 'condition/restrained'}]},
                 'applied': [{'brick': 'conditions', 'creature': GOBLIN}], 'unapplied': [], 'server_rolls': []}
-        self.receipts[arguments['operation_id']] = receipt
+        self.receipts[arguments['operation_id']] = (command, receipt)
         return ToolResult(True, receipt)
 
 
@@ -85,13 +89,14 @@ def test_the_ai_gm_poses_and_removes_a_condition_through_the_table_once_per_turn
     assert sent['session_id'] == TABLE and sent['save'] == {'ability': 'dex', 'dc': 13} and sent['visibility'] == 'hidden'
     assert sent['lang'] == 'fr' and sent['end_triggers'] == args['end_triggers'] and sent['expected_version'] == 5
     assert ('rpg-table', ('table:state', 'table:write'), 'gm') in tokens.requests
+    backend.version += 1  # someone else changed the table before the turn was retried
     again = asyncio.run(registry.call('arbiter', 'pose_condition', args, player()))
-    assert again.data == posed.data and backend.version == 6  # a retried turn never poses twice
+    assert again.data == posed.data and backend.version == 7  # a retried turn never poses twice
     ended = asyncio.run(registry.call('narrator', 'end_concentration', {'token_id': HERO}, player())).data
     assert ended['effects'][0]['brick'] == 'effect.remove_condition'
     removed = asyncio.run(registry.call('narrator', 'remove_condition', {'token_id': GOBLIN, 'instance': 'condition/poisoned@' + HERO},
                                         player())).data
-    assert removed['outcome'] == 'effects' and backend.version == 8
+    assert removed['outcome'] == 'effects' and backend.version == 9
     revealed = asyncio.run(registry.call('narrator', 'reveal_condition', {'token_id': GOBLIN, 'instance': 'condition/poisoned@' + HERO},
                                          player())).data
     assert revealed['change'] == {'type': 'conditions.revealed'}
@@ -129,9 +134,13 @@ def test_due_durations_reach_the_ai_gm_in_its_tools_and_scene_facts():
         {'id': 'token/spy', 'name': {'en': 'Spy'}, 'source_ref': 'codex:npc/spy', 'visibility': 'gm',
          'rules': {'conditions': [{'id': 'condition/invisible', 'instance': 'condition/invisible'}], 'condition_meta': {}}}]}
     facts = scene_facts(snapshot)
-    assert 'Conditions the players know: Goblin: condition/prone.' in facts and 'invisible' not in facts
-    assert f'condition/poisoned on Goblin (token_id {GOBLIN}, instance condition/poisoned@{HERO}) [hidden: never tell the players]' in facts
-    assert 'remove_condition' in facts
+    assert 'Conditions on public tokens (players see them when they see the token): Goblin: condition/prone.' in facts
+    assert 'invisible' not in facts and 'Spy' not in facts
+    # The hidden due condition is counted, never named, for the narrator who speaks to the players.
+    assert 'poisoned' not in facts and '1 secret duration(s) have run out: read list_due_conditions' in facts
+    snapshot['tokens'][0]['rules']['condition_meta']['condition/poisoned@' + HERO]['visibility'] = 'known'
+    facts = scene_facts(snapshot)
+    assert f'condition/poisoned on Goblin (token_id {GOBLIN}, instance condition/poisoned@{HERO})' in facts and 'remove_condition' in facts
 
 
 def test_scripted_ai_gm_poses_then_removes_a_due_condition():
