@@ -28,7 +28,7 @@ DEMO = ("Je débarque sur le quai et je salue Maëlle, merci pour la traversée.
 class FakeHub:
     """Mêmes règles que `rpg_hub.core.memory.Memory.record` : upsert par clé, entrée corrigée par le MJ protégée."""
 
-    def __init__(self, *, state="running", scenario="scenario/phare-des-brumes"):
+    def __init__(self, *, state="running", scenario="codex:scenario/phare-des-brumes"):
         self.entries: dict[str, dict] = {}
         self.calls: list[tuple[str, dict]] = []
         self.state, self.scenario, self.down = state, scenario, False
@@ -40,7 +40,8 @@ class FakeHub:
             return ToolResult(False, {"error": {"code": "service_unavailable"}}, "service_unavailable")
         assert args.get("ident") in (CAMP.removeprefix("campaign/"), HUB_SESSION)
         if tool == "get_session_context":
-            return {"session": {"id": "session/" + HUB_SESSION, "state": self.state}, "campaign_ref": CAMP,
+            # Même forme que `SessionContext` du hub (rpg-hub#12 : `scenario_ref` du lancement de la partie).
+            return {"session": {"id": "session/" + HUB_SESSION, "state": self.state}, "campaign_ref": CAMP, "gm_type": "ai",
                     "scenario_ref": self.scenario}
         if tool == "search_memory":
             rows = sorted(self.entries.values(), key=lambda e: -e["clock"])
