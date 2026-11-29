@@ -27,12 +27,13 @@ dans `rpg-table/docs/claude-gm.md`.
   - `ai_gm_suspended`, `hidden_difficulty_cited`, `claude_not_designated` ;
   - `no_table_session`, `action_not_pending`, `roll_not_pending`.
 - **Idempotence.**
-  - Une narration rejouée (coupure, relance) porte la même `operation_id`, dérivée du membre, de la table et du contenu.
+  - Une narration rejouée (coupure, relance) porte la même `operation_id`, dérivée du membre, de la table, du contenu et
+    du curseur du dernier `gm_wait_for_event` : les mêmes mots à un tour suivant sont publiés de nouveau.
   - Un jet identique à un jet encore ouvert n'est pas redemandé (`already_requested: true`).
   - Un mode déjà affiché n'est pas rechangé.
 - **Journal (CM-12).** Chaque lecture du profil MJ (lore, scène, PNJ, règles, fiche) part aussi au journal de la console
   de l'hôte (`claude_log_tool`). L'envoi se fait en tâche de fond : il ne retarde jamais Claude.
-- **Délai d'attente.** 50 s par défaut, réglable par appel avec `timeout_s`, et borné par la table
+- **Délai d'attente.** 50 s par défaut, réglable par appel avec `timeout_s` (toujours transmis à la table), et borné par la table
   (`TABLE_CLAUDE_WAIT_MAX_S`). Raison : claude.ai abandonne un appel d'outil de connecteur vers 60 s, malgré les 240 s
   annoncées. À mesurer pendant la recette (CDC §16). `GM_AGENTS_CLAUDE_WAIT_S` fixe le délai HTTP de la passerelle
   vers la table, auquel s'ajoutent 20 s.

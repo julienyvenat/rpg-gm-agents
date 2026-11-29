@@ -21,7 +21,7 @@ PC = "characters:character/11111111-1111-4111-8111-111111111111"
 
 class FakeTable:
     def __init__(self):
-        self.calls, self.mode, self.open = [], "narration", []
+        self.calls, self.mode, self.open, self.cursor = [], "narration", [], 3
 
     def __call__(self, tool, args, token):
         self.calls.append((tool, dict(args), token))
@@ -29,7 +29,7 @@ class FakeTable:
             return {"items": [{"session_id": SESSION, "status": "active"}] if args["operator_sub"] == "user/gina" else []}
         if tool == "claude_wait_for_event":
             return {"events": [{"type": "player_action", "action_id": "action/" + "a" * 8}], "status": "active",
-                    "pending": {"actions": [], "rolls_to_narrate": [], "rolls_awaited": []}, "cursor": 3, "timed_out": False}
+                    "pending": {"actions": [], "rolls_to_narrate": [], "rolls_awaited": []}, "cursor": self.cursor, "timed_out": False}
         if tool == "claude_narrate":
             if "DD" in args["text"]:
                 return ToolResult(False, {"error": {"code": "hidden_difficulty_cited"}}, "hidden_difficulty_cited")
@@ -115,6 +115,22 @@ def test_a_retried_narration_keeps_its_operation_and_refusals_come_back_with_a_h
     assert failed and body["error"] == {"code": "hidden_difficulty_cited", "hint": HINTS["hidden_difficulty_cited"]}
     failed, body = rpc.call("gm_narrate", campaign_ref=MINE, text="x", in_reply_to=["pas-une-action"])
     assert failed and body["error"]["code"] == "validation_error"
+
+
+def test_the_same_words_at_a_later_turn_are_a_new_narration(play):
+    """« Que faites-vous ? » redit au tour suivant est publié ; rejoué sans nouvel appel d'attente, il ne l'est qu'une fois."""
+    client, table = play
+    rpc = Rpc(client, GINA)
+    rpc.call("gm_wait_for_event", campaign_ref=MINE)
+    rpc.call("gm_narrate", campaign_ref=MINE, text="Que faites-vous ?")
+    rpc.call("gm_narrate", campaign_ref=MINE, text="Que faites-vous ?")  # retry après coupure
+    table.cursor = 9
+    rpc.call("gm_wait_for_event", campaign_ref=MINE)
+    rpc.call("gm_narrate", campaign_ref=MINE, text="Que faites-vous ?")
+    operations = [args["operation_id"] for args in called(table, "claude_narrate")]
+    assert operations[0] == operations[1] != operations[2]
+    # La passerelle donne toujours son délai à la table : jamais plus court côté passerelle que côté table.
+    assert all("timeout_s" in args for args in called(table, "claude_wait_for_event"))
 
 
 def test_a_roll_identical_to_an_open_one_is_never_requested_twice(play):

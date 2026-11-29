@@ -70,6 +70,7 @@ class ClaudeTable:
         self.tokens, self.backend, self.clock = tokens, backend, clock
         self.wait_backend = wait_backend or backend
         self.sessions: dict[tuple[str, str], tuple[float, str | None]] = {}
+        self.turns: dict[tuple[str, str], int] = {}  # curseur du dernier appel d'attente : distingue deux tours d'un retry
 
     @classmethod
     def from_services(cls, services, env) -> "ClaudeTable | None":
@@ -127,8 +128,11 @@ class ClaudeTable:
     # ---- outils exposés à Claude ----
     async def wait(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         body = {k: args[k] for k in ("timeout_s", "since_seq") if k in args}
-        timeout = float(body.get("timeout_s") or WAIT_DEFAULT_S)
-        return await self.at_table(ctx, "claude_wait_for_event", body, timeout=timeout + 20)
+        body["timeout_s"] = body.get("timeout_s") or WAIT_DEFAULT_S  # la table n'attend jamais plus que la passerelle
+        result = await self.at_table(ctx, "claude_wait_for_event", body, timeout=float(body["timeout_s"]) + 20)
+        if isinstance(result.get("cursor"), int):
+            self.turns[(ctx.operator_sub, await self.session(ctx))] = result["cursor"]
+        return result
 
     async def current(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         return await self.at_table(ctx, "claude_current_state", {})
@@ -139,8 +143,10 @@ class ClaudeTable:
     async def narrate(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         session = await self.session(ctx)
         replies, resolves = sorted(args.get("in_reply_to") or []), sorted(args.get("resolves") or [])
-        content = {"text": args["text"], "speaker": args.get("speaker"), "in_reply_to": replies, "resolves": resolves}
-        # Même narration rejouée (coupure, relance) : même opération, donc publiée et répondue une seule fois.
+        content = {"text": args["text"], "speaker": args.get("speaker"), "in_reply_to": replies, "resolves": resolves,
+                   "turn": self.turns.get((ctx.operator_sub, session))}
+        # Même narration rejouée (coupure, relance) : même opération, donc publiée et répondue une seule fois ; les mêmes
+        # mots après un nouvel appel d'attente sont une nouvelle narration.
         operation = str(uuid5(NAMESPACE_URL, f"claude-narrate:{ctx.operator_sub}:{session}:{_digest(content)}"))
         body = {"operation_id": operation, "text": args["text"], "lang": ctx.lang, "in_reply_to": replies, "resolves": resolves}
         if args.get("speaker"):
