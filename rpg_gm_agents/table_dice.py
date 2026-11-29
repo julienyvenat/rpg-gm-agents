@@ -16,7 +16,7 @@ from rpg_gm_agents.refs import same_universe
 
 MODES = ('narration', 'exploration', 'combat')
 READS = ('get_table_state', 'list_private_messages', 'list_referrals', 'list_conditions', 'list_due_conditions',
-         'zone_catalog', 'list_zones')
+         'zone_catalog', 'list_zones', 'get_prepared_scenes', 'get_prepared_scene', 'get_unused_elements')
 ZONE_WRITES = ('check_zone', 'place_zone', 'apply_zone', 'cancel_zone', 'move_zone', 'end_zone', 'reveal_zone')
 RULES_RECEIPT_LIMIT = 1024 * 1024
 

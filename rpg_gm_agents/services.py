@@ -106,9 +106,13 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     register_rules_tools(registry, table)
     from rpg_gm_agents.hidden_rolls import register_hidden_roll_tools
     hidden = register_hidden_roll_tools(registry, table)
+    from rpg_gm_agents.table_scenes import TableScenes, register_scene_tools
+    scenes = TableScenes(table)  # contenu préparé du scénario, lu et déclenché à la table (préparation, lot 5)
+    register_scene_tools(registry, scenes)
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
                         arbiter=arbiter, narrator=narrator, media=media, budgets=budgets, dice_factory=table.roller,
                         combat=TableCombat(table), hidden=hidden)
+    turns.scenes = scenes
     from rpg_gm_agents.campaign_memory import CampaignMemoryService
     campaign_memory = CampaignMemoryService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory)
     turns.campaign_memory = campaign_memory  # relevé par lots après les tours, jamais attendu par le tour

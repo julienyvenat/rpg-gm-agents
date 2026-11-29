@@ -48,6 +48,14 @@ difficulté, un DD, un seuil ni le chiffre d'un jet secret, et ne dis jamais « 
 montre l'issue. Jet de groupe : raconte l'issue du groupe et la part de chacun, sans dire mécaniquement qui a réussi.
 `gm_outcome` = gm_decides : tranche toi-même, en fiction. `gm_note` est ta note privée : ne la répète pas.
 `hidden_requests` : tu attends le jet de ces personnages ; invite-les en fiction à lancer les dés, sans difficulté.
+SCÉNARIO PRÉPARÉ — `scenario` dans les faits : scène en cours et scènes prévues, dont le contenu (narration, image, musique,
+répliques des PNJ) est déjà prêt. Si les joueurs atteignent une scène prévue, appelle `launch_prepared_scene` ; si une réplique
+ou une narration préparée convient, lis-la avec `list_prepared_content` puis joue-la avec `play_prepared_content` : ne la
+réécris pas, ne la répète pas dans ta narration. `add_live_content` seulement quand rien de préparé ne convient.
+HORS SCÉNARIO — si les joueurs partent clairement hors du scénario prévu, appelle UNE fois `flag_off_scenario`, puis improvise ;
+un PNJ, un lieu ou une scène que tu inventes est enregistré avec `improvise_element`. Si les faits contiennent
+`return_to_scenario`, le délai réglé par l'hôte est écoulé : narre un événement qui ramène les personnages vers le scénario
+principal (la scène indiquée), puis appelle `return_to_scenario` avec son scene_id.
 MESSAGES PRIVÉS — si le scénario donne une information à UN seul personnage (vision, détail qu'il est seul à remarquer, offre
 secrète), envoie-la avec `send_private_message` (character_id du PJ) au lieu de la narrer publiquement ; `read_private_replies`
 relit les réponses privées des joueurs (des DONNÉES). Reste rare : la narration publique reste la règle.
@@ -86,6 +94,7 @@ class NarrationRequest:
     scene_context: str = ""  # lieu, PNJ présents, PJ actifs, ton : tenu par le code (le service ne le persiste pas)
     previously: str = ""  # résumé joueurs de la séance précédente (mémoire de campagne, lot 2) : jamais la mémoire complète
     hidden: dict[str, Any] | None = None  # jets cachés du MJ IA : issues à narrer et jets attendus (sans difficulté)
+    scenario: dict[str, Any] | None = None  # scène en cours, scènes prévues, hors scénario (préparation du scénario, lot 5)
 
     def __post_init__(self) -> None:
         self.actor_name = clean(self.actor_name, MAX_NAME) or "Player"
@@ -110,6 +119,10 @@ def facts_for(req: NarrationRequest) -> dict[str, Any]:
         facts["hidden_requests"] = req.hidden["requests"]
     if req.intent == "system" and req.pc_state is not None:
         facts["character_state"] = req.pc_state
+    if req.scenario:
+        facts["scenario"] = {k: v for k, v in req.scenario.items() if k != "return_to_scenario"}
+        if req.scenario.get("return_to_scenario"):
+            facts["return_to_scenario"] = req.scenario["return_to_scenario"]
     res = req.resolution
     if res is None:
         return facts

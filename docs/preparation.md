@@ -89,3 +89,30 @@ Les dénouements d'une scène (`issues`) ne sont jamais envoyés au modèle. Le 
 Outils `get_preparation_queue`, `get_preparation_material` et `store_prepared_elements` du codex, avec le scope de
 service `codex:prepare` (jamais exposé à un modèle, rôle `engine` seulement). Le hub doit l'accorder au compte de
 service de rpg-gm-agents : ajouter `"codex:prepare"` à ses grants `rpg-codex`.
+
+## En partie : le MJ IA joue le contenu préparé (lot 5)
+
+Code : `rpg_gm_agents/table_scenes.py`. Tests : `tests/test_table_scenes.py`. Côté table : rpg-table `docs/scenes.md`.
+
+À chaque tour d'action ou de jeu de rôle du MJ IA, le code lit la table (`get_prepared_scenes`, scope `table:read`) et
+met dans les faits du narrateur `scenario` : scène en cours, scènes prévues, état du hors scénario. La table, et non le
+modèle, sait depuis quand la partie est hors scénario et quel délai l'hôte a réglé (console, 15 min par défaut). Quand
+ce délai est atteint, les faits portent aussi `return_to_scenario {scene_id, title}`. Une table muette n'empêche jamais
+de narrer : les faits sont alors absents.
+
+Outils locaux du narrateur (vue joueurs seulement ; une consultation du MJ humain ne déclenche rien à la table) :
+
+| Outil | Outil MCP de la table | Rôle |
+|---|---|---|
+| `list_prepared_content` | `get_prepared_scenes`, `get_prepared_scene` | scène en cours et contenu prêt, avec ses ids (PS-11) |
+| `launch_prepared_scene` | `launch_prepared_scene` | la table joue la narration, l'image et la musique préparées |
+| `play_prepared_content` | `play_prepared_element` | une réplique, une narration, une image ou la musique, jamais réécrite |
+| `add_live_content` | `add_live_content` | texte ou réplique en direct, gardé dans l'univers (PS-12) |
+| `improvise_element` | `improvise_element` | PNJ, lieu ou scène inventé, marqué « improvisé » (PS-13) |
+| `flag_off_scenario` | `set_off_script` (vrai) | signale le hors scénario (PS-18) ; le MJ humain est prévenu |
+| `return_to_scenario` | `set_off_script` (faux), puis `launch_prepared_scene` | après le récit d'un événement qui ramène au scénario (PS-16) |
+
+Les écritures portent `table:state table:write` et une opération dérivée du tour et de la demande : un tour relancé ne
+diffuse rien deux fois. La consigne du narrateur lui demande de déclencher le contenu préparé plutôt que de le
+réinventer, et de ramener les joueurs quand `return_to_scenario` est présent. Le faux fournisseur réactif le fait :
+il appelle `return_to_scenario` une fois, puis narre l'événement du retour.

@@ -459,6 +459,17 @@ class TurnService:
         # raw GM snapshot, hidden combatants, identifiers or arbitrary metadata.
         return scene_facts(await self.combat.snapshot(req.session_id), req.lang)
 
+    async def _scenario(self, req):
+        """Scène en cours, scènes prévues et retour au scénario dû (PS-16) ; une table muette n'empêche jamais de narrer."""
+        scenes = getattr(self, "scenes", None)
+        if scenes is None:
+            return None
+        from rpg_gm_agents.table_scenes import scenario_facts
+        try:
+            return scenario_facts(await scenes.overview(req.session_id, req.lang), req.lang)
+        except GMError:
+            return None
+
     async def _play(self, req, ctx: CallContext, budget, roller, emit, actor: str, names: dict[str, str], intent, sb,
                     state: dict[str, Any]) -> None:
         human = req.mode == "human_gm"
@@ -495,6 +506,8 @@ class TurnService:
             # the pre-resolution snapshot as if it were still current.
             nreq.scene_context = await self._scene_context(req)
         hidden = self.hidden is not None and req.mode == "ai_gm" and intent.intent in ("action", "roleplay")
+        if req.mode == "ai_gm" and intent.intent in ("action", "roleplay"):
+            nreq.scenario = await self._scenario(req)
         if hidden:
             # Every known outcome of the AI GM's hidden rolls is narrated now, without its difficulty (IA-3, IA-6).
             nreq.hidden = await self.hidden.pending(req.session_id, names)

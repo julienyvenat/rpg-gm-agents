@@ -1,7 +1,9 @@
 """Fournisseur factice réactif : répond seul, de façon plausible et déterministe, aux agents d'un tour de jeu.
 
 Sert à jouer et à tester de bout en bout sans clé (`LLM_PROVIDER=fake`, `GM_AGENTS_ENV=dev`) : aucun réseau, coût nul.
-Jamais d'appel d'outil ; une sortie structurée est toujours valide pour le schéma demandé. Le narrateur raconte en fiction
+Un seul appel d'outil, scripté : quand les faits du tour portent `return_to_scenario` (délai hors scénario écoulé,
+préparation du scénario, PS-16), le narrateur appelle `return_to_scenario` puis narre l'événement qui ramène au scénario.
+Une sortie structurée est toujours valide pour le schéma demandé. Le narrateur raconte en fiction
 l'issue des jets cachés du MJ présents dans les faits du tour (`hidden_outcomes`, `hidden_requests`), sans difficulté. L'architecte d'univers
 reçoit un brouillon d'exemple complet (`world_draft`), pour tester « Nouvel univers » → génération IA sans clé. Aucune qualité narrative
 visée. Les tests qui maîtrisent chaque réponse utilisent `FakeProvider` (scriptable), le banc aussi.
@@ -13,7 +15,7 @@ import json
 import re
 from typing import Any
 
-from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, Usage
+from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, ToolCall, Usage
 
 MODEL = "fake-reactive"
 PLAYER_TEXT = re.compile(r"<player_text>(.*?)</player_text>", re.S)
@@ -116,6 +118,20 @@ def hidden_narration(request: LLMRequest) -> str:
         if isinstance(item, dict):
             lines.append(words["request"].format(who=item.get("character") or _actor(request)))
     return " ".join(lines)
+
+
+RETURN = {"fr": "Soudain, un événement ramène {name} et ses compagnons vers {title} : le fil de l'histoire reprend.",
+          "en": "Suddenly, an event draws {name} and their companions back to {title}: the story picks up its thread."}
+
+
+def scenario_return(request: LLMRequest) -> ToolCall | None:
+    """Délai hors scénario écoulé (faits du code) : un appel à `return_to_scenario`, une seule fois par tour."""
+    due = _facts(request).get("return_to_scenario")
+    if not isinstance(due, dict) or not due.get("due") or "return_to_scenario" not in {t.name for t in request.tools}:
+        return None
+    if any(m.role == "tool" and m.name == "return_to_scenario" for m in request.messages):
+        return None
+    return ToolCall("fake-return", "return_to_scenario", {"scene_id": due["scene_id"]} if due.get("scene_id") else {})
 
 
 def narration(request: LLMRequest, index: int = 0) -> str:
@@ -352,6 +368,9 @@ class ReactiveFakeProvider:
         if request.response_schema is not None:
             content = json.dumps(self._structured(request), ensure_ascii=False)
         elif request.tools:
+            call = scenario_return(request) if request.role == "narrator" else None
+            if call is not None:
+                return LLMResponse(content=None, tool_calls=[call], usage=Usage(_estimate(request), 8), model=MODEL)
             content = self._text_with_tools(request)
         else:
             content = SHORT_TEXT
@@ -395,6 +414,9 @@ class ReactiveFakeProvider:
         system = next((m.content or "" for m in request.messages if m.role == "system"), "")
         if "QUESTION HORS PERSONNAGE" in system:
             return QA_ANSWER
+        if any(m.role == "tool" and m.name == "return_to_scenario" for m in request.messages):
+            due = _facts(request).get("return_to_scenario") or {}
+            return RETURN[_lang(request)].format(name=_actor(request), title=due.get("title") or "le scénario")
         text = narration(request, self._narrations)
         self._narrations += 1
         return text
