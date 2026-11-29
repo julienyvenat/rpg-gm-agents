@@ -187,6 +187,7 @@ def build_router(svc: Services) -> APIRouter:
                 '/api/v1/sessions/{session_id}/roster','/api/v1/sessions/{session_id}/roster/sync',
                 '/api/v1/sessions/{session_id}/suspend','/api/v1/sessions/{session_id}/resume',
                 '/api/v1/sessions/{session_id}/memory','/api/v1/sessions/{session_id}/memory/scene-end',
+                '/api/v1/sessions/{session_id}/recap',
                 '/api/v1/consult/arbiter','/api/v1/consult/narrator','/api/v1/consult/scene'}
             if request.scope['route'].path not in allowed:
                 raise Forbidden('A user identity is required')
@@ -462,6 +463,37 @@ def build_router(svc: Services) -> APIRouter:
         scheduled = svc.campaign_memory.scene_end(session_id, scene_ref=body.scene_ref, scenario_ref=body.scenario_ref,
                                                   next_scene_ref=body.next_scene_ref)
         return {**svc.campaign_memory.status(session_id), "scheduled": scheduled}
+
+    # ---------- résumé joueurs (CDC mémoire, lot 2) : lu en début de séance, consultable par tous les membres ----------
+    def recap_out(row) -> dict:
+        if row is None:
+            raise NotFound("No recap yet")
+        return {"campaign_ref": row.campaign_ref, "session_ref": f"session/{row.hub_session_id}" if row.hub_session_id else None,
+                "lang": row.lang, "text": row.text, "created_at": row.created_at}
+
+    @r.get("/sessions/{session_id}/recap")
+    async def session_recap(session_id: str, p: P, subject_sub: str | None = None):
+        """« Précédemment dans la campagne… » pour cette séance : résumé joueurs de la séance close précédente. Joueurs et
+        MJ ; jamais la mémoire complète (MC-8)."""
+        p.require_scope("gm-agents:turn")
+        g = load(session_id)
+        if not p.is_user and svc.table.linked(session_id):
+            await delegated(g, p, subject_sub)  # la table, pour le membre qui regarde (joueur ou MJ)
+        else:
+            if subject_sub is not None:
+                raise Forbidden('Delegation requires the table identity')
+            await require_member(p, g.campaign_ref, svc.membership)
+        return recap_out(svc.campaign_memory.recap_for(g.campaign_ref, before=session_id))
+
+    @r.get("/campaigns/{campaign_id}/recap")
+    async def campaign_recap(campaign_id: uuid.UUID, p: P):
+        """Dernier résumé joueurs de la campagne, pour un membre (MJ humain sans session de MJ IA compris)."""
+        if not p.is_user:
+            raise Forbidden('A user identity is required')
+        p.require_scope("gm-agents:turn")
+        ref = 'campaign/' + str(campaign_id)
+        await require_member(p, ref, svc.membership)
+        return recap_out(svc.campaign_memory.recap_for(ref))
 
     class RosterSyncBody(Strict):
         operation_id:uuid.UUID

@@ -149,6 +149,18 @@ class CampaignMemoryCursor(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class CampaignRecap(SQLModel, table=True):
+    """Résumé joueurs d'une séance close (CDC mémoire, lot 2, MC-7 à MC-11) : rédigé à partir des seuls messages
+    publics, lu en début de séance suivante de la même campagne et consultable par ses membres."""
+    __tablename__ = "campaign_recap"
+    session_id: str = Field(foreign_key="game_session.id", primary_key=True)  # séance résumée
+    campaign_ref: str = Field(index=True)
+    hub_session_id: Optional[str] = None
+    lang: str = "en"
+    text: str
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class MediaRequest(SQLModel, table=True):
     """Média demandé à rpg-media pour un tour (asynchrone : le tour n'attend jamais le média)."""
 

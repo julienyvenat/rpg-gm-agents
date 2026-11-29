@@ -3,7 +3,9 @@
 Le service relit la transcription d'une session (actions des joueurs, narration et notes du MJ IA, `MemoryMessage`) par
 lots, jamais à chaque message : pendant la partie dès qu'un volume de transcription attend
 (`GM_AGENTS_MEMORY_BATCH_CHARS`), à chaque fin de scène annoncée par la table ou le MJ, et à la clôture de la séance.
-Le passage de fin de séance ajoute les lieux prévus par le scénario mais ratés. Aucune action du MJ n'est attendue.
+Le passage de fin de séance ajoute les lieux prévus par le scénario mais ratés, puis rédige les deux résumés de la
+séance (lot 2) : résumé MJ dans la mémoire du hub, résumé joueurs gardé ici pour la séance suivante (`recap_for`). Aucune
+action du MJ n'est attendue.
 
 Robustesse (CDC §7) : un passage tourne en tâche de fond, après le tour ; la partie n'attend jamais l'IA de mémoire. Un
 échec (modèle, budget, hub) laisse le curseur où il était : les messages seront relevés au lot suivant, ou par la
@@ -21,10 +23,11 @@ from typing import Any
 from sqlalchemy import func
 from sqlmodel import Session, select
 
+from rpg_gm_agents.agents import recap
 from rpg_gm_agents.agents.memory_keeper import (KEY_PREFIX, MAX_PLANNED, Planned, codex_ref, missed_places,
                                                 observe, records)
 from rpg_gm_agents.config import Limits
-from rpg_gm_agents.db import CampaignMemoryCursor, GameSession, MemoryMessage, utcnow
+from rpg_gm_agents.db import CampaignMemoryCursor, CampaignRecap, GameSession, MemoryMessage, utcnow
 from rpg_gm_agents.errors import GMError
 from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.logging_utils import log_event
@@ -68,8 +71,9 @@ def _scene_ref(value: str | None) -> str | None:
 
 
 class CampaignMemoryService:
-    def __init__(self, *, engine, settings, llm, registry) -> None:
+    def __init__(self, *, engine, settings, llm, registry, memory=None) -> None:
         self.engine, self.settings, self.llm, self.registry = engine, settings, llm, registry
+        self.memory = memory  # SessionMemory : vues MJ et joueurs de la transcription, pour les résumés (lot 2)
         self._locks: dict[str, asyncio.Lock] = {}
         self._queued: dict[str, dict[str, Any]] = {}  # au plus un passage en attente du verrou par session
         self._tasks: set[asyncio.Task] = set()
@@ -266,6 +270,44 @@ class CampaignMemoryService:
             return None
         raise GMError("The campaign memory is not available", reason=f"record_{res.error_code}"[:60])
 
+    # ---------- résumés de fin de séance (lot 2) ----------
+
+    async def _summaries(self, ctx: CallContext, game: GameSession, hub_id: str, known: list[dict[str, Any]], budget,
+                         counts: dict[str, int]) -> None:
+        """Résumé MJ (mémoire du hub, MJ seul) et résumé joueurs (vue joueurs seulement, MC-8), une fois chacun."""
+        if self.memory is None:
+            return
+        key = f"{KEY_PREFIX}summary/session-{hub_id}"
+        if not any(entry.get("key") == key for entry in known):
+            text = await recap.gm_summary(self.llm, self.memory.context(game.id, "gm"), known, budget, lang=game.lang)
+            title = "Résumé de la séance" if game.lang == "fr" else "Session summary"
+            await self._record(ctx, {"key": key, "kind": "summary", "title": title, "text": text, "attitude": None,
+                                     "subject_ref": None, "status": "closed", "scene_ref": None, "lang": game.lang,
+                                     "session_id": hub_id}, counts)
+        with Session(self.engine) as db:
+            done = db.get(CampaignRecap, game.id) is not None
+        public = self.memory.context(game.id, "player")
+        if done or not (public.summary or public.lines):
+            return
+        text = await recap.player_recap(self.llm, public, budget, lang=game.lang)
+        with Session(self.engine) as db:
+            if db.get(CampaignRecap, game.id) is None:
+                db.add(CampaignRecap(session_id=game.id, campaign_ref=game.campaign_ref, hub_session_id=hub_id,
+                                     lang=game.lang, text=text))
+                db.commit()
+        counts["recap"] = 1
+
+    def recap_for(self, campaign_ref: str, *, before: str | None = None) -> CampaignRecap | None:
+        """Dernier résumé joueurs de la campagne, hors celui de la séance `before` (la séance en cours)."""
+        with Session(self.engine) as db:
+            q = select(CampaignRecap).where(CampaignRecap.campaign_ref == campaign_ref)
+            if before is not None:
+                q = q.where(CampaignRecap.session_id != before)
+            row = db.exec(q.order_by(CampaignRecap.created_at.desc())).first()
+            if row is not None:
+                db.expunge(row)
+            return row
+
     # ---------- passage ----------
 
     async def run(self, session_id: str, *, reason: str = "manual", final: bool = False, queued: bool = False
@@ -334,6 +376,7 @@ class CampaignMemoryService:
                           and e["key"].startswith(KEY_PREFIX)}
                 for body in missed_places(planned, visited, missed, lang=game.lang):
                     await self._record(ctx, origin({**body, "session_id": hub_id}, known), counts)
+                await self._summaries(ctx, game, hub_id, known, budget, counts)
                 final_done = True
         except GMError as exc:
             error = exc.reason or exc.code

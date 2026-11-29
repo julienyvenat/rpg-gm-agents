@@ -110,8 +110,10 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
                         arbiter=arbiter, narrator=narrator, media=media, budgets=budgets, dice_factory=table.roller,
                         combat=TableCombat(table), hidden=hidden)
     from rpg_gm_agents.campaign_memory import CampaignMemoryService
-    campaign_memory = CampaignMemoryService(engine=engine, settings=settings, llm=llm, registry=registry)
+    campaign_memory = CampaignMemoryService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory)
     turns.campaign_memory = campaign_memory  # relevé par lots après les tours, jamais attendu par le tour
+    narrator.recaps = lambda campaign_ref, session_id: getattr(
+        campaign_memory.recap_for(campaign_ref, before=session_id), "text", None)  # « Précédemment… » (lot 2)
     turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
     _recover_jobs(engine)
     return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets, table,
