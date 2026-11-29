@@ -151,7 +151,10 @@ def touched(parts: list[Part], existing: list[dict[str, Any]]) -> tuple[list[Par
             row = current.get((part.kind, key[0]))
             if row is not None and row.get("corrected"):
                 continue  # PS-6 : aucune génération n'est même lancée pour lui
-            if row is None or row.get("source_hash") != part.source_hash or row.get("status") == "error":
+            # Un média en échec (lot 2) n'est pas une erreur de texte : le texte est bon, rien à redemander au modèle ;
+            # l'élément attend une modification de la scène ou une regénération demandée par le créateur.
+            text_error = row is not None and row.get("status") == "error" and not (row.get("media") or {}).get("error")
+            if row is None or row.get("source_hash") != part.source_hash or text_error:
                 part.todo.append(key)
     retire = [{"kind": kind, "key": key} for (kind, key), row in sorted(current.items())
               if (kind, key) not in planned and not row.get("corrected")]

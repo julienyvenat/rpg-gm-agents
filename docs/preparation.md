@@ -19,8 +19,40 @@ passage ; `--scene universe/x:scene/y` prépare une scène précise. Jamais pend
 | Scène | `narration` (`main`), `image` (`main`, prompt anglais), `music` (`main` : humeur + requête de banque de sons), `npc_line` (`<pnj>#1`, `<pnj>#2` par PNJ présent), `waiting_text` (`1` à `3`) |
 | Univers | `waiting_text` (`1` à `8`), stock de secours (PS-7) |
 
-Narration, répliques et textes d'attente sont `ready`. Image et musique restent `in_progress` : le fichier viendra de
-rpg-media (lot 2 : génération, banques de sons).
+Narration, répliques et textes d'attente sont `ready`. Image et musique restent `in_progress` jusqu'à leur fichier de
+rpg-media (voir « Médias » ci-dessous).
+
+## Médias (lot 2)
+
+Avec `GM_AGENTS_PREPARER_MEDIA=on`, l'agent demande ensuite à rpg-media le fichier de chaque élément, toujours sans
+action du créateur (PS-2, PS-4) ; code : `rpg_gm_agents/agents/prepared_media.py`, tests :
+`tests/test_preparer_media.py` (faux media au contrat de `docs/preparation.md` de rpg-media).
+
+| Élément | Demande à rpg-media | Réglage |
+| --- | --- | --- |
+| `narration` | voix (`generate_speech`) | `GM_AGENTS_PREPARER_SPEECH_PROVIDER` (`default` = Piper), `_SPEECH_FORMAT` (`wav`), `_NARRATOR_VOICE` |
+| `npc_line` | voix, la même pour un PNJ d'une scène à l'autre | `GM_AGENTS_PREPARER_NPC_VOICES` (liste ; vide = voix du narrateur) |
+| `image` | image de scène 1536×1024 (`generate_image`) | `GM_AGENTS_PREPARER_IMAGE_PROVIDER` (`openrouter-image`) |
+| `music` | son de banque (`generate_sound`) : source, licence et attribution gardées, `origin: sound_bank` | `GM_AGENTS_PREPARER_SOUND_PROVIDER` (`default`) |
+| `waiting_text` | aucune (texte en v1) | |
+
+- **Autorité** : outils `prepare_*`, `get_prepared_job`, `get_prepared_asset` (mêmes outils MCP de media), jeton de
+  service avec `media:prepare`, sans campagne, `universe_ref: codex:<univers>`. Le hub doit accorder ce scope à
+  `gm-agents` (`"rpg-media": ["media:read", "media:generate", "media:prepare"]`).
+- **Suivi** dans le champ `media` de l'élément : `input` (empreinte de la demande), `job`, puis `assets` ou `error`.
+  Une demande inchangée n'est jamais renvoyée ; un texte, un prompt, une requête ou une voix qui change refait le seul
+  média touché. Tant qu'un média tourne, l'élément est `in_progress` et la demande du codex repasse en fin de file
+  (`request_revision: 0`) : le passage suivant relit les jobs, **sans** nouvel appel au modèle.
+- **Corrigé à la main** (PS-6) : aucun média n'est demandé pour lui, même sa voix.
+- **Échecs** : `hub_unavailable`, `worker_interrupted` ou une limite de débit sont retentés au passage suivant ; tout autre
+  échec (refus de media, fournisseur non configuré, `sound_not_found`…) met l'élément `error` (« à revoir »), en gardant
+  son texte : la scène reste jouable et la demande est traitée. Ce texte n'est pas redemandé au modèle : seule une
+  modification de la scène (empreinte changée) ou une regénération demandée par le créateur relance l'élément.
+- **Coût** : `openrouter-image` n'accepte que les modèles gratuits approuvés et le budget de media (0 EUR par défaut) ;
+  sans modèle gratuit configuré, l'image passe « à revoir ». Le fournisseur local d'images (CDC Identité des PNJ) le
+  remplacera.
+- Voix Qwen3-TTS des PNJ : à brancher quand le fournisseur local de media existera (CDC Identité des PNJ) ; d'ici là,
+  Piper en repli (décision de Julien du 28/11/2026).
 
 ## Repréparation partielle (PS-3) et corrections (PS-6)
 

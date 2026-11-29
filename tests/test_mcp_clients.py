@@ -550,10 +550,10 @@ def test_catalog_matches_real_mcp_servers(service):
     for d in CATALOG:
         if d.service != service or d.planned:
             continue
-        assert d.name in real, f"{service}:{d.name} absent du serveur"
+        assert d.mcp_name in real, f"{service}:{d.mcp_name} absent du serveur"
         sent = set(d.parameters["properties"]) | set(d.inject)
-        assert sent <= real[d.name], f"{d.name}: arguments inconnus {sent - real[d.name]}"
-        assert set(d.parameters["required"]) <= real[d.name]
+        assert sent <= real[d.mcp_name], f"{d.name}: arguments inconnus {sent - real[d.mcp_name]}"
+        assert set(d.parameters["required"]) <= real[d.mcp_name]
     # un outil « prévu » doit vraiment manquer : sinon il faut le passer en disponible
     for d in CATALOG:
         if d.service == service and d.planned:

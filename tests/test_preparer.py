@@ -111,8 +111,9 @@ class FakeCodex:
                 report["skipped_corrected"].append(ident)
                 continue
             fields = {name: value.get(name) for name in ("position", "npc_id", "text", "data", "media", "status", "error_code",
-                                                         "source_hash")}
+                                                         "source_hash", "license")}
             fields["data"] = fields["data"] or {}
+            fields["origin"] = value.get("origin") or "generated"
             if row is not None and all(row.get(name) == child for name, child in fields.items()):
                 report["unchanged"].append(ident)
                 continue
