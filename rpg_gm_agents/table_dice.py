@@ -238,7 +238,10 @@ class TableDice:
             return {'status': None, 'reason': 'no_table_binding'}
         body = dict(body)
         if tool in ('check_zone', 'place_zone'):
-            key = json.dumps({k: body.get(k) for k in ('user', 'spell', 'label', 'hidden')}, sort_keys=True, ensure_ascii=False)
+            # The same zone in one turn (check, then place) shares its id; two zones placed elsewhere never do.
+            where = (body.get('template') or {}).get('origin') if isinstance(body.get('template'), dict) else None
+            key = json.dumps({k: body.get(k) for k in ('user', 'spell', 'label', 'hidden')} | {'origin': where},
+                             sort_keys=True, ensure_ascii=False)
             body['placement_id'] = str(uuid5(NAMESPACE_URL, f'rpg-table-zone-placement:{table_id}:{turn_id}:{key}'))
         if tool == 'check_zone':
             return zone_check(await self.call(tool, {'session_id': table_id, **body}, write=True))

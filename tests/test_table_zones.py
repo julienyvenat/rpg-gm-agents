@@ -136,3 +136,12 @@ def test_a_human_gm_consultation_cannot_change_zones():
     assert not [t for t, _ in backend.calls if t != 'get_table_state']
     # Reading stays allowed: the human GM's consultation may see the zones.
     assert call(registry, 'narrator', 'list_zones', {}, consult).data == {'items': []}
+
+
+def test_two_traps_placed_in_one_turn_get_their_own_placement():
+    backend, registry, _ = setup()
+    for x in (2, 9):
+        call(registry, 'arbiter', 'place_zone', {'template': {'shape': 'sphere', 'size_feet': 5, 'origin': {'x': x, 'y': 2}},
+                                                 'hidden': True, 'effect': {'triggers': ['enter']}})
+    placements = [a['placement_id'] for t, a in backend.calls if t == 'place_zone']
+    assert len(set(placements)) == 2
