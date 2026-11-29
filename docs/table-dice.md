@@ -116,3 +116,31 @@ applique les effets.
 Vérification : `tests/test_table_rules.py` (double de table, modèle scripté) et `tests/test_rules_engine_real.py`
 (vrais hub, rules, characters, codex, media et table ; l'arbitre scripté lance un jet de sauvegarde, pose un état,
 voit un sort non traduit renvoyé au MJ et le tranche ; la console de l'hôte le liste).
+
+## États sur les jetons (lot 5)
+
+Source : CDC « États sur les jetons » v1.0, ET-15. Le MJ IA pose, révèle et retire des états par les mêmes routes que
+le MJ humain. rpg-rules décide de la sauvegarde, des immunités, du cumul et de ce qui prend fin (ET-0, ET-2) : le
+modèle ne décide d'aucun effet.
+
+| Outil local | Rôles | Outil de la table | Effet |
+| --- | --- | --- | --- |
+| `list_conditions` | arbitre, narrateur | `list_conditions` | États du système de règles : id, nom, effets et fins (bornés) |
+| `pose_condition` | arbitre, narrateur | `pose_condition` | Pose un état : `target`, `condition`, `source`, `save {ability, dc}`, `end_triggers`, `level`, `visibility` (`known`/`hidden`) |
+| `remove_condition` | arbitre, narrateur | `remove_condition` | Retire un état (`token_id`, `instance`), ses états inclus suivent la règle |
+| `reveal_condition` | narrateur | `reveal_condition` | Révèle un état caché aux joueurs |
+| `end_concentration` | arbitre, narrateur | `end_concentration` | Concentration rompue : rpg-rules retire les états qui en dépendent |
+| `list_due_conditions` | arbitre, narrateur | `list_due_conditions` | États d'une heure ou plus dont la durée est écoulée : le MJ IA décide |
+
+- Les écritures sont refusées en consultation d'un MJ humain (vue MJ) : c'est lui qui agit à la table.
+- `operation_id` dérivé du tour et de la demande, comme `resolve_rules` : un tour rejoué ne pose rien deux fois.
+- Le résumé d'une résolution porte `notices` : ce que les états ont changé sur chaque jet, tel que la table l'a dit
+  aux joueurs (« Désavantage appliqué : Empoisonné »). `advance_game_clock` renvoie aussi `ended` (repos) et `due`.
+- **Notification des durées (ET-9)** : à chaque tour, les faits de scène (`table_combat.scene_facts`) listent les
+  états des jetons publics non cachés et les durées d'une heure ou plus écoulées, avec leur `token_id` et leur
+  `instance`, pour que le MJ IA décide et en tienne compte dans sa narration. Une durée écoulée secrète (état caché ou
+  jeton caché) n'y est que comptée, jamais nommée : le MJ IA la lit avec `list_due_conditions` (`hidden: true`).
+- Un tour rejoué après un changement de version de la table rend le reçu enregistré (même opération, même commande).
+
+Vérification : `tests/test_table_conditions.py` (pose et retrait une seule fois par tour, refus en consultation,
+durées écoulées dans les outils et les faits de scène, modèle scripté qui retire un état échu).
