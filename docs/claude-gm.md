@@ -19,12 +19,15 @@ dans `rpg-table/docs/claude-gm.md`.
 | `gm_send_note` | `claude_send_note` | Note entre Claude MJ, jamais montrée aux joueurs (CM-19, YVE-72) |
 | `gm_pose_condition`, `gm_remove_condition` | `get_table_state` + `pose_condition` / `remove_condition` | États sur les pions ; la table tire la sauvegarde (CM-4, YVE-73) |
 | `gm_place_zone`, `gm_apply_zone`, `gm_end_zone`, `gm_reveal_zone` | `place_zone`, `apply_zone` (versionné), `end_zone`, `reveal_zone` | Zones d'effet et pièges cachés (CM-4, YVE-73) |
-| `gm_combat` | `start_combat` / `next_turn` / `end_combat` (versionnés) | Combat : initiative tirée par la table, tour suivant, fin (CM-4, YVE-73) |
+| `gm_combat` | `get_table_state` + `start_combat` / `next_turn` / `end_combat` | Combat : initiative tirée par la table, fin du tour de `from_token_id`, fin (CM-4, YVE-73) |
 
 Les outils d'états, de zones et de combat manquaient au CM-4 : la recette du lot 7 l'a relevé (YVE-73). Ce sont les
 outils MJ de la table, ceux du MJ IA interne, au MJ principal seul. Claude ne fournit jamais de dés (ni `dice`, ni
 `rolls`, ni `manual`). L'opération dérive du membre, de la table, du curseur d'attente et du contenu : une commande
 rejouée n'est appliquée qu'une fois ; une version périmée (`conflict`) est relue une fois avec la même opération.
+Le combat suit le modèle de `gm_set_mode` : la passerelle relit le combat, n'envoie rien quand il n'y a rien à faire
+(`applied: false` : déjà lancé, déjà fini, ou tour de `from_token_id` déjà passé) et dérive l'opération de la version
+lue. Deux tours de suite sont donc deux commandes, et un tour rejoué après une réponse perdue n'en est aucune.
 
 ## Fonctionnement
 

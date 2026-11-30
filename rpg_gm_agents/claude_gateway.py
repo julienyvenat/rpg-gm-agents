@@ -329,9 +329,12 @@ def _fight() -> list[GatewayTool]:
                     "Perception réussi, revealed sinon.",
                     {"zone_id": _ZONE, "reason": {"type": "string", "enum": ["revealed", "discovered"]}}, ("zone_id",)),
         GatewayTool("gm_combat", "gm", f"{LEAD} Mener le combat : action start (token_ids = pions qui y prennent part ; la table "
-                    "tire l'initiative), next (tour suivant) ou end. Passez d'abord la table en mode combat (gm_set_mode).",
+                    "tire l'initiative), next (from_token_id = pion dont le tour se termine, combat.active_token_id de "
+                    "gm_current_state) ou end. Passez d'abord la table en mode combat (gm_set_mode). applied=false : rien à "
+                    "faire (combat déjà lancé ou fini, tour déjà passé), la table est inchangée.",
                     {"action": {"type": "string", "enum": ["start", "next", "end"]},
-                     "token_ids": {"type": "array", "items": _TOKEN, "minItems": 1, "maxItems": 200}}, ("action",)),
+                     "token_ids": {"type": "array", "items": _TOKEN, "minItems": 1, "maxItems": 200},
+                     "from_token_id": _TOKEN}, ("action",)),
     ]
 TOOLS: tuple[GatewayTool, ...] = (
     *_lore("gm_", "gm", GM), *_rules("gm_", "gm", GM),

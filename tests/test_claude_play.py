@@ -20,15 +20,16 @@ PC = "characters:character/11111111-1111-4111-8111-111111111111"
 TABLE_WRITES = {"pose_condition", "remove_condition", "place_zone", "apply_zone", "end_zone", "reveal_zone", "start_combat",
                 "next_turn", "end_combat"}
 GOBLIN = "7b0e7e1e-2f6c-4a8e-9a43-9d8f5d1c0002"
+HERO = "8c0e7e1e-2f6c-4a8e-9a43-9d8f5d1c0003"
 FIGHT = (  # un combat court mené par le Claude principal (CDC §14, critère 2), dans l'ordre
-    ("gm_combat", {"action": "start", "token_ids": [GOBLIN]}),
+    ("gm_combat", {"action": "start", "token_ids": [GOBLIN, HERO]}),
     ("gm_place_zone", {"template": {"shape": "sphere", "size_feet": 10, "origin": {"x": 4, "y": 4}}, "label": "Gaz du piège",
                        "hidden": True, "effect": {"triggers": ["enter"], "save": {"ability": "con", "dc": 12},
                                                   "condition": "condition/poisoned"}}),
     ("gm_reveal_zone", {"zone_id": "zone/z1", "reason": "discovered"}),
     ("gm_pose_condition", {"target": GOBLIN, "condition": "condition/prone", "label": "Renversé par la vague"}),
     ("gm_apply_zone", {"zone_id": "zone/z2", "targets": [GOBLIN]}),
-    ("gm_combat", {"action": "next"}),
+    ("gm_combat", {"action": "next", "from_token_id": GOBLIN}),
     ("gm_remove_condition", {"token_id": GOBLIN, "instance": "prone-1"}),
     ("gm_end_zone", {"zone_id": "zone/z1"}),
     ("gm_combat", {"action": "end"}),
@@ -38,6 +39,7 @@ FIGHT = (  # un combat court mené par le Claude principal (CDC §14, critère 2
 class FakeTable:
     def __init__(self):
         self.calls, self.mode, self.open, self.cursor, self.conflicts = [], "narration", [], 3, 0
+        self.version, self.fight = 3, None
 
     def __call__(self, tool, args, token):
         self.calls.append((tool, dict(args), token))
@@ -59,7 +61,19 @@ class FakeTable:
             self.open.append(item)
             return item
         if tool == "get_table_state":
-            return {"version": 3, "mode": self.mode}
+            return {"version": self.version, "mode": self.mode, "combat": self.fight}
+        if tool in ("start_combat", "next_turn", "end_combat"):
+            if args["expected_version"] != self.version:
+                return ToolResult(False, {"error": {"code": "conflict"}}, "conflict")
+            self.version += 1
+            if tool == "start_combat":
+                self.fight = {"round": 1, "active_token_id": args["token_ids"][0], "order": list(args["token_ids"])}
+            elif tool == "next_turn":
+                order = self.fight["order"]
+                self.fight = dict(self.fight, active_token_id=order[(order.index(self.fight["active_token_id"]) + 1) % len(order)])
+            else:
+                self.fight = None
+            return {"operation_id": args["operation_id"], "version": self.version, "outcome": "applied"}
         if tool == "set_mode":
             self.mode = args["mode"]
             return {"mode": args["mode"], "version": 4}
@@ -216,21 +230,22 @@ def test_the_lead_gm_runs_a_short_fight_with_conditions_and_zones_through_the_ta
     rpc = Rpc(client, GINA)
     for name, arguments in FIGHT:
         failed, body = rpc.call(name, campaign_ref=MINE, **arguments)
-        assert not failed and body["outcome"] == "applied", (name, body)
+        assert not failed and (body.get("outcome") == "applied" or body.get("applied") is True), (name, body)
     sent = [(tool, args) for tool, args, _ in table.calls if tool in TABLE_WRITES]
     assert [tool for tool, _ in sent] == ["start_combat", "place_zone", "reveal_zone", "pose_condition", "apply_zone",
                                           "next_turn", "remove_condition", "end_zone", "end_combat"]
     assert all(args["session_id"] == SESSION and args["operation_id"] for _, args in sent)
-    versioned = {"start_combat", "pose_condition", "apply_zone", "next_turn", "remove_condition", "end_combat"}
-    assert all(args["expected_version"] == 3 for tool, args in sent if tool in versioned)  # version lue à la table
+    versions = {tool: args["expected_version"] for tool, args in sent if tool in ("pose_condition", "apply_zone", "remove_condition")}
+    assert versions == {"pose_condition": 4, "apply_zone": 4, "remove_condition": 5}  # version lue à la table
+    assert [args["expected_version"] for tool, args in sent if "combat" in tool or tool == "next_turn"] == [3, 4, 5]
     pose = dict(sent[3][1])
-    assert pose | {"operation_id": None} == {"session_id": SESSION, "operation_id": None, "expected_version": 3,
+    assert pose | {"operation_id": None} == {"session_id": SESSION, "operation_id": None, "expected_version": 4,
                                              "target": GOBLIN, "condition": "condition/prone", "label": "Renversé par la vague",
                                              "visibility": "known", "lang": "fr"}
     assert "dice" not in pose and "rolls" not in pose and "manual" not in pose  # jamais de dés fournis par Claude
     zone = sent[1][1]
     assert zone["hidden"] is True and zone["effect"]["condition"] == "condition/poisoned" and zone["placement_id"]
-    assert sent[0][1]["token_ids"] == [GOBLIN] and sent[2][1]["zone_id"] == "zone/z1"
+    assert sent[0][1]["token_ids"] == [GOBLIN, HERO] and sent[2][1]["zone_id"] == "zone/z1"
     assert sent[4][1]["targets"] == [GOBLIN]
     for name in ("gm_pose_condition", "gm_place_zone", "gm_apply_zone", "gm_combat"):
         assert not {"dice", "rolls", "manual"} & set(BY_NAME[name].properties), name
@@ -257,3 +272,24 @@ def test_a_retried_fight_command_is_applied_once_and_a_concurrent_change_is_rere
     assert placed[0]["placement_id"] == placed[1]["placement_id"] and placed[0]["operation_id"] == placed[1]["operation_id"]
     failed, body = rpc.call("gm_combat", campaign_ref=MINE, action="start")
     assert failed and body["error"]["code"] == "validation_error"  # démarrer un combat demande ses pions
+    failed, body = rpc.call("gm_combat", campaign_ref=MINE, action="next")
+    assert failed and body["error"]["code"] == "validation_error"  # finir un tour dit lequel
+
+
+def test_turns_follow_one_another_and_a_replayed_combat_command_is_never_applied_twice(play):
+    """Deux tours de suite sans nouvel appel d'attente avancent deux fois ; rejoués (réponse perdue), ils ne font rien."""
+    client, table = play
+    rpc = Rpc(client, GINA)
+    rpc.call("gm_wait_for_event", campaign_ref=MINE)
+    assert rpc.call("gm_combat", campaign_ref=MINE, action="start", token_ids=[GOBLIN, HERO])[1]["applied"] is True
+    assert rpc.call("gm_combat", campaign_ref=MINE, action="start", token_ids=[GOBLIN, HERO])[1]["applied"] is False
+    assert rpc.call("gm_combat", campaign_ref=MINE, action="next", from_token_id=GOBLIN)[1]["applied"] is True
+    assert rpc.call("gm_combat", campaign_ref=MINE, action="next", from_token_id=HERO)[1]["applied"] is True
+    replay = rpc.call("gm_combat", campaign_ref=MINE, action="next", from_token_id=HERO)[1]  # réponse perdue, rejoué
+    assert replay["applied"] is False and replay["combat"]["active_token_id"] == GOBLIN
+    assert rpc.call("gm_combat", campaign_ref=MINE, action="end")[1]["applied"] is True
+    assert rpc.call("gm_combat", campaign_ref=MINE, action="end")[1]["applied"] is False
+    assert rpc.call("gm_combat", campaign_ref=MINE, action="start", token_ids=[HERO, GOBLIN])[1]["applied"] is True
+    sent = [tool for tool, _, _ in table.calls if tool in ("start_combat", "next_turn", "end_combat")]
+    assert sent == ["start_combat", "next_turn", "next_turn", "end_combat", "start_combat"]
+    assert len({args["operation_id"] for tool, args, _ in table.calls if tool in ("start_combat", "next_turn", "end_combat")}) == 5

@@ -40,7 +40,7 @@ révélez jamais un secret autrement que par la narration d'une découverte.
   `gm_get_rule_entity`, `gm_get_character`.
 - Mener : `gm_narrate` (in_reply_to = actions auxquelles vous répondez, resolves = jets dont vous narrez l'issue, speaker =
   PNJ qui parle), `gm_request_roll`, `gm_set_mode`.
-- Combat, états et zones : `gm_combat` (start avec les pions, next, end), `gm_pose_condition` / `gm_remove_condition`,
+- Combat, états et zones : `gm_combat` (start avec les pions, next avec le pion dont le tour finit, end), `gm_pose_condition` / `gm_remove_condition`,
   `gm_place_zone` puis `gm_apply_zone`, `gm_reveal_zone`, `gm_end_zone`. Un piège se pose en zone cachée (hidden) : il
   reste invisible des joueurs jusqu'à sa découverte. La table tire les sauvegardes.
 - Vos assistants : `gm_send_note` (consigne pour eux) ; leurs propositions arrivent dans `gm_wait_for_event` (`gm_note`).
@@ -73,7 +73,7 @@ narrating a discovery.
 - Read: `gm_search_lore`, `gm_get_location`, `gm_get_npc`, `gm_get_scene`, `gm_search_rules`, `gm_get_rule_section`,
   `gm_get_rule_entity`, `gm_get_character`.
 - Run the game: `gm_narrate` (in_reply_to, resolves, speaker), `gm_request_roll`, `gm_set_mode`.
-- Combat, conditions and zones: `gm_combat` (start with the tokens, next, end), `gm_pose_condition` /
+- Combat, conditions and zones: `gm_combat` (start with the tokens, next with the token whose turn ends, end), `gm_pose_condition` /
   `gm_remove_condition`, `gm_place_zone` then `gm_apply_zone`, `gm_reveal_zone`, `gm_end_zone`. A trap is a hidden zone:
   players never see it until it is discovered. The table rolls the saves.
 - Your assistants: `gm_send_note`; their proposals arrive in `gm_wait_for_event` (`gm_note`). You alone speak to the table.

@@ -294,12 +294,33 @@ class ClaudeTable:
                                   versioned=False)
 
     async def combat(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        """Combat lu sur la table avant chaque commande, comme le mode : démarrer sans combat en cours, finir le tour du pion
+        actif (from_token_id), terminer un combat en cours ; sinon rien n'est envoyé (applied=false). L'opération vient de
+        la version lue : deux tours de suite sont deux commandes, un tour rejoué après une réponse perdue n'en est aucune."""
         action = args["action"]
-        if action == "start":
-            if not args.get("token_ids"):
-                raise PlayRefused("validation_error")
-            return await self.command(ctx, "start_combat", {"token_ids": list(args["token_ids"])}, versioned=True)
-        return await self.command(ctx, "next_turn" if action == "next" else "end_combat", {}, versioned=True)
+        if action == "start" and not args.get("token_ids") or action == "next" and not args.get("from_token_id"):
+            raise PlayRefused("validation_error")
+        session = await self.lead(ctx)
+        tool = {"start": "start_combat", "next": "next_turn", "end": "end_combat"}[action]
+        body = {"token_ids": list(args["token_ids"])} if action == "start" else {}
+        for attempt in range(2):
+            state = await self.call("get_table_state", {"session_id": session})
+            version, fight = state.get("version"), state.get("combat")
+            if type(version) is not int or version < 1:
+                raise UpstreamUnavailable(reason="table_state_invalid")
+            done = bool(fight) if action == "start" else not fight or (
+                action == "next" and fight.get("active_token_id") != args["from_token_id"])
+            if done:
+                return {"applied": False, "combat": fight}
+            operation = str(uuid5(NAMESPACE_URL, f"claude-{tool}:{ctx.operator_sub}:{session}:{version}"))
+            try:
+                data = await self.call(tool, {"session_id": session, "operation_id": operation, "expected_version": version,
+                                              **body}, timeout=30.0)
+                return {"applied": True, **data}
+            except PlayRefused as refusal:
+                if refusal.reason != "conflict" or attempt:
+                    raise
+        raise UpstreamUnavailable(reason="table_unavailable")
 
     def log(self, ctx: PlayContext, tool: str, arguments: dict[str, Any], code: str) -> None:
         """CM-12 : chaque lecture de Claude part aussi au journal de la console de l'hôte, sans retarder Claude."""
