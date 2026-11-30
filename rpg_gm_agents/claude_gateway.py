@@ -279,6 +279,59 @@ def _play() -> list[GatewayTool]:
         GatewayTool("gm_write_summary", "gm", f"{LEAD} Écrire le résumé de la session dans le journal (fin de session ou avant de "
                     "passer la main) : il sera relu par gm_session_summary. Réservé au MJ, jamais montré aux joueurs.",
                     {"text": _TEXT}, ("text",)),
+        *_fight(),
+    ]
+
+
+_TOKEN = {"type": "string", "minLength": 1, "maxLength": 200}
+_ZONE = {"type": "string", "minLength": 1, "maxLength": 64}
+
+
+def _fight() -> list[GatewayTool]:
+    """États, zones d'effet et combat (CM-4, lot 7) : les outils MJ de la table, au MJ principal seul. La table et rpg-rules
+    tirent les sauvegardes et appliquent les effets ; Claude ne fournit jamais de dés (CM-7)."""
+    return [
+        GatewayTool("gm_pose_condition", "gm", f"{LEAD} Poser un état sur un pion (joueur, PNJ ou monstre) : condition = id des "
+                    "règles (condition/prone, condition/poisoned… voir gm_get_rule_entity type condition), target = pion "
+                    "(gm_current_state) ou characters:character/…, source = pion qui le pose. save {ability, dc} : la table "
+                    "tire la sauvegarde de la cible, rpg-rules décide. visibility hidden : MJ seul, jamais envoyé aux joueurs. "
+                    "Ne citez jamais le DD dans la narration.",
+                    {"target": _TOKEN, "condition": {"type": "string", "pattern": r"^condition/[a-z0-9-]{1,60}$"},
+                     "source": _TOKEN, "label": {"type": "string", "maxLength": 120},
+                     "level": {"type": "integer", "minimum": 1, "maximum": 10},
+                     "save": {"type": "object", "properties": {"ability": {"type": "string", "maxLength": 12},
+                                                               "dc": {"type": "integer", "minimum": 0, "maximum": 60}},
+                              "required": ["ability", "dc"], "additionalProperties": False},
+                     "visibility": {"type": "string", "enum": ["known", "hidden"]}}, ("target", "condition")),
+        GatewayTool("gm_remove_condition", "gm", f"{LEAD} Retirer un état d'un pion (instance = clé de l'état dans "
+                    "gm_current_state) ; rpg-rules retire aussi les états qu'il entraînait.",
+                    {"token_id": _TOKEN, "instance": {"type": "string", "minLength": 1, "maxLength": 120}},
+                    ("token_id", "instance")),
+        GatewayTool("gm_place_zone", "gm", f"{LEAD} Placer une zone d'effet sur la carte : template = {{shape (sphere, cone, line, "
+                    "cube, cylinder, emanation), size_feet, width_feet?, origin {x, y} en cases, direction {x, y} pour "
+                    "cone/line/cube}. Sort : spell + user (pion du lanceur), puis gm_apply_zone avec les cibles touchées. "
+                    "Sans sort (souffle, piège) : effect = {triggers [enter|turn_start|turn_end], save {ability, dc, "
+                    "on_success none|half}, damage [{dice, damage_type}] ou condition, single_use}. hidden=true : piège caché, "
+                    "jamais montré aux joueurs avant gm_reveal_zone ou sa découverte.",
+                    {"template": {"type": "object"}, "user": _TOKEN, "spell": {"type": "string", "maxLength": 120},
+                     "slot_level": {"type": "integer", "minimum": 0, "maximum": 20},
+                     "range_feet": {"type": "number", "minimum": 0, "maximum": 100000},
+                     "label": {"type": "string", "maxLength": 120}, "hidden": {"type": "boolean"},
+                     "effect": {"type": "object"}}, ("template",)),
+        GatewayTool("gm_apply_zone", "gm", f"{LEAD} Appliquer une zone en attente (zone_id rendu par gm_place_zone) aux pions "
+                    "réellement touchés (targets) : rpg-rules résout l'effet, la table tire les sauvegardes. "
+                    "needs=confirmation : renvoyer avec confirm_consumption=true.",
+                    {"zone_id": _ZONE, "targets": {"type": "array", "items": _TOKEN, "maxItems": 50},
+                     "confirm_consumption": {"type": "boolean"}}, ("zone_id", "targets")),
+        GatewayTool("gm_end_zone", "gm", f"{LEAD} Mettre fin à une zone durable ou à un piège (dissipé, désarmé).",
+                    {"zone_id": _ZONE}, ("zone_id",)),
+        GatewayTool("gm_reveal_zone", "gm", f"{LEAD} Révéler aux joueurs une zone cachée : reason discovered après un jet de "
+                    "Perception réussi, revealed sinon.",
+                    {"zone_id": _ZONE, "reason": {"type": "string", "enum": ["revealed", "discovered"]}}, ("zone_id",)),
+        GatewayTool("gm_combat", "gm", f"{LEAD} Mener le combat : action start (token_ids = pions qui y prennent part ; la table "
+                    "tire l'initiative), next (tour suivant) ou end. Passez d'abord la table en mode combat (gm_set_mode).",
+                    {"action": {"type": "string", "enum": ["start", "next", "end"]},
+                     "token_ids": {"type": "array", "items": _TOKEN, "minItems": 1, "maxItems": 200}}, ("action",)),
     ]
 TOOLS: tuple[GatewayTool, ...] = (
     *_lore("gm_", "gm", GM), *_rules("gm_", "gm", GM),

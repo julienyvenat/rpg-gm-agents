@@ -1,5 +1,5 @@
 """Outils de jeu de la passerelle « Claude comme MJ » (CDC Claude comme MJ IA, lot 3 : CM-7 à CM-11 ; lot 4 : CM-12 ;
-lot 5 : CM-19, plusieurs Claude MJ).
+lot 5 : CM-19, plusieurs Claude MJ ; lot 7 : états, zones d'effet et combat du CM-4, manquants à la recette).
 
 Le Claude du membre MJ ne touche jamais la table directement : la passerelle relaie ses appels au MCP de rpg-table avec
 le jeton de service de gm-agents et le sujet du membre (`operator_sub`), que la table revérifie (l'hôte l'a désigné dans
@@ -39,8 +39,10 @@ HINTS = {  # consignes rendues à Claude avec les refus de la table (codes stabl
     "claude_not_designated": "L'hôte ne vous a pas confié cette table : il choisit « Claude de <membre> » dans sa console.",
     "no_table_session": "Aucune table de cette campagne ne vous est confiée : demandez à l'hôte de vous choisir comme MJ IA.",
     "claude_operator_not_gm": "Vous n'êtes plus MJ de cette campagne au hub.",
-    "claude_assistant_only": ("Vous êtes MJ assistant : seul le MJ principal parle à la table, demande les jets et change le "
-                              "mode. Proposez-lui par gm_send_note ; il garde le dernier mot."),
+    "claude_assistant_only": ("Vous êtes MJ assistant : seul le MJ principal parle à la table, demande les jets, change le "
+                              "mode, pose les états et les zones et mène le combat. Proposez-lui par gm_send_note ; il garde "
+                              "le dernier mot."),
+    "conflict": "La table a changé pendant l'appel : relisez gm_current_state, puis recommencez si c'est encore utile.",
     "action_not_pending": "Cette action a déjà reçu sa réponse ou a été annulée : ne la narrez pas deux fois.",
     "roll_not_pending": "Ce jet n'attend pas d'issue (pas encore lancé, déjà narré ou annulé).",
     "session_paused": "La partie est en pause : attendez sa reprise (gm_wait_for_event).",
@@ -241,6 +243,64 @@ class ClaudeTable:
                     raise
         raise UpstreamUnavailable(reason="table_unavailable")
 
+    async def command(self, ctx: PlayContext, tool: str, body: dict[str, Any], *, versioned: bool) -> dict[str, Any]:
+        """États, zones et combat (CM-4) par les mêmes outils MCP que le MJ IA interne : la table et rpg-rules tirent les
+        sauvegardes et décident des effets (CM-7). L'opération vient du membre, de la table, du tour et du contenu : rejouée
+        après une coupure, la commande n'est appliquée qu'une fois ; une version périmée est relue une fois."""
+        session = await self.lead(ctx)
+        content = {"body": body, "turn": self.turns.get((ctx.operator_sub, session))}
+        operation = str(uuid5(NAMESPACE_URL, f"claude-{tool}:{ctx.operator_sub}:{session}:{_digest(content)}"))
+        args = {"session_id": session, "operation_id": operation, **body}
+        if tool == "place_zone":  # le même gabarit rejoué garde son identifiant
+            args["placement_id"] = str(uuid5(NAMESPACE_URL, f"claude-zone:{operation}"))
+        for attempt in range(2 if versioned else 1):
+            if versioned:
+                version = (await self.call("get_table_state", {"session_id": session})).get("version")
+                if type(version) is not int or version < 1:
+                    raise UpstreamUnavailable(reason="table_state_invalid")
+                args["expected_version"] = version
+            try:
+                return await self.call(tool, args, timeout=30.0)
+            except PlayRefused as refusal:
+                if refusal.reason != "conflict" or attempt or not versioned:
+                    raise
+        raise UpstreamUnavailable(reason="table_unavailable")
+
+    async def pose_condition(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        body = {"target": args["target"], "condition": args["condition"], "visibility": args.get("visibility", "known"),
+                "lang": ctx.lang}
+        body |= {k: args[k] for k in ("source", "save", "label", "level") if k in args}
+        return await self.command(ctx, "pose_condition", body, versioned=True)
+
+    async def remove_condition(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        return await self.command(ctx, "remove_condition", {"token_id": args["token_id"], "instance": args["instance"],
+                                                            "lang": ctx.lang}, versioned=True)
+
+    async def place_zone(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        body = {"template": args["template"], "hidden": bool(args.get("hidden")), "lang": ctx.lang}
+        body |= {k: args[k] for k in ("user", "spell", "slot_level", "range_feet", "label", "effect") if k in args}
+        return await self.command(ctx, "place_zone", body, versioned=False)
+
+    async def apply_zone(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        body = {"zone_id": args["zone_id"], "targets": list(args["targets"]),
+                "confirm_consumption": bool(args.get("confirm_consumption")), "lang": ctx.lang}
+        return await self.command(ctx, "apply_zone", body, versioned=True)
+
+    async def end_zone(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        return await self.command(ctx, "end_zone", {"zone_id": args["zone_id"]}, versioned=False)
+
+    async def reveal_zone(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        return await self.command(ctx, "reveal_zone", {"zone_id": args["zone_id"], "reason": args.get("reason", "revealed")},
+                                  versioned=False)
+
+    async def combat(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        action = args["action"]
+        if action == "start":
+            if not args.get("token_ids"):
+                raise PlayRefused("validation_error")
+            return await self.command(ctx, "start_combat", {"token_ids": list(args["token_ids"])}, versioned=True)
+        return await self.command(ctx, "next_turn" if action == "next" else "end_combat", {}, versioned=True)
+
     def log(self, ctx: PlayContext, tool: str, arguments: dict[str, Any], code: str) -> None:
         """CM-12 : chaque lecture de Claude part aussi au journal de la console de l'hôte, sans retarder Claude."""
         text = json.dumps(arguments, ensure_ascii=False, sort_keys=True)[:300]
@@ -271,6 +331,13 @@ HANDLERS: dict[str, Handler] = {
     "gm_write_summary": ClaudeTable.write_summary,
     "gm_my_tables": ClaudeTable.my_tables,
     "gm_send_note": ClaudeTable.send_note,
+    "gm_pose_condition": ClaudeTable.pose_condition,
+    "gm_remove_condition": ClaudeTable.remove_condition,
+    "gm_place_zone": ClaudeTable.place_zone,
+    "gm_apply_zone": ClaudeTable.apply_zone,
+    "gm_end_zone": ClaudeTable.end_zone,
+    "gm_reveal_zone": ClaudeTable.reveal_zone,
+    "gm_combat": ClaudeTable.combat,
 }
 
 

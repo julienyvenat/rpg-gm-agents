@@ -1,4 +1,4 @@
-# Passerelle « Claude comme MJ » : outils de jeu (YVE-71, lot 3 ; YVE-72, lots 5 et 6)
+# Passerelle « Claude comme MJ » : outils de jeu (YVE-71, lot 3 ; YVE-72, lots 5 et 6 ; YVE-73, lot 7)
 
 Ce document complète la passerelle unique `/claude/mcp` du lot 2 (`rpg_gm_agents/claude_gateway.py`). Le lot 2 couvre
 l'introspection au hub, le périmètre par campagne, les profils MJ et aide du joueur, et l'interdiction des outils
@@ -17,6 +17,14 @@ dans `rpg-table/docs/claude-gm.md`.
 | `gm_write_summary` | `claude_write_summary` | Résumé de session dans le journal |
 | `gm_my_tables` | `claude_find_sessions` | Tables confiées et rôle : `principal` ou `assistant` ; `connected`, `idle_s` (YVE-72) |
 | `gm_send_note` | `claude_send_note` | Note entre Claude MJ, jamais montrée aux joueurs (CM-19, YVE-72) |
+| `gm_pose_condition`, `gm_remove_condition` | `get_table_state` + `pose_condition` / `remove_condition` | États sur les pions ; la table tire la sauvegarde (CM-4, YVE-73) |
+| `gm_place_zone`, `gm_apply_zone`, `gm_end_zone`, `gm_reveal_zone` | `place_zone`, `apply_zone` (versionné), `end_zone`, `reveal_zone` | Zones d'effet et pièges cachés (CM-4, YVE-73) |
+| `gm_combat` | `start_combat` / `next_turn` / `end_combat` (versionnés) | Combat : initiative tirée par la table, tour suivant, fin (CM-4, YVE-73) |
+
+Les outils d'états, de zones et de combat manquaient au CM-4 : la recette du lot 7 l'a relevé (YVE-73). Ce sont les
+outils MJ de la table, ceux du MJ IA interne, au MJ principal seul. Claude ne fournit jamais de dés (ni `dice`, ni
+`rolls`, ni `manual`). L'opération dérive du membre, de la table, du curseur d'attente et du contenu : une commande
+rejouée n'est appliquée qu'une fois ; une version périmée (`conflict`) est relue une fois avec la même opération.
 
 ## Fonctionnement
 
@@ -49,7 +57,8 @@ dans `rpg-table/docs/claude-gm.md`.
   table.
 - **Assistant.** Il reçoit les outils de lecture, `gm_wait_for_event` (en lecture seule : il ne prend aucune action),
   `gm_current_state`, `gm_session_summary` et `gm_send_note`. La passerelle lui refuse `gm_narrate`, `gm_request_roll`,
-  `gm_set_mode` et `gm_write_summary` (`claude_assistant_only`, avec consigne) sans rien envoyer à la table. La table
+  `gm_set_mode`, `gm_write_summary` et les outils d'états, de zones et de combat (`claude_assistant_only`, avec consigne)
+  sans rien envoyer à la table. La table
   refuse aussi d'elle-même la narration et le résumé d'un assistant.
 - **Notes.** Une note rejouée (coupure) garde son opération, dérivée du membre, de la table, du contenu et du curseur : elle
   n'est envoyée qu'une fois.
