@@ -74,10 +74,11 @@ class Gateway:
 
 
 def awaited(tables: list[dict], idle_after: float, handed: set[str] = frozenset()) -> dict | None:
-    """La table où ce Claude est principal et que personne ne mène : elle vient de lui être confiée (`handed`), ou son
-    principal se tait depuis `idle_after` s (le script démarre après la désignation, ou Claude Code s'est arrêté)."""
+    """La table où ce Claude est principal et que personne ne mène (aucun appel d'attente ouvert) : elle vient de lui être
+    confiée (`handed`), ou son principal se tait depuis `idle_after` s (le script démarre après la désignation, ou
+    Claude Code s'est arrêté)."""
     for table in tables:
-        if table.get("role") == "principal" and table.get("status") == "active":
+        if table.get("role") == "principal" and table.get("status") == "active" and not table.get("connected"):
             idle = table.get("idle_s")
             if table["session_id"] in handed or idle is None or idle >= idle_after:
                 return table

@@ -17,7 +17,8 @@ def crew(play):
     def seat(self, tool, args, token):
         if tool == "claude_find_sessions" and args["operator_sub"] == "user/gina":
             self.calls.append((tool, dict(args), token))
-            return {"items": [{"session_id": SESSION, "status": self.status, "role": self.role, "idle_s": None}]}
+            return {"items": [{"session_id": SESSION, "status": self.status, "role": self.role, "idle_s": None,
+                               "connected": None if self.role == "assistant" else False}]}
         if tool == "claude_send_note":
             self.calls.append((tool, dict(args), token))
             return {"operation_id": args["operation_id"], "event_id": "n1", "seq": 9, "role": self.role}
@@ -59,7 +60,8 @@ def test_the_principal_briefs_its_assistants_and_lists_its_tables(crew):
     failed, body = rpc.call("gm_send_note", campaign_ref=MINE, text="Gère les gobelins au prochain combat.")
     assert not failed and called(table, "claude_send_note")[0]["kind"] == "note"
     failed, body = rpc.call("gm_my_tables", campaign_ref=MINE)
-    assert not failed and body["tables"] == [{"session_id": SESSION, "status": "active", "role": "principal", "idle_s": None}]
+    assert not failed and body["tables"] == [{"session_id": SESSION, "status": "active", "role": "principal", "idle_s": None,
+                                              "connected": False}]
     assert not rpc.call("gm_narrate", campaign_ref=MINE, text="Le vent se lève.")[0]
 
 

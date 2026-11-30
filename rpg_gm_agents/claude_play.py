@@ -165,7 +165,7 @@ class ClaudeTable:
     async def my_tables(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         self.sessions.pop((ctx.campaign_ref, ctx.operator_sub), None)  # relu à chaque fois : une relève change le rôle
         items = await self.tables(ctx)
-        return {"tables": [{k: i.get(k) for k in ("session_id", "status", "role", "idle_s")} for i in items]}
+        return {"tables": [{k: i.get(k) for k in ("session_id", "status", "role", "idle_s", "connected")} for i in items]}
 
     async def send_note(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         """Note entre Claude MJ (CM-19) ; rejouée après une coupure, elle garde son opération et n'est envoyée qu'une fois."""

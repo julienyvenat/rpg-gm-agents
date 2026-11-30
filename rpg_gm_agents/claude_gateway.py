@@ -237,7 +237,8 @@ def _play() -> list[GatewayTool]:
     return [
         GatewayTool("gm_my_tables", "gm", f"{GM} Les tables de cette campagne que l'hôte vous a confiées, avec votre rôle : "
                     "« principal » (vous menez et narrez) ou « assistant » (vous proposez au principal, sans parler à la table). "
-                    "idle_s = secondes depuis le dernier appel du principal. À appeler en premier, et après une relève.", {}),
+                    "connected = un appel d'attente du principal est ouvert ; idle_s = secondes depuis son dernier appel. "
+                    "À appeler en premier, et après une relève.", {}),
         GatewayTool("gm_send_note", "gm", f"{GM} Note entre Claude MJ, jamais montrée aux joueurs (CM-19). Assistant : proposez "
                     "au principal une réplique de PNJ (kind npc, speaker = nom du PNJ), la tactique des monstres (monster) ou "
                     "un point de règle (rules) ; il garde le dernier mot. Principal : une consigne pour vos assistants (note).",

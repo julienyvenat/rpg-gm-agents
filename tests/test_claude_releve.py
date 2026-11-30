@@ -56,7 +56,7 @@ def test_an_assistant_or_a_busy_principal_launches_nothing(watcher):
     def busy(self, tool, args, token):
         answer = original(self, tool, args, token)
         if tool == "claude_find_sessions":
-            answer["items"][0]["idle_s"] = 5  # un Claude mène déjà (appel il y a 5 s)
+            answer["items"][0] |= {"idle_s": 0, "connected": True}  # un Claude mène déjà : il attend en ce moment
         return answer
     table.__class__ = type("Busy", (table.__class__,), {"__call__": busy})
     assert watch.step() is False and texts == []
