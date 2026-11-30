@@ -152,7 +152,7 @@ class Watcher:
 
     def step(self) -> bool:
         """Un passage : rend vrai quand un Claude de relève vient d'être lancé."""
-        tables = self.gateway.tool("gm_my_tables", campaign_ref=self.campaign, lang=self.lang)["tables"]
+        tables = self.gateway.tool("gm_my_tables", campaign_ref=self.campaign, lang=self.lang).get("tables") or []
         leading = {t["session_id"] for t in tables if t.get("role") == "principal"}
         if self.running():
             if self.launches and self.launches[-1] not in leading:
@@ -177,8 +177,14 @@ class Watcher:
         return True
 
     def stop(self) -> None:
+        """Arrête Claude Code et attend sa fin, pour effacer aussitôt la configuration qui porte le jeton."""
         if self.child is not None and self.child.poll() is None:
             self.child.terminate()
+            try:
+                self.child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.child.kill()
+                self.child.wait(timeout=10)
         self.running()
 
 

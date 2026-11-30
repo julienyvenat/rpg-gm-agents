@@ -29,6 +29,9 @@ class Child:
     def terminate(self):
         self.code = -15
 
+    def wait(self, timeout=None):
+        return self.code
+
 
 @pytest.fixture
 def watcher(crew):
@@ -99,6 +102,14 @@ def test_claude_code_gets_the_gateway_alone_with_a_private_config(tmp_path):
     watch = releve.Watcher(None, MINE, None, log=lambda line: None)
     watch.child = child
     assert watch.running() is False and not Path(child.config_path).exists()  # effacée quand Claude Code s'arrête
+    # Arrêt demandé (Ctrl-C, SIGTERM, perte de la main) : on attend sa fin, la configuration est effacée aussitôt.
+    sleeper = tmp_path / "sleeper"
+    sleeper.write_text("#!" + sys.executable + "\nimport sys, time\nsys.stdin.read()\ntime.sleep(60)\n")
+    sleeper.chmod(0o700)
+    watch.child = releve.launch_claude("x", "https://gm-agents.test/claude/mcp", "rpgcp_secret", str(sleeper))
+    path = watch.child.config_path
+    watch.stop()
+    assert watch.child is None and not Path(path).exists()
 
 
 def test_the_script_refuses_to_run_without_a_token_or_https(monkeypatch, capsys):
