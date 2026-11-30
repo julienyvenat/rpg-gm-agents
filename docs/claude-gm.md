@@ -1,4 +1,4 @@
-# Passerelle « Claude comme MJ » : outils de jeu (YVE-71, lot 3)
+# Passerelle « Claude comme MJ » : outils de jeu (YVE-71, lot 3 ; YVE-72, lots 5 et 6)
 
 Ce document complète la passerelle unique `/claude/mcp` du lot 2 (`rpg_gm_agents/claude_gateway.py`). Le lot 2 couvre
 l'introspection au hub, le périmètre par campagne, les profils MJ et aide du joueur, et l'interdiction des outils
@@ -15,6 +15,8 @@ dans `rpg-table/docs/claude-gm.md`.
 | `gm_request_roll` | `list_hidden_rolls` + `hidden_roll` | Jet demandé au joueur (difficulté cachée) ou jet secret tiré par la table (CM-7) |
 | `gm_set_mode` | `get_table_state` + `set_mode` | Narration, exploration ou combat |
 | `gm_write_summary` | `claude_write_summary` | Résumé de session dans le journal |
+| `gm_my_tables` | `claude_find_sessions` | Tables confiées et rôle : `principal` ou `assistant` ; `connected`, `idle_s` (YVE-72) |
+| `gm_send_note` | `claude_send_note` | Note entre Claude MJ, jamais montrée aux joueurs (CM-19, YVE-72) |
 
 ## Fonctionnement
 
@@ -40,10 +42,50 @@ dans `rpg-table/docs/claude-gm.md`.
 - **Configuration.** Il n'y a rien de nouveau : la passerelle utilise `TABLE_MCP_URL`, déjà requis par le MJ IA interne.
   Sans table configurée, les outils de jeu répondent `table_not_configured`.
 
+## Plusieurs Claude MJ (YVE-72, lot 5 : CM-19 à CM-21)
+
+- **Qui est principal.** Le rôle de chaque Claude vient de la table, qui fait foi : l'hôte y choisit le principal et les
+  assistants dans sa console. La passerelle garde la table et le rôle 10 s en cache. `gm_my_tables` relit toujours la
+  table.
+- **Assistant.** Il reçoit les outils de lecture, `gm_wait_for_event` (en lecture seule : il ne prend aucune action),
+  `gm_current_state`, `gm_session_summary` et `gm_send_note`. La passerelle lui refuse `gm_narrate`, `gm_request_roll`,
+  `gm_set_mode` et `gm_write_summary` (`claude_assistant_only`, avec consigne) sans rien envoyer à la table. La table
+  refuse aussi d'elle-même la narration et le résumé d'un assistant.
+- **Notes.** Une note rejouée (coupure) garde son opération, dérivée du membre, de la table, du contenu et du curseur : elle
+  n'est envoyée qu'une fois.
+- **Relève automatique annoncée (CM-21).** Elle est décidée et appliquée par la table : voir
+  `rpg-table/docs/claude-gm.md`. Le Claude écarté reçoit `claude_not_designated` (ou `no_table_session`) : sa consigne
+  lui dit de s'arrêter.
+- **Claude de relève : `scripts/claude_releve.py`.** C'est la décision du 25/11 : une application Claude ne peut pas être
+  réveillée. Le membre lance ce script sur son ordinateur, avec son jeton personnel du hub dans `RPG_CLAUDE_TOKEN`. Le
+  script n'utilise que la bibliothèque standard.
+  - Il appelle `gm_my_tables` toutes les 20 s.
+  - Il lance `claude -p` (Claude Code) dans deux cas, si personne n'attend sur la table pour ce membre
+    (`connected` faux) :
+    - la table vient de lui être confiée ;
+    - ou son principal se tait depuis `--idle` s.
+  - Claude Code reçoit la consigne `mj-principal`, le résumé et l'état courant (CM-10).
+  - La configuration MCP est `--strict-mcp-config` avec la seule passerelle, et `--allowedTools mcp__rpg`. Elle est
+    écrite dans un fichier temporaire en 0600, effacé quand Claude Code s'arrête.
+  - Pas de relance en rafale : `--cooldown`.
+  - Mode d'emploi : [guide-connecter-claude-mj.md](guide-connecter-claude-mj.md).
+
+## Consignes de démarrage et guide (YVE-72, lot 6 : CM-16, CM-17)
+
+- `rpg_gm_agents/claude_consignes.py` : trois versions en français et en anglais, servies comme ressources MCP
+  `rpg://consignes/{mj-principal|mj-assistant|aide-joueur}/{fr|en}`.
+  - Un membre MJ d'au moins une campagne voit les deux consignes MJ. Un joueur voit l'aide du joueur.
+  - Lire une consigne d'un profil que le membre n'a nulle part donne `not_found`.
+  - Chaque version dit le rôle, les outils et les règles : jamais de dés, jamais de difficulté cachée citée, toujours narrer
+    l'issue, laisser la main lors d'une relève.
+- Guide des membres : [guide-connecter-claude-mj.md](guide-connecter-claude-mj.md). Il couvre l'ajout du connecteur, le
+  consentement, le lancement d'une session, les consignes, les assistants, la relève avec le script local et la
+  révocation.
+- Information des joueurs (§15, 25/11) : la table affiche « Le MJ de cette partie est le Claude d'un MJ de la table »
+  (YVE-71). Elle affiche aussi « Changement de MJ » lors d'une relève (YVE-72).
+
 ## Limites connues (lots suivants)
 
-- Le profil « MJ assistant » reçoit les mêmes outils que le MJ principal. La règle « une seule voix narrative »
-  (CM-19) et la relève automatique (CM-21) sont livrées par YVE-72 (lot 5).
 - États, zones, horloge, messages privés et médias (reste de CM-4) : les outils MCP de la table existent pour le MJ IA
   interne. Ils seront exposés à Claude dans un lot suivant.
 
@@ -52,4 +94,12 @@ dans `rpg-table/docs/claude-gm.md`.
 - `tests/test_claude_play.py` : table simulée. Couvre les profils, l'absence de dé, le relais membre et table, le rejeu
   de narration, les refus avec consigne, la déduplication des jets, le mode, l'absence de table et le journal des
   lectures.
-- La chaîne réelle (passerelle → table → hub) est testée dans `rpg-table/tests/test_claude_gm_gateway_real.py`.
+- `tests/test_claude_crew.py` (YVE-72) :
+  - l'assistant suit et propose, sans jamais parler à la table ;
+  - le principal lance une consigne et lit ses tables ;
+  - les trois consignes par profil, avec leur contenu.
+- `tests/test_claude_releve.py` (YVE-72) : le script de relève face à la vraie passerelle en mémoire. Il ne lance rien
+  pour un assistant ou une table déjà menée ; il lance une fois, avec consigne, résumé et état ; il ne relance pas en
+  rafale ; il lance aussitôt une table confiée ; sa configuration est privée ; il refuse de tourner sans jeton ni HTTPS.
+- La chaîne réelle (passerelle → table → hub) est testée dans `rpg-table/tests/test_claude_gm_gateway_real.py`, et pour
+  YVE-72 dans `rpg-table/tests/test_claude_relief_gateway_real.py`.
