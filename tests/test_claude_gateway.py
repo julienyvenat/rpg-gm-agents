@@ -102,7 +102,8 @@ def test_profiles_list_only_the_tools_of_the_member_roles(setup):
     assert player == {"list_my_campaigns"} | {n for n, t in BY_NAME.items() if t.profile == "player"}
     assert gm == {"list_my_campaigns"} | set(BY_NAME)  # MJ ici, joueur ailleurs
     forbidden = ("admin", "account", "translation", "validate", "roll", "dice", "delete", "create", "update", "grant")
-    assert not [name for name in gm if any(word in name for word in forbidden)]
+    # gm_request_roll (lot 3) demande le jet à la table, qui le tire ou le fait lancer au joueur (CM-7, test_claude_play).
+    assert not [name for name in gm - {"gm_request_roll"} if any(word in name for word in forbidden)]
     _, body = Rpc(client, "rpgca_GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG").call("list_my_campaigns")
     campaigns = {c["campaign_ref"]: c for c in body["campaigns"]}
     assert set(campaigns) == {MINE, PLAYED}
