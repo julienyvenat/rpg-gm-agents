@@ -11,6 +11,9 @@ Le Claude d'un membre (son abonnement personnel) ajoute UN connecteur : `<GM_AGE
 - Aucun outil d'administration, aucun jet de dés lancé par Claude (CM-6, CM-7). Lectures : par le registre d'outils du
   service (contexte injecté, traces, filtrage joueur, contrôle d'univers). Outils de jeu du profil MJ (lot 3, CM-9 à
   CM-11) : relayés à la table (claude_play.py), qui fait foi et applique la supervision de l'hôte (lot 4, CM-12 à CM-14).
+- Plusieurs Claude MJ (lot 5, CM-19 à CM-21) : la table dit si ce Claude est principal ou assistant de sa table ;
+  l'assistant suit la partie et propose (`gm_send_note`) sans jamais parler à la table. Consignes de démarrage (lot 6,
+  CM-17) : trois versions servies comme ressources MCP selon les profils du membre (`claude_consignes`).
 - 4e profil « créateur d'univers » (CDC « Créer un univers par chat », lots 1 et 2 ; voir `claude_creator`) : outils
   `creator_*` qui écrivent dans le codex au nom du membre, seulement dans ses univers (créés ou co-créés), et guide de
   création servi comme ressource MCP.
@@ -38,6 +41,7 @@ from starlette.responses import JSONResponse
 
 from rpg_gm_agents.claude_creator import (CREATOR_BY_NAME, CREATOR_TOOLS, INSTRUCTIONS as CREATOR_INSTRUCTIONS, PROMPT,
                                           CreatorError, CreatorProfile, HubCodexTokens, tool_result)
+from rpg_gm_agents import claude_consignes
 from rpg_gm_agents.claude_play import HANDLERS as PLAY, PlayContext, PlayRefused, ClaudeTable, refusal_payload
 from rpg_gm_agents.errors import ConfigError, GMError, UpstreamUnavailable
 from rpg_gm_agents.logging_utils import log_event
@@ -220,6 +224,7 @@ def _rules(prefix: str, profile: str, who: str) -> list[GatewayTool]:
 
 
 GM = "[MJ principal ou assistant]"
+LEAD = "[MJ principal]"
 PLAYER = "[Aide du joueur]"
 _IDS = lambda prefix: {"type": "array", "maxItems": 6, "uniqueItems": True,  # noqa: E731
                        "items": {"type": "string", "pattern": rf"^{prefix}/[0-9a-f-]{{36}}$"}}
@@ -227,8 +232,19 @@ _TEXT = {"type": "string", "minLength": 1, "maxLength": 8000}
 
 
 def _play() -> list[GatewayTool]:
-    """Outils de jeu (lot 3) : la table tire les dés, affiche et lit la narration, garde les actions en attente."""
+    """Outils de jeu (lot 3) : la table tire les dés, affiche et lit la narration, garde les actions en attente. Ceux du
+    MJ principal seul (narrer, jets, mode, résumé) sont refusés à un assistant (lot 5, CM-19)."""
     return [
+        GatewayTool("gm_my_tables", "gm", f"{GM} Les tables de cette campagne que l'hôte vous a confiées, avec votre rôle : "
+                    "« principal » (vous menez et narrez) ou « assistant » (vous proposez au principal, sans parler à la table). "
+                    "connected = un appel d'attente du principal est ouvert ; idle_s = secondes depuis son dernier appel. "
+                    "À appeler en premier, et après une relève.", {}),
+        GatewayTool("gm_send_note", "gm", f"{GM} Note entre Claude MJ, jamais montrée aux joueurs (CM-19). Assistant : proposez "
+                    "au principal une réplique de PNJ (kind npc, speaker = nom du PNJ), la tactique des monstres (monster) ou "
+                    "un point de règle (rules) ; il garde le dernier mot. Principal : une consigne pour vos assistants (note).",
+                    {"text": {"type": "string", "minLength": 1, "maxLength": 2000},
+                     "kind": {"type": "string", "enum": ["npc", "monster", "rules", "note"], "default": "note"},
+                     "speaker": {"type": "string", "minLength": 1, "maxLength": 80}}, ("text",)),
         GatewayTool("gm_wait_for_event", "gm", f"{GM} Attendre le prochain événement de la table (CM-9) : action d'un joueur, "
                     "jet demandé que le joueur vient de lancer, message, intervention de l'hôte. L'appel reste ouvert jusqu'à un "
                     "événement ou au délai (timeout_s, environ 50 s par défaut). À appeler EN BOUCLE pendant toute la partie : "
@@ -242,13 +258,13 @@ def _play() -> list[GatewayTool]:
                     "d'une conversation ou après une coupure.", {}),
         GatewayTool("gm_session_summary", "gm", f"{GM} Résumé de la session (CM-10) : résumés déjà écrits, dernières narrations, "
                     "actions et jets récents, pour reprendre le fil sans dépendre de la mémoire de la conversation.", {}),
-        GatewayTool("gm_narrate", "gm", f"{GM} Narrer à toute la table (CM-11) : le texte s'affiche sur les écrans et la TV le lit "
+        GatewayTool("gm_narrate", "gm", f"{LEAD} Narrer à toute la table (CM-11) : le texte s'affiche sur les écrans et la TV le lit "
                     "à voix haute. in_reply_to = actions des joueurs (action/…) auxquelles vous répondez ; resolves = jets lancés "
                     "(hidden-roll/…) dont vous narrez l'issue. Narrez toujours l'issue d'un jet, JAMAIS sa difficulté (aucun DD, "
                     "seuil ou nombre à battre : refusé). speaker = nom du PNJ qui parle, pour une réplique. Un seul MJ narre.",
                     {"text": _TEXT, "speaker": {"type": "string", "minLength": 1, "maxLength": 80},
                      "in_reply_to": _IDS("action"), "resolves": _IDS("hidden-roll")}, ("text",)),
-        GatewayTool("gm_request_roll", "gm", f"{GM} Demander un jet à la table (CM-7) : vous ne lancez JAMAIS les dés. Jet demandé "
+        GatewayTool("gm_request_roll", "gm", f"{LEAD} Demander un jet à la table (CM-7) : vous ne lancez JAMAIS les dés. Jet demandé "
                     "à un joueur (character_ref, difficulty cachée obligatoire) : son téléphone affiche la demande, il lance, "
                     "gm_wait_for_event vous apporte le total et l'issue. Jet secret du MJ (secret=true, sans joueur) : la table "
                     "le tire aussitôt, seul le MJ le voit. label = type de jet montré au joueur (« Perception »).",
@@ -257,10 +273,10 @@ def _play() -> list[GatewayTool]:
                                     "maxLength": 64},
                      "label": {"type": "string", "maxLength": 120}, "difficulty": {"type": "integer", "minimum": 0, "maximum": 60},
                      "reason": {"type": "string", "maxLength": 200}, "secret": {"type": "boolean"}}, ("expression", "label")),
-        GatewayTool("gm_set_mode", "gm", f"{GM} Changer ce qu'affichent tous les écrans : narration, exploration (carte, brouillard) "
+        GatewayTool("gm_set_mode", "gm", f"{LEAD} Changer ce qu'affichent tous les écrans : narration, exploration (carte, brouillard) "
                     "ou combat (battlemap, initiative). Une fois, quand la scène change vraiment.",
                     {"mode": {"type": "string", "enum": ["narration", "exploration", "combat"]}}, ("mode",)),
-        GatewayTool("gm_write_summary", "gm", f"{GM} Écrire le résumé de la session dans le journal (fin de session ou avant de "
+        GatewayTool("gm_write_summary", "gm", f"{LEAD} Écrire le résumé de la session dans le journal (fin de session ou avant de "
                     "passer la main) : il sera relu par gm_session_summary. Réservé au MJ, jamais montré aux joueurs.",
                     {"text": _TEXT}, ("text",)),
     ]
@@ -287,6 +303,8 @@ INSTRUCTIONS = (
     "gm_wait_for_event en boucle ; répondez aux actions par gm_narrate, demandez les jets par gm_request_roll. Profil aide du "
     "joueur (outils player_*) : seulement ce que voit le joueur ; répondre sur la fiche, les règles et ce que le personnage "
     "sait, sans jamais proposer ni jouer une action. Ne lancez jamais de dés vous-même ; ne citez jamais une difficulté cachée. "
+    "Plusieurs Claude MJ : gm_my_tables dit si vous êtes principal (seule voix narrative) ou assistant (vous proposez par "
+    "gm_send_note, sans parler à la table). Consignes de démarrage complètes : ressources rpg://consignes/… "
     + CREATOR_INSTRUCTIONS)
 
 
@@ -372,8 +390,13 @@ class ClaudeGateway:
             tools += [types.Tool(name=t.name, description=t.description, input_schema=t.schema()) for t in CREATOR_TOOLS]
         return types.ListToolsResult(tools=tools)
 
+    def _profiles(self, ctx) -> set[str]:
+        principal = self._principal(ctx)
+        return {g.profile for g in principal.campaigns.values()} if principal else set()
+
     async def list_resources(self, ctx, params) -> types.ListResourcesResult:
-        return types.ListResourcesResult(resources=self.creator.resources() if self._creator(ctx) else [])
+        consignes = claude_consignes.resources(self._profiles(ctx))  # CM-17 : selon les profils du membre
+        return types.ListResourcesResult(resources=consignes + (self.creator.resources() if self._creator(ctx) else []))
 
     async def list_resource_templates(self, ctx, params) -> types.ListResourceTemplatesResult:
         return types.ListResourceTemplatesResult(resource_templates=self.creator.templates() if self._creator(ctx) else [])
@@ -384,6 +407,10 @@ class ClaudeGateway:
         rid = str(uuid.uuid4())
         code = "ok"
         try:
+            text = claude_consignes.read(uri, self._profiles(ctx)) if uri.startswith(claude_consignes.BASE_URI + "/") else None
+            if text is not None:
+                return types.ReadResourceResult(contents=[types.TextResourceContents(uri=uri, mime_type="text/markdown",
+                                                                                     text=text)])
             if self._creator(ctx) is None:
                 raise CreatorError({"code": "not_found"})
             text = await self.creator.read(ctx.request.state.claude_token, uri, rid)
