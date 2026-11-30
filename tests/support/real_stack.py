@@ -88,15 +88,20 @@ class Stack:
 
     # ---- hub ----
     def _start_hub(self) -> None:
-        deps = self.tmp / "hubdeps"
-        deps.mkdir()
-        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--target", str(deps), "argon2-cffi",
-                            "alembic", "psycopg[binary]"], capture_output=True)
-        if r.returncode != 0:
-            raise StackUnavailable("dépendances du hub indisponibles (réseau ?)")
+        python, path = sys.executable, [str(ROOT / "rpg-hub")]
+        if sibling_python("hub").exists():  # venv du hub : ses propres dépendances, sans installation
+            python = str(sibling_python("hub"))
+        else:
+            deps = self.tmp / "hubdeps"
+            deps.mkdir()
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--target", str(deps), "argon2-cffi",
+                                "alembic", "psycopg[binary]"], capture_output=True)
+            if r.returncode != 0:
+                raise StackUnavailable("dépendances du hub indisponibles (réseau ?)")
+            path.append(str(deps))
         (self.tmp / "hub").mkdir()
-        env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT / "rpg-hub"), str(deps)]))
-        proc = subprocess.Popen([sys.executable, str(SUPPORT / "world_hub.py"), str(self.tmp / "hub"),
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(path))
+        proc = subprocess.Popen([python, str(SUPPORT / "world_hub.py"), str(self.tmp / "hub"),
                                  str(self.tmp / "members")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, cwd=str(self.tmp / "hub"), env=env)
         self.procs["hub"] = proc

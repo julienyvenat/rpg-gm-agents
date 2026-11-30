@@ -15,6 +15,10 @@ Les contextes publics de Table alimentent maintenant le narrateur, avec une
 relecture après effets/démarrage du combat, sans noms ni identifiants cachés.
 
 
+`tests/test_creator_real.py` utilise la même pile pour le profil « créateur d'univers » de la passerelle Claude (voir
+[creator-profile.md](creator-profile.md)). Lancez-le avec `GM_AGENTS_CODEX_SRC=<chemin de rpg-codex>` pour tester des sources
+du codex non installées.
+
 `tests/test_real_services.py` joue un tour IA complet contre les vrais serveurs MCP de rpg-rules, rpg-characters, rpg-codex et
 rpg-media, avec les jetons du vrai rpg-hub. **Seul le modèle de langage est scripté** (fournisseur `fake`) ; le monde est réel.
 
@@ -37,7 +41,7 @@ un dossier temporaire (rien n'est écrit dans les dépôts frères) :
 
 | Service | Lancement | Remarque |
 | --- | --- | --- |
-| hub | `tests/support/world_hub.py` (Python de gm-agents + sources du hub) | vrai émetteur de jetons ; campagne `campaign/<uuid>`, MJ `admin`, joueur `alice`, client `gm-agents` (grants : `rules:read`, `codex:read`, `characters:read/state`, `media:read/generate`) |
+| hub | `tests/support/world_hub.py` (venv du hub s'il existe, sinon Python de gm-agents + dépendances installées ; sources du hub) | vrai émetteur de jetons ; campagne `campaign/<uuid>`, MJ `admin`, joueur `alice`, client `gm-agents` (grants : `rules:read`, `codex:read`, `characters:read/state`, `media:read/generate`) |
 | rules | `rpg_rules.cli serve` | sans authentification (référentiel public) |
 | codex | `rpg_codex.cli migrate` puis `serve`, `index-worker` | dev, SQLite, JWKS du hub |
 | characters | `rpg_characters.cli serve` | dev, JWKS du hub, appartenance via le hub |

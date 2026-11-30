@@ -42,7 +42,17 @@ def parse_call_result(result: Any) -> ToolResult:
         if code is None and "Unknown tool" in json.dumps(data) + " ".join(
                 getattr(c, "text", "") or "" for c in result.content):
             code = "tool_not_found"  # le serveur ne publie pas cet outil (catalogue en avance ou en retard)
-        return ToolResult(False, {"error": {"code": code or "internal_error"}}, code or "internal_error")
+        out: dict[str, Any] = {"code": code or "internal_error"}
+        details = err.get("details") if isinstance(err, dict) else None
+        if isinstance(details, list) and details:
+            # Détails d'une écriture refusée (chemin, problème, correction), bâtis par le service sans valeur fournie :
+            # seulement des chaînes et des entiers courts, bornés.
+            out["details"] = [{k: v if isinstance(v, int) and not isinstance(v, bool) else str(v)[:300]
+                               for k, v in list(d.items())[:8] if isinstance(k, str) and isinstance(v, (str, int))}
+                              for d in details[:20] if isinstance(d, dict)]
+            if isinstance(err.get("message"), str):
+                out["message"] = err["message"][:300]
+        return ToolResult(False, {"error": out}, code or "internal_error")
     return ToolResult(True, data)
 
 

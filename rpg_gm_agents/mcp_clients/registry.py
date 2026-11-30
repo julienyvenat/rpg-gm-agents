@@ -27,6 +27,7 @@ CHARACTER_MUTATIONS = frozenset({"apply_damage", "heal", "spend_slot", "add_cond
 LLM_ROLES = ("router", "arbiter", "narrator", "director", "architect")
 # Passerelle « Claude comme MJ » (claude_gateway) : le Claude d'un membre appelle ces outils, jamais un modèle du service.
 CLAUDE = ("claude_gm", "claude_player")
+CREATOR = "claude_creator"  # profil « créateur d'univers » : écrit dans le codex avec le jeton du MEMBRE, jamais du service
 MAX_RESULT_CHARS = 12_000
 MAX_ATTRIBUTION_CHARS = 1_500
 MAX_TRACES = 10_000
@@ -203,6 +204,11 @@ _PAGE = {"limit": {"type": "integer", "minimum": 1, "maximum": 50}, "offset": {"
 _RULES_INJECT = {"edition": "edition_id", "lang": "lang"}
 _CODEX_INJECT = {"universe_id": "codex_universe_id", "campaign_ref": "campaign_ref", "lang": "lang"}
 _CODEX_WRITE_INJECT = {"universe_id": "codex_universe_id", "campaign_ref": "campaign_ref"}
+_CREATOR_INJECT = {"universe_id": "codex_universe_id"}  # l'univers de l'appel, pour lequel le jeton du membre est limité
+_CONV = {"conversation_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$"}}
+_OBJ = {"type": "object"}
+_REV = {"type": "integer", "minimum": 1}
+_LANG = {"type": "string", "enum": ["en", "fr"]}
 _ARB = ("arbiter",)
 _HUB_INJECT = {"ident": "hub_campaign_id"}
 _MEMORY_KINDS = ["fact", "npc", "promise", "lead", "place_visited", "place_missed", "summary"]
@@ -210,7 +216,7 @@ _MEMORY_STATUS = {"type": "string", "enum": ["open", "closed"]}
 
 CATALOG: tuple[ToolDef, ...] = (
     ToolDef("list_editions", "rules", "rules:read", "List the rules editions with their attribution.",
-            _obj({}), ("arbiter", "architect"), {"lang": "lang"}),
+            _obj({}), ("arbiter", "architect", CREATOR), {"lang": "lang"}),
     ToolDef("list_entity_types", "rules", "rules:read",
             "List entity types and their declared filters; call before query_entities.",
             _obj({}), ("arbiter", "architect"), _RULES_INJECT),
@@ -338,10 +344,46 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"scenario_id": _S, **_PAGE}, ["scenario_id"]), (ENGINE,), _CODEX_INJECT),
     # Écriture codex : toujours au nom de l'UTILISATEUR (spec §8.1), jamais avec les droits du service.
     ToolDef("create_entity", "codex", "codex:write", "Create a codex entity (publication of a reviewed draft).",
-            _obj({"entity": {"type": "object"}}, ["entity"]), (ENGINE,), _CODEX_WRITE_INJECT, user_token=True),
+            _obj({"entity": {"type": "object"}, **_CONV}, ["entity"]), (ENGINE, CREATOR), _CODEX_WRITE_INJECT,
+            user_token=True),
     ToolDef("update_entity", "codex", "codex:write", "Update a codex entity (links of a published draft).",
-            _obj({"entity_id": _S, "patch": {"type": "object"}}, ["entity_id", "patch"]), (ENGINE,),
+            _obj({"entity_id": _S, "patch": {"type": "object"}, **_CONV}, ["entity_id", "patch"]), (ENGINE, CREATOR),
             _CODEX_WRITE_INJECT, user_token=True),
+    # Profil « créateur d'univers » de la passerelle Claude (CDC « Créer un univers par chat », lot 1) : outils
+    # d'écriture du codex (lot 0), au nom du membre, avec un jeton du hub limité à l'univers de l'appel.
+    ToolDef("get_authoring_schema", "codex", "codex:read", "Codex writing schemas and conventions.", _obj({}),
+            (CREATOR,), {}, user_token=True),
+    ToolDef("list_my_universes", "codex", "codex:read", "Universes the member created or co-creates.",
+            _obj({"lang": _LANG}), (CREATOR,), {}, user_token=True),
+    ToolDef("create_universe", "codex", "codex:write", "Create a universe owned by the member.",
+            _obj({"name": _OBJ, "edition_id": _S, "description": _OBJ, **_CONV}, ["name", "edition_id"]),
+            (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("get_universe", "codex", "codex:read", "Read a universe with its revision.",
+            _obj({"lang": _LANG, "bilingual": {"type": "boolean"}}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("update_universe", "codex", "codex:write", "Update name, description or edition of a universe.",
+            _obj({"patch": _OBJ, **_CONV}, ["patch"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("list_entities", "codex", "codex:read", "List universe elements by type or tag.",
+            _obj({"types": {"type": "array", "items": _S, "maxItems": 20}, "tags": {"type": "array", "items": _S,
+                  "maxItems": 20}, "lang": _LANG, "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                  "offset": {"type": "integer", "minimum": 0}}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("codex_get_entity", "codex", "codex:read", "Read an element with its revision.",
+            _obj({"entity_id": _S, "lang": _LANG, "bilingual": {"type": "boolean"}}, ["entity_id"]), (CREATOR,),
+            _CREATOR_INJECT, user_token=True, remote="get_entity"),
+    ToolDef("delete_entity", "codex", "codex:write", "Delete an element.",
+            _obj({"entity_id": _S, "expected_revision": _REV}, ["entity_id", "expected_revision"]), (CREATOR,),
+            _CREATOR_INJECT, user_token=True),
+    ToolDef("create_relation", "codex", "codex:write", "Create a relation between two elements.",
+            _obj({"relation": _OBJ, **_CONV}, ["relation"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("update_relation", "codex", "codex:write", "Update a relation.",
+            _obj({"relation_id": _S, "patch": _OBJ, **_CONV}, ["relation_id", "patch"]), (CREATOR,), _CREATOR_INJECT,
+            user_token=True),
+    ToolDef("delete_relation", "codex", "codex:write", "Delete a relation.",
+            _obj({"relation_id": _S, "expected_revision": _REV}, ["relation_id", "expected_revision"]), (CREATOR,),
+            _CREATOR_INJECT, user_token=True),
+    ToolDef("reorder_children", "codex", "codex:write", "Reorder acts, scenes, encounters or clues.",
+            _obj({"request": _OBJ, **_CONV}, ["request"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("get_provenance", "codex", "codex:read", "Read who wrote an element, from which conversation and when.",
+            _obj({"resource_id": _S}, ["resource_id"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
 )
 BY_NAME: dict[str, ToolDef] = {t.name: t for t in CATALOG}
 LocalHandler = Callable[[dict[str, Any], CallContext], Awaitable[dict[str, Any]]]
