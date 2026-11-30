@@ -104,3 +104,17 @@ def test_each_start_instruction_states_the_role_the_tools_and_the_rules(play, ve
     assert all(must.lower() in lowered for must in musts), [m for m in musts if m.lower() not in lowered]
     english = read(client, GINA, claude_consignes.uri(version, "en"))["result"]["contents"][0]["text"]
     assert english != text and "dice" in english.lower()
+
+
+def test_a_principal_turned_assistant_is_refused_at_once_despite_the_cache(crew):
+    """Écrire à la table relit le rôle sans cache : un principal devenu assistant (relève, choix de l'hôte) n'écrit plus."""
+    client, table = crew
+    table.role, table.status = "principal", "active"
+    rpc = Rpc(client, GINA)
+    assert not rpc.call("gm_wait_for_event", campaign_ref=MINE, timeout_s=3)[0]  # rôle gardé en cache
+    table.role, table.status = "assistant", "assistant"
+    for name, arguments in (("gm_set_mode", {"mode": "combat"}),
+                            ("gm_request_roll", {"expression": "1d20", "label": "Perception", "secret": True})):
+        failed, body = rpc.call(name, campaign_ref=MINE, **arguments)
+        assert failed and body["error"]["code"] == "claude_assistant_only", name
+    assert not called(table, "set_mode") and not called(table, "hidden_roll")

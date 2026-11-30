@@ -84,13 +84,14 @@ def test_claude_code_gets_the_gateway_alone_with_a_private_config(tmp_path):
     fake = tmp_path / "claude"
     fake.write_text("#!" + sys.executable + "\nimport json, os, stat, sys\n"
                     f"path = sys.argv[sys.argv.index('--mcp-config') + 1]\n"
-                    f"json.dump({{'argv': sys.argv[1:], 'config': json.load(open(path)), "
+                    f"json.dump({{'argv': sys.argv[1:], 'stdin': sys.stdin.read(), 'config': json.load(open(path)), "
                     f"'mode': stat.S_IMODE(os.stat(path).st_mode)}}, open({str(seen)!r}, 'w'))\n")
     fake.chmod(0o700)
     child = releve.launch_claude("Mène la partie.", "https://gm-agents.test/claude/mcp", "rpgcp_secret", str(fake))
     assert child.wait(timeout=20) == 0
     got = json.loads(seen.read_text())
-    assert got["argv"][:2] == ["-p", "Mène la partie."]
+    assert got["argv"][0] == "-p" and got["stdin"] == "Mène la partie."
+    assert "Mène la partie." not in got["argv"]  # jamais en argument : visible des autres utilisateurs (ps)
     assert "--strict-mcp-config" in got["argv"] and got["argv"][-2:] == ["--allowedTools", "mcp__rpg"]
     assert got["config"] == {"mcpServers": {"rpg": {"type": "http", "url": "https://gm-agents.test/claude/mcp",
                                                     "headers": {"Authorization": "Bearer rpgcp_secret"}}}}
@@ -124,3 +125,13 @@ def test_a_table_handed_over_while_watching_launches_at_once(watcher):
         return answer
     table.__class__ = type("Handed", (table.__class__,), {"__call__": just_designated})
     assert watch.step() is True and len(texts) == 1
+
+
+def test_claude_code_is_stopped_when_the_member_loses_the_lead(watcher):
+    watch, table, texts, _ = watcher
+    table.role, table.status = "principal", "active"
+    assert watch.step() is True
+    child = watch.child
+    table.role, table.status = "assistant", "assistant"  # l'hôte a confié la partie à un autre
+    assert watch.step() is False
+    assert child.code == -15 and watch.child is None

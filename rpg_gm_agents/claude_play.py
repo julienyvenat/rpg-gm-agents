@@ -130,8 +130,9 @@ class ClaudeTable:
         return [i for i in data.get("items", []) if isinstance(i, dict) and isinstance(i.get("session_id"), str)]
 
     async def lead(self, ctx: PlayContext) -> str:
-        """Table du MJ principal : un assistant ne parle jamais à la table (CM-19)."""
-        session, role = await self.seat(ctx)
+        """Table du MJ principal : un assistant ne parle jamais à la table (CM-19). Le rôle est relu sans cache avant toute
+        écriture : la table ne connaît pas l'opérateur des jets et du mode, la passerelle est seule à les garder."""
+        session, role = await self.seat(ctx, fresh=True)
         if role == "assistant":
             raise PlayRefused("claude_assistant_only")
         return session

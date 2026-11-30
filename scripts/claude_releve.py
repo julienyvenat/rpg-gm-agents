@@ -20,6 +20,7 @@ import argparse
 import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -105,14 +106,21 @@ def launch_claude(text: str, gateway_url: str, token: str, claude: str) -> subpr
     """Claude Code en arrière-plan (sans interface), connecté à la passerelle comme seul serveur MCP du membre.
 
     La configuration MCP porte le jeton : fichier temporaire lisible du seul membre, effacé quand Claude Code s'arrête.
+    La consigne (résumé et état compris, donc des secrets du MJ) passe par l'entrée standard, jamais en argument visible
+    des autres utilisateurs de la machine (`ps`).
     """
     config = {"mcpServers": {SERVER: {"type": "http", "url": gateway_url, "headers": {"Authorization": f"Bearer {token}"}}}}
     handle, path = tempfile.mkstemp(prefix="rpg-releve-", suffix=".json")
     with os.fdopen(handle, "w") as out:
         json.dump(config, out)
     os.chmod(path, 0o600)
-    process = subprocess.Popen([claude, "-p", text, "--mcp-config", path, "--strict-mcp-config", "--allowedTools",
-                                f"mcp__{SERVER}"], stdin=subprocess.DEVNULL, start_new_session=True)
+    process = subprocess.Popen([claude, "-p", "--mcp-config", path, "--strict-mcp-config", "--allowedTools",
+                                f"mcp__{SERVER}"], stdin=subprocess.PIPE, start_new_session=True)
+    try:
+        process.stdin.write(text.encode())
+        process.stdin.close()
+    except BrokenPipeError:
+        pass
     process.config_path = path  # type: ignore[attr-defined]
     return process
 
@@ -144,10 +152,14 @@ class Watcher:
 
     def step(self) -> bool:
         """Un passage : rend vrai quand un Claude de relève vient d'être lancé."""
-        if self.running():
-            return False
         tables = self.gateway.tool("gm_my_tables", campaign_ref=self.campaign, lang=self.lang)["tables"]
         leading = {t["session_id"] for t in tables if t.get("role") == "principal"}
+        if self.running():
+            if self.launches and self.launches[-1] not in leading:
+                self.log("La main est passée à un autre MJ : arrêt de Claude Code.")
+                self.stop()
+            self.leading = leading
+            return False
         handed = leading - self.leading if self.leading is not None else set()  # confiée depuis le passage précédent
         self.leading = leading
         table = awaited(tables, self.idle_after, handed)
@@ -189,6 +201,12 @@ def main(argv: list[str] | None = None) -> int:
                       lambda text: launch_claude(text, args.gateway, token, args.claude),
                       lang=args.lang, idle_after=args.idle, cooldown=args.cooldown)
     watcher.log(f"Surveillance de {args.campaign} toutes les {args.interval:.0f} s. Ctrl-C pour arrêter.")
+
+    def interrupted(signum, frame):
+        raise KeyboardInterrupt
+    for name in ("SIGTERM", "SIGHUP"):  # terminal fermé ou arrêt demandé : Claude Code arrêté, config effacée
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), interrupted)
     try:
         while True:
             try:

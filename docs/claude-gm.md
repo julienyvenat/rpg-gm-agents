@@ -68,6 +68,11 @@ dans `rpg-table/docs/claude-gm.md`.
   - La configuration MCP est `--strict-mcp-config` avec la seule passerelle, et `--allowedTools mcp__rpg`. Elle est
     écrite dans un fichier temporaire en 0600, effacé quand Claude Code s'arrête.
   - Pas de relance en rafale : `--cooldown`.
+  - La consigne (résumé et état compris) passe par l'entrée standard, jamais en argument visible dans `ps`.
+  - Claude Code est arrêté quand le membre perd la main, ainsi que sur Ctrl-C, SIGTERM ou SIGHUP ; le fichier de
+    configuration est alors effacé.
+  - Avant toute écriture (narration, jet, mode, résumé), la passerelle relit le rôle sans cache : un principal devenu
+    assistant n'écrit plus, même pendant les 10 s du cache.
   - Mode d'emploi : [guide-connecter-claude-mj.md](guide-connecter-claude-mj.md).
 
 ## Consignes de démarrage et guide (YVE-72, lot 6 : CM-16, CM-17)

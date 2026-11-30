@@ -105,7 +105,8 @@ python3 scripts/claude_releve.py \
 - N'utilisez pas en même temps l'application Claude et le script pour mener la même partie.
 - Claude Code reçoit la passerelle comme seul serveur MCP. Le fichier de configuration temporaire contient votre jeton,
   n'est lisible que par vous et est effacé quand Claude Code s'arrête.
-- **Ctrl-C** arrête le script et le Claude Code qu'il a lancé.
+- **Ctrl-C** (ou la fermeture du terminal) arrête le script et le Claude Code qu'il a lancé. Claude Code est aussi arrêté
+  dès que la main passe à un autre MJ.
 - **Point de vigilance (non vérifié)** : les conditions d'utilisation de Claude Code lancé par un script, et celles de la
   boucle d'attente qui tourne des heures, restent à relire avant la mise en service.
 
