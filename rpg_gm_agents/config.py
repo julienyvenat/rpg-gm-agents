@@ -99,6 +99,7 @@ class Settings:
     preparer_max_eur: float = 1.00
     # Médias de la préparation (lot 2) : voix, image et ambiance de banque demandées à rpg-media (scope media:prepare).
     preparer_media: bool = False
+    preparer_lang: str = "fr"  # langue des textes préparés (`prepare --lang` par défaut), partagée par toutes les campagnes
     preparer_image_provider: str = "openrouter-image"
     preparer_speech_provider: str = "default"  # Piper quand l'opérateur de media l'a configuré
     preparer_speech_format: str = "wav"  # Piper ne produit que du WAV
@@ -214,6 +215,9 @@ class Settings:
             raise ConfigError("GM_AGENTS_PREPARER_MEDIA must be on or off, the speech format wav or mp3",
                               reason="bad_preparer_media")
         npc_voices = tuple(v.strip() for v in e.get("GM_AGENTS_PREPARER_NPC_VOICES", "").split(",") if v.strip())
+        prep_lang = e.get("GM_AGENTS_PREPARER_LANG", "fr").strip().lower()
+        if prep_lang not in ("fr", "en"):
+            raise ConfigError("GM_AGENTS_PREPARER_LANG must be fr or en", reason="bad_preparer_lang")
         try:
             mem = (int(e.get("GM_AGENTS_MEMORY_MAX_TOKENS", "60000")), float(e.get("GM_AGENTS_MEMORY_MAX_EUR", "0.30")),
                    int(e.get("GM_AGENTS_MEMORY_BATCH_CHARS", "6000")), float(e.get("GM_AGENTS_MEMORY_SWEEP_S", "120")))
@@ -249,6 +253,7 @@ class Settings:
             translator_max_tokens=trans[0], translator_max_eur=trans[1],
             preparer_max_tokens=prep[0], preparer_max_eur=prep[1],
             preparer_media=prep_media == "on", preparer_speech_format=prep_format, preparer_npc_voices=npc_voices,
+            preparer_lang=prep_lang,
             preparer_image_provider=e.get("GM_AGENTS_PREPARER_IMAGE_PROVIDER", "openrouter-image"),
             preparer_speech_provider=e.get("GM_AGENTS_PREPARER_SPEECH_PROVIDER", "default"),
             preparer_sound_provider=e.get("GM_AGENTS_PREPARER_SOUND_PROVIDER", "default"),

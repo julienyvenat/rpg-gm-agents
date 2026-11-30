@@ -5,8 +5,9 @@ En fin de séance, après les résumés :
   tout est une entrée `summary` de la mémoire du hub (MJ seul, comme toute la mémoire), lue par le MJ humain dans sa vue
   mémoire et par le MJ IA avec les outils de mémoire. Un échec du modèle laisse la liste, sans propositions ;
 - la préparation automatique commence par ce qui va probablement servir : la suite du scénario après le lieu prévu le
-  plus avancé, puis les scènes des lieux ratés et des pistes. Le contenu préparé appartient à l'univers de base (codex) :
-  la mémoire choisit seulement quelles scènes préparer d'avance, elle n'entre jamais dans le contenu préparé.
+  plus avancé, puis les scènes des lieux ratés et des pistes. Le contenu préparé appartient à l'univers de base (codex),
+  dans la langue de la préparation : la mémoire choisit seulement quelles scènes préparer d'avance, elle n'entre jamais
+  dans le contenu préparé.
 """
 from __future__ import annotations
 
@@ -83,13 +84,17 @@ def entry(items: list[dict[str, Any]], proposals: dict[str, str], hub_session_id
     fr = lang == "fr"
     label = {"lead": "Piste ouverte" if fr else "Open lead", "place_missed": "Lieu raté" if fr else "Missed place"}
     bring = "À remettre en jeu" if fr else "Bring it back"
-    lines = []
+    text = ""
     for item in items:
         line = f"- {label[item['kind']]} : {item['title']}" if fr else f"- {label[item['kind']]}: {item['title']}"
         if proposals.get(item["id"]):
             line += f" — {bring} : {proposals[item['id']]}" if fr else f" — {bring}: {proposals[item['id']]}"
-        lines.append(line)
+        if len(text) + len(line) + 1 > TEXT_MAX:
+            break  # des lignes entières seulement
+        text += ("\n" if text else "") + line
+    if not items:
+        text = "Aucune piste ouverte ni lieu raté." if fr else "No open lead or missed place."
     return {"key": key(hub_session_id), "kind": "summary",
             "title": "Pistes pour la prochaine séance" if fr else "Leads for the next session",
-            "text": "\n".join(lines)[:TEXT_MAX], "attitude": None, "subject_ref": None, "status": "open",
+            "text": text, "attitude": None, "subject_ref": None, "status": "open",
             "scene_ref": None, "lang": lang, "session_id": hub_session_id}

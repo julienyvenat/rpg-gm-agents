@@ -120,9 +120,9 @@ def headers(e, who="mj"):
     return e.h(who, campaigns={CAMP: "gm" if who == "mj" else "player"}, scope=("gm-agents:turn", "gm-agents:run"))
 
 
-def play(e, texts):
+def play(e, texts, lang="fr"):
     created = e.client.post("/api/v1/sessions", headers=headers(e), json={
-        "campaign_ref": CAMP, "universe_ref": "codex:universe/aria", "edition_id": "dnd5e-srd-5.2.1", "lang": "fr",
+        "campaign_ref": CAMP, "universe_ref": "codex:universe/aria", "edition_id": "dnd5e-srd-5.2.1", "lang": lang,
         "character_refs": [f"characters:character/{e.pc}", f"characters:character/{e.pc2}"]})
     assert created.status_code == 201, created.text
     sid = created.json()["id"]
@@ -318,6 +318,14 @@ def test_memory_settings():
     assert s.model_for("memory") == "narr" and s.memory_batch_chars == 6000 and s.memory_sweep_s == 120
     assert Settings.from_env({"LLM_PROVIDER": "fake", "GM_AGENTS_MEMORY_BATCH_CHARS": "0",
                               "GM_AGENTS_MEMORY_SWEEP_S": "0"}).memory_batch_chars == 0
+    assert s.preparer_lang == "fr" and Settings.from_env({"LLM_PROVIDER": "fake",
+                                                         "GM_AGENTS_PREPARER_LANG": "en"}).preparer_lang == "en"
+    try:
+        Settings.from_env({"LLM_PROVIDER": "fake", "GM_AGENTS_PREPARER_LANG": "de"})
+    except ConfigError as exc:
+        assert exc.reason == "bad_preparer_lang"
+    else:
+        raise AssertionError("GM_AGENTS_PREPARER_LANG=de")
     for bad in ({"GM_AGENTS_MEMORY_BATCH_CHARS": "10"}, {"GM_AGENTS_MEMORY_SWEEP_S": "1"},
                 {"GM_AGENTS_MEMORY_MAX_EUR": "0"}, {"GM_AGENTS_MEMORY_MAX_TOKENS": "x"}):
         try:
