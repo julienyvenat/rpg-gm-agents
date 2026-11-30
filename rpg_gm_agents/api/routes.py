@@ -32,7 +32,6 @@ from rpg_gm_agents.turns import TurnRequest, character_id
 MAX_OPEN_SESSIONS = 5
 CAMPAIGN = r"^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$"
 EDITION = r"^[a-z0-9][a-z0-9._-]{0,63}$"
-SCENE_REF = r"^(?:codex:)?scene/[A-Za-z0-9][A-Za-z0-9_.:-]{0,150}$"
 SCENARIO_REF = r"^(?:codex:)?scenario/[A-Za-z0-9][A-Za-z0-9_.:-]{0,150}$"
 CHAR_REF = r"^(?:characters:)?character/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 
@@ -188,6 +187,7 @@ def build_router(svc: Services) -> APIRouter:
                 '/api/v1/sessions/{session_id}/suspend','/api/v1/sessions/{session_id}/resume',
                 '/api/v1/sessions/{session_id}/memory','/api/v1/sessions/{session_id}/memory/scene-end',
                 '/api/v1/sessions/{session_id}/recap','/api/v1/campaigns/{campaign_id}/recap',
+                '/api/v1/hub-sessions/{hub_session_id}/memory/scene-end',
                 '/api/v1/consult/arbiter','/api/v1/consult/narrator','/api/v1/consult/scene'}
             if request.scope['route'].path not in allowed:
                 raise Forbidden('A user identity is required')
@@ -435,8 +435,9 @@ def build_router(svc: Services) -> APIRouter:
 
     # ---------- mémoire de campagne (CDC mémoire, lot 1) : relevé automatique, état réservé au MJ ----------
     class SceneEndBody(Strict):
-        scene_ref: Optional[str] = Field(default=None, pattern=SCENE_REF)  # scène qui se termine (origine des entrées)
-        next_scene_ref: Optional[str] = Field(default=None, pattern=SCENE_REF)
+        # Scène qui se termine (origine des entrées) et suivante : `scene/<slug>` du codex, ou titre de scène de la table.
+        scene_ref: Optional[str] = Field(default=None, min_length=1, max_length=200)
+        next_scene_ref: Optional[str] = Field(default=None, min_length=1, max_length=200)
         scenario_ref: Optional[str] = Field(default=None, pattern=SCENARIO_REF)
         subject_sub: Optional[str] = Field(default=None, max_length=100)
 
@@ -463,6 +464,29 @@ def build_router(svc: Services) -> APIRouter:
         scheduled = svc.campaign_memory.scene_end(session_id, scene_ref=body.scene_ref, scenario_ref=body.scenario_ref,
                                                   next_scene_ref=body.next_scene_ref)
         return {**svc.campaign_memory.status(session_id), "scheduled": scheduled}
+
+    class JournalSceneBody(Strict):
+        scene_ref: Optional[str] = Field(default=None, min_length=1, max_length=200)
+        next_scene_ref: Optional[str] = Field(default=None, min_length=1, max_length=200)
+        scenario_ref: Optional[str] = Field(default=None, pattern=SCENARIO_REF)
+        lang: Optional[Literal["fr", "en"]] = None
+
+    @r.post("/hub-sessions/{hub_session_id}/memory/scene-end", status_code=202)
+    async def journal_scene_end(hub_session_id: uuid.UUID, body: JournalSceneBody, p: P):
+        """MJ humain (pas de session de MJ IA) : la table annonce la séance du hub, puis chaque fin de scène. La mémoire
+        est relevée dans le journal du hub, en tâche de fond ; la réponse n'attend pas l'IA."""
+        if p.is_user:
+            raise Forbidden('The table identity is required')
+        bridge.credentials(p)
+        ident = str(hub_session_id)
+        data = await bridge.context(ident)
+        await require_member(p, data['campaign_ref'], svc.membership, need_gm=True)  # la table, allouée MJ
+        if data.get('gm_type') != 'human':
+            raise Conflict('An AI GM session records its own transcript', reason='ai_gm_session')
+        svc.campaign_memory.register(ident, data, body.lang)
+        scheduled = svc.campaign_memory.scene_end(ident, scene_ref=body.scene_ref, scenario_ref=body.scenario_ref,
+                                                  next_scene_ref=body.next_scene_ref)
+        return {**svc.campaign_memory.status(ident), "scheduled": scheduled}
 
     # ---------- résumé joueurs (CDC mémoire, lot 2) : lu en début de séance, consultable par tous les membres ----------
     def recap_out(row) -> dict:

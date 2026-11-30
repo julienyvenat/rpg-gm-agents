@@ -3,9 +3,14 @@
 La mémoire vit dans le hub (MJ seul, lot 0). Ce service la **remplit** sans action du MJ et rédige les **résumés**.
 
 ## Relevé (lot 1)
-- Source : la transcription de la session (`MemoryMessage` : actions, narration, notes du MJ IA).
-- Par lots, en tâche de fond, jamais à chaque message : dès que `GM_AGENTS_MEMORY_BATCH_CHARS` caractères attendent, à
-  chaque fin de scène (`POST /api/v1/sessions/{id}/memory/scene-end`, table ou MJ) et à la clôture de la séance.
+- Source, MJ IA : la transcription de la session (`MemoryMessage` : actions, narration, notes du MJ IA).
+- Source, MJ humain : le journal de la séance du hub (outil `read_log`, vue MJ : narrations, messages, jets). La table
+  annonce la séance et chaque fin de scène par `POST /api/v1/hub-sessions/{uuid}/memory/scene-end` (identité de la
+  table, allouée MJ ; refusé `409` pour une partie à MJ IA, qui a sa propre transcription).
+- Par lots, en tâche de fond, jamais à chaque message : dès que `GM_AGENTS_MEMORY_BATCH_CHARS` caractères attendent
+  (MJ IA), à chaque fin de scène (`POST /api/v1/sessions/{id}/memory/scene-end`, table ou MJ), toutes les 15 minutes de
+  jeu par le rattrapage (MJ humain) et à la clôture de la séance. La scène est `scene/<slug>` du codex ou le titre de
+  scène de la table.
 - Écriture par `record_memory` (hub), clé stable `ai/<type>/<réf codex ou slug>` : un nouveau passage met à jour au lieu
   de dupliquer ; une entrée corrigée par le MJ revient `protected` et n'est jamais réécrite (MC-6).
 - Fin de séance : lieux prévus par le scénario (`scenario_ref` du contexte de session du hub, ou de la fin de scène) que
@@ -19,7 +24,8 @@ La mémoire vit dans le hub (MJ seul, lot 0). Ce service la **remplit** sans act
 ## Résumés (lot 2)
 - **Résumé MJ** : toute la transcription (vue MJ) et les entrées connues → entrée `summary` du hub,
   clé `ai/summary/session-<uuid hub>`, MJ seul.
-- **Résumé joueurs** : deux à quatre phrases rédigées à partir de la **seule vue joueurs** (messages publics) : un
+- **Résumé joueurs** : deux à quatre phrases rédigées à partir de la **seule vue joueurs** (messages ou entrées du journal
+  publics) : un
   secret du MJ n'entre jamais dans la requête (MC-8). Gardé ici (`campaign_recap`), une fois par séance.
 - Lecture : `GET /api/v1/sessions/{id}/recap` (résumé de la séance close précédente de la campagne ; table pour un membre
   avec `subject_sub`, ou utilisateur membre) et `GET /api/v1/campaigns/{uuid}/recap` (dernier résumé), joueurs compris.

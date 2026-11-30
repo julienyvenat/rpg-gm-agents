@@ -34,6 +34,7 @@ class FakeHub:
         self.calls: list[tuple[str, dict]] = []
         self.state, self.scenario, self.down = state, scenario, False
         self.sessions = {HUB_SESSION}
+        self.logs: dict[str, list[dict]] = {}  # journal des séances de MJ humain (read_log)
         self.clock = 0
 
     def handler(self, tool, args, token):
@@ -45,6 +46,10 @@ class FakeHub:
             # Même forme que `SessionContext` du hub (rpg-hub#12 : `scenario_ref` du lancement de la partie).
             return {"session": {"id": "session/" + HUB_SESSION, "state": self.state}, "campaign_ref": CAMP, "gm_type": "ai",
                     "scenario_ref": self.scenario}
+        if tool == "read_log":
+            rows = self.logs.get(args["ident"], [])
+            return {"items": copy.deepcopy(rows[args["offset"]:args["offset"] + args["limit"]]), "total": len(rows),
+                    "limit": args["limit"], "offset": args["offset"]}
         if tool == "search_memory":
             rows = sorted(self.entries.values(), key=lambda e: -e["clock"])
             rows = [r for r in rows if args.get("kind") in (None, r["kind"])]
@@ -265,8 +270,14 @@ def test_memory_routes_are_gm_only(tmp_path):
         r = getattr(e.client, method)(f"/api/v1/sessions/{sid}/{path}", headers=headers(e, "ana"),
                                       **({"json": body} if body is not None else {}))
         assert r.status_code in (403, 404), r.text
-    bad = e.client.post(f"/api/v1/sessions/{sid}/memory/scene-end", headers=headers(e), json={"scene_ref": "npc/x"})
+    bad = e.client.post(f"/api/v1/sessions/{sid}/memory/scene-end", headers=headers(e), json={"scene_ref": "x" * 201})
     assert bad.status_code == 422
+    # La table ne connaît qu'un titre de scène : il sert de scène d'origine (texte libre du hub).
+    titled = e.client.post(f"/api/v1/sessions/{sid}/memory/scene-end", headers=headers(e),
+                           json={"scene_ref": "Le quai", "next_scene_ref": "  Le   phare "})
+    assert titled.status_code == 202 and titled.json()["scene_ref"] == "Le quai"
+    e.drain()
+    assert e.services.campaign_memory.status(sid)["scene_ref"] == "Le phare"
     # Sans session du hub (aucune table liée), rien n'est écrit : le relevé attend.
     report = e.client.portal.call(lambda: e.services.campaign_memory.run(sid))
     assert report["outcome"] == "skipped" and report["error"] == "no_hub_session" and not e.hub.calls

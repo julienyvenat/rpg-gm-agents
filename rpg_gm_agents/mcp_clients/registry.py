@@ -330,6 +330,10 @@ CATALOG: tuple[ToolDef, ...] = (
     # pour l'origine des entrées (MC-2) et les lieux prévus mais ratés (MC-1). Lus par le code seulement.
     ToolDef("get_session_context", "hub", "hub:read", "Read a hub session context (campaign, universe, scenario).",
             _obj({"ident": _S}, ["ident"]), (ENGINE,)),
+    # MJ humain : pas de transcription du MJ IA, la mémoire est relevée dans le journal de la séance du hub (vue MJ).
+    ToolDef("read_log", "hub", "hub:read", "Read a hub session log in order (narrations, messages, rolls).",
+            _obj({"ident": _S, "limit": {"type": "integer", "minimum": 1, "maximum": 200}, "offset": _PAGE["offset"]},
+                 ["ident"]), (ENGINE,)),
     ToolDef("list_scenes", "codex", "codex:read", "List the scenes of a scenario in act/scene order (GM view).",
             _obj({"scenario_id": _S, **_PAGE}, ["scenario_id"]), (ENGINE,), _CODEX_INJECT),
     # Écriture codex : toujours au nom de l'UTILISATEUR (spec §8.1), jamais avec les droits du service.
