@@ -83,7 +83,7 @@ def test_guided_creation_co_creation_and_revocation_on_the_real_stack(stack, gat
         "id": "relation/gardien-phare", "universe_id": U, "source_id": "npc/gardien", "target_id": "location/phare",
         "kind": "located_in"}))
     guide = ok(celia.call("creator_get_guide", universe_id=U))
-    assert guide["progress"]["mode"] == "enrichment" and all(s["done"] for s in guide["progress"]["steps"])
+    assert guide["progress"]["mode"] == "enrichment" and all(s["done"] for s in guide["progress"]["steps"] if s["id"] != "carte")  # carte : facultative
     adaptive = celia.post("resources/read", {"uri": f"{creator_guide.GUIDE_URI}/fr/universe/brume"}).json()["result"]
     assert "[x] Scénarios" in adaptive["contents"][0]["text"]
     provenance = ok(celia.call("creator_get_provenance", universe_id=U, resource_id="npc/gardien"))["provenance"]
@@ -125,3 +125,69 @@ def test_guided_creation_co_creation_and_revocation_on_the_real_stack(stack, gat
     assert celia.post("tools/list").status_code == 401
     assert celia.post("tools/call", {"name": "creator_create_entity",
                                      "arguments": {"universe_id": U, "entity": entity("faction", "tardive")}}).status_code == 401
+
+
+def png(width=4, height=4):
+    """PNG minimal valide (aplat gris), sans dépendance d'image."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    raw = b"".join(b"\x00" + b"\x80" * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def test_rules_system_and_map_tools_on_the_real_stack(stack, gateway):
+    """CDC lots 6 et 8 : texte seul puis rattachement d'un système, carte importée, lue, placée, supprimée ; tout est
+    refusé sur l'univers d'un autre membre."""
+    import base64
+    MU = "universe/cartes"  # la pile est partagée avec le test précédent : univers distinct
+    stack.hub_cmd(op="member", user="eve")
+    celia, eve = (Rpc(gateway, stack.hub_cmd(op="claude_token", user=u)["token"]) for u in ("admin", "eve"))
+    names = celia.tools()
+    assert {"creator_list_rule_editions", "creator_attach_rules_system", "creator_generate_map", "creator_import_map",
+            "creator_get_map", "creator_delete_map"} <= names
+
+    editions = ok(celia.call("creator_list_rule_editions"))
+    assert EDITION in str(editions) and "text_only" in str(editions)
+    created = ok(celia.call("creator_create_universe", universe_id=MU, name=text("Îles des Brumes", "Mist Isles"),
+                            edition_id="text-only", rules_system="Starfinder", conversation_id=CONV))
+    attached = ok(celia.call("creator_attach_rules_system", universe_id=MU, edition_id=EDITION,
+                             expected_revision=created["revision"], conversation_id=CONV))
+    assert "to_link" in attached
+    assert ok(celia.call("creator_get_universe", universe_id=MU))["edition_id"] == EDITION
+    ok(celia.call("creator_create_entity", universe_id=MU, entity={**entity("location", "phare"), "universe_id": MU}, conversation_id=CONV))
+
+    image = base64.b64encode(png()).decode()
+    made = ok(celia.call("creator_import_map", universe_id=MU, conversation_id=CONV, map={
+        "id": "map/archipel", "name": text("Archipel", "Archipelago"), "image_base64": image, "filename": "archipel.png",
+        "places": [{"location_id": "location/phare", "x": 0.25, "y": 0.5}]}))
+    assert made["id"] == "map/archipel"
+    listing = ok(celia.call("creator_list_maps", universe_id=MU))
+    assert [m["id"] for m in listing["items"]] == ["map/archipel"]
+    current = ok(celia.call("creator_get_map", universe_id=MU, map_id="map/archipel"))
+    assert current["places"][0]["location_id"] == "location/phare"
+    moved = ok(celia.call("creator_place_locations", universe_id=MU, map_id="map/archipel", conversation_id=CONV,
+                          update={"expected_revision": current["revision"], "places": [{"location_id": "location/phare",
+                                                                                         "x": 0.75, "y": 0.5}]}))
+    renamed = ok(celia.call("creator_update_map", universe_id=MU, map_id="map/archipel", conversation_id=CONV,
+                            patch={"expected_revision": moved["revision"], "world": True}))
+    assert renamed["world"] is True
+    assert ok(celia.call("creator_get_guide", universe_id=MU))["progress"]["steps"][3:5]  # avancement avec les cartes
+
+    # Univers d'un autre membre : tout est refusé, rien n'est lu ni écrit.
+    for tool, arguments in (("creator_list_maps", {}), ("creator_get_map", {"map_id": "map/archipel"}),
+                            ("creator_delete_map", {"map_id": "map/archipel", "expected_revision": renamed["revision"]}),
+                            ("creator_update_map", {"map_id": "map/archipel", "patch": {"expected_revision": 1, "world": False}}),
+                            ("creator_attach_rules_system", {"edition_id": EDITION, "expected_revision": 1}),
+                            ("creator_import_map", {"map": {"id": "map/vol", "name": text("Vol"), "image_base64": image}})):
+        failed, body = eve.call(tool, universe_id=MU, **arguments)
+        assert failed and body["error"]["code"] in ("not_found", "forbidden"), (tool, body)
+
+    refused(celia.call("creator_delete_map", universe_id=MU, map_id="map/archipel", expected_revision=1), "conflict")
+    ok(celia.call("creator_delete_map", universe_id=MU, map_id="map/archipel", expected_revision=renamed["revision"],
+                  conversation_id=CONV))
+    refused(celia.call("creator_get_map", universe_id=MU, map_id="map/archipel"))
+    assert ok(celia.call("creator_list_maps", universe_id=MU))["items"] == []

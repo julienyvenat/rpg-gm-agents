@@ -43,6 +43,8 @@ class FakeCodex:
         self.calls.append((tool, dict(args), token))
         kind, sub, scope = token.split("|")
         assert kind == "codex"
+        if tool == "list_rule_editions":
+            return {"items": [{"id": "dnd5e-srd-5.2.1", "text_only": False}, {"id": "text-only", "text_only": True}]}
         if tool == "get_authoring_schema":
             return {"entity_types": {t: t for t in ("lore", "location", "race", "faction", "npc", "scenario", "act", "scene")}}
         if tool == "list_my_universes":
@@ -78,6 +80,36 @@ class FakeCodex:
             return {"id": entity["id"], "universe_id": ident, "type": entity["type"], "revision": 1}
         if tool == "get_entity":
             return u["entities"].get(args["entity_id"]) or self.error("not_found")
+        maps = u.setdefault("maps", {})
+        if tool in ("generate_map", "import_map", "import_foundry_scene"):
+            value = args["map"]
+            if value["id"] in maps:
+                return self.error("conflict")
+            maps[value["id"]] = {"id": value["id"], "name": value["name"], "revision": 1, "places": value.get("places", []),
+                                 "conversation_id": args.get("conversation_id")}
+            return maps[value["id"]]
+        if tool == "list_maps":
+            return {"items": list(maps.values()), "total": len(maps), "lang": args.get("lang")}
+        if tool in ("get_map", "update_map", "place_locations", "delete_map"):
+            found = maps.get(args["map_id"])
+            if found is None:
+                return self.error("not_found")
+            if tool == "delete_map":
+                if args["expected_revision"] != found["revision"]:
+                    return self.error("conflict")
+                return {"deleted": maps.pop(args["map_id"])["id"]}
+            if tool != "get_map":
+                patch = args["patch"] if tool == "update_map" else args["update"]
+                if patch["expected_revision"] != found["revision"]:
+                    return self.error("conflict")
+                found["revision"] += 1
+                found.update({k: v for k, v in patch.items() if k in ("name", "places")})
+            return found
+        if tool == "attach_rules_system":
+            if args["expected_revision"] != u["revision"]:
+                return self.error("conflict")
+            u["edition_id"], u["revision"] = args["edition_id"], u["revision"] + 1
+            return {"universe": {"id": ident, "edition_id": args["edition_id"], "revision": u["revision"]}, "to_link": []}
         return self.error("not_found")
 
 
@@ -221,6 +253,103 @@ def test_writes_are_refused_outside_the_member_universes_and_allowed_to_an_invit
                                 (CORA, None)}
 
 
+MAP_TOOLS = ("creator_list_rule_editions", "creator_attach_rules_system", "creator_list_maps", "creator_get_map",
+             "creator_generate_map", "creator_import_map", "creator_import_foundry_scene", "creator_place_locations",
+             "creator_update_map", "creator_delete_map")
+MAP_CODEX = ("list_rule_editions", "attach_rules_system", "list_maps", "get_map", "generate_map", "import_map",
+             "import_foundry_scene", "place_locations", "update_map", "delete_map")
+
+
+def test_map_and_rules_tools_are_creator_only_with_the_right_scopes(setup):
+    client, codex, _, _, _ = setup
+    names = Rpc(client, CELIA).tools()
+    assert set(MAP_TOOLS) <= names and not set(MAP_TOOLS) & Rpc(client, CLOSED).tools()
+    from rpg_gm_agents.mcp_clients.registry import BY_NAME, CATALOG, CREATOR
+    for name in MAP_CODEX:  # même forme que create_universe : codex, jeton du membre, univers injecté
+        d = BY_NAME[name]
+        assert d.service == "codex" and d.roles == (CREATOR,) and d.user_token
+        assert d.scope == ("codex:read" if name in ("list_rule_editions", "list_maps", "get_map") else "codex:write")
+        assert ("universe_id" in d.inject) == (name != "list_rule_editions") and "campaign_ref" not in d.inject
+    for role in {r for d in CATALOG for r in d.roles} - {CREATOR}:  # aucun outil carte chez le MJ, le joueur ni les IA du service
+        assert not {d.name for d in CATALOG if role in d.roles} & set(MAP_CODEX)
+    schemas = {t.name: t.schema() for t in CREATOR_TOOLS if t.name in MAP_TOOLS}
+    assert all("campaign_ref" not in s["properties"] and s["additionalProperties"] is False for s in schemas.values())
+    assert "universe_id" not in schemas["creator_list_rule_editions"]["properties"]
+    assert schemas["creator_delete_map"]["required"] == ["universe_id", "map_id", "expected_revision"]
+    for model_input in ({"campaign_ref": "campaign/x"}, {"universe_id": "universe/autre", "map_id": "map/x"}):
+        failed, body = Rpc(client, CELIA).call("creator_get_map", **{"universe_id": "universe/brume", "map_id": "map/x"} | model_input)
+        assert failed and not any(c[0] == "get_map" and "campaign_ref" in c[1] for c in codex.calls)
+
+
+def test_a_member_runs_a_map_from_creation_to_deletion_in_their_universe(setup):
+    client, codex, _, _, _ = setup
+    celia, U = Rpc(client, CELIA), "universe/brume"
+    ok(celia.call("creator_create_universe", universe_id=U, name=text("Brume"), edition_id="text-only", rules_system="Starfinder"))
+    assert codex.calls[-1][1]["rules_system"] == "Starfinder"
+    editions = ok(celia.call("creator_list_rule_editions", lang="en"))["items"]
+    assert {e["id"] for e in editions} == {"dnd5e-srd-5.2.1", "text-only"}
+    assert codex.calls[-1][1] == {"lang": "en"} and codex.calls[-1][2] == "codex|user/celia|*"  # liste : jeton sans univers
+    attached = ok(celia.call("creator_attach_rules_system", universe_id=U, edition_id="dnd5e-srd-5.2.1",
+                             expected_revision=1, conversation_id=CONV))
+    assert attached["universe"]["revision"] == 2 and attached["to_link"] == []
+    made = ok(celia.call("creator_generate_map", universe_id=U, conversation_id=CONV, map={
+        "id": "map/archipel", "name": text("Archipel"), "prompt": "Un archipel brumeux", "places": []}))
+    assert made["revision"] == 1
+    ok(celia.call("creator_import_map", universe_id=U, map={"id": "map/png", "name": text("Png"), "image_base64": "iVBORw0KGgo="}))
+    ok(celia.call("creator_import_foundry_scene", universe_id=U, map={
+        "id": "map/foundry", "name": text("Foundry"), "scene": {}, "image_base64": "iVBORw0KGgo="}))
+    assert ok(celia.call("creator_list_maps", universe_id=U, lang="fr"))["total"] == 3
+    assert ok(celia.call("creator_get_map", universe_id=U, map_id="map/archipel"))["revision"] == 1
+    ok(celia.call("creator_place_locations", universe_id=U, map_id="map/archipel", update={
+        "expected_revision": 1, "places": [{"location_id": "location/phare", "x": 0.2, "y": 0.4}]}))
+    ok(celia.call("creator_update_map", universe_id=U, map_id="map/archipel", patch={"expected_revision": 2, "world": True}))
+    failed, body = celia.call("creator_delete_map", universe_id=U, map_id="map/archipel", expected_revision=1)
+    assert failed and body["error"]["code"] == "conflict"
+    assert ok(celia.call("creator_delete_map", universe_id=U, map_id="map/archipel", expected_revision=3)) == {"deleted": "map/archipel"}
+    maps = [c for c in codex.calls if c[0] in MAP_CODEX[2:]]
+    assert maps and all(c[2] == "codex|user/celia|universe/brume" and c[1].get("universe_id") == U for c in maps)
+    assert codex.universes[U]["maps"]["map/png"]["conversation_id"] is None
+
+
+def test_map_and_rules_tools_are_refused_on_another_members_universe(setup):
+    client, codex, _, _, _ = setup
+    ok(Rpc(client, CELIA).call("creator_create_universe", universe_id="universe/aube", name=text("Aube"), edition_id="text-only"))
+    ok(Rpc(client, CELIA).call("creator_generate_map", universe_id="universe/aube", map={
+        "id": "map/a", "name": text("A"), "prompt": "x"}))
+    eve, U = Rpc(client, EVE), "universe/aube"
+    calls = {"creator_attach_rules_system": {"edition_id": "dnd5e-srd-5.2.1", "expected_revision": 1},
+             "creator_list_maps": {}, "creator_get_map": {"map_id": "map/a"},
+             "creator_generate_map": {"map": {"id": "map/e", "name": text("E"), "prompt": "x"}},
+             "creator_import_map": {"map": {"id": "map/e", "name": text("E"), "image_base64": "iVBORw0KGgo="}},
+             "creator_import_foundry_scene": {"map": {"id": "map/e", "scene": {}, "image_base64": "iVBORw0KGgo="}},
+             "creator_place_locations": {"map_id": "map/a", "update": {"expected_revision": 1}},
+             "creator_update_map": {"map_id": "map/a", "patch": {"expected_revision": 1, "world": True}},
+             "creator_delete_map": {"map_id": "map/a", "expected_revision": 1}}
+    assert set(calls) | {"creator_list_rule_editions"} == set(MAP_TOOLS)
+    for tool, arguments in calls.items():
+        failed, body = eve.call(tool, universe_id=U, **arguments)
+        assert failed and body["error"]["code"] in ("not_found", "forbidden"), tool
+    assert set(codex.universes[U]["maps"]) == {"map/a"} and codex.universes[U]["edition_id"] == "text-only"
+
+
+def test_guide_has_a_map_step_and_the_rules_system_or_text_only_choice():
+    ids = [s.id for s in creator_guide.STEPS]
+    assert ids.index("systeme") < ids.index("histoire") and ids.index("geographie") < ids.index("carte") < ids.index("lieux")
+    for lang in creator_guide.LANGS:
+        system = creator_guide.BY_ID["systeme"]
+        assert "creator_list_rule_editions" in system.write[lang] and "creator_attach_rules_system" in system.write[lang]
+        assert "text-only" in system.write[lang]
+        assert "creator_generate_map" in creator_guide.BY_ID["carte"].write[lang]
+        assert "creator_place_locations" in creator_guide.BY_ID["carte"].write[lang]
+    # La carte est facultative : comptée (cartes de l'univers) mais jamais « étape suivante » ni condition de « jouable ».
+    universe = {"id": "universe/x", "edition_id": "text-only", "description": {"fr": "x"}}
+    state = creator_guide.progress(universe, {"lore": 1, "location": 3, "race": 1, "faction": 1, "npc": 1, "scene": 1})
+    assert next(s for s in state["steps"] if s["id"] == "carte") == {"id": "carte", "done": False, "count": 0, "minimum": 1}
+    assert state["next_step"] is None and state["mode"] == "enrichment"
+    assert next(s for s in creator_guide.progress(universe, {"map": 1})["steps"] if s["id"] == "carte")["done"] is True
+    assert "map" not in creator_guide.COUNTED  # les cartes se comptent par list_maps, pas par list_entities
+
+
 def test_revoked_connection_is_refused(setup):
     client, codex, tokens, table, revoked = setup
     assert Rpc(client, REVOKED).post("tools/list").status_code == 401
@@ -273,7 +402,7 @@ def test_guide_progress_rules_are_explicit_and_deterministic():
     state = creator_guide.progress(universe, {"lore": 2, "location": 2})
     done = {s["id"]: s["done"] for s in state["steps"]}
     assert done == {"cadre": False, "systeme": True, "histoire": True, "geographie": True, "races": False,
-                    "factions": False, "lieux": False, "pnj": False, "scenarios": False}
+                    "carte": False, "factions": False, "lieux": False, "pnj": False, "scenarios": False}
     assert creator_guide.progress(universe, {"lore": 2, "location": 2}) == state
     lieux = next(s for s in state["steps"] if s["id"] == "lieux")
     assert lieux == {"id": "lieux", "done": False, "count": 2, "minimum": 3}
