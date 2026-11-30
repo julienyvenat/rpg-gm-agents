@@ -1,9 +1,14 @@
-"""Outils de jeu de la passerelle « Claude comme MJ » (CDC Claude comme MJ IA, lot 3 : CM-7 à CM-11 ; lot 4 : CM-12).
+"""Outils de jeu de la passerelle « Claude comme MJ » (CDC Claude comme MJ IA, lot 3 : CM-7 à CM-11 ; lot 4 : CM-12 ;
+lot 5 : CM-19, plusieurs Claude MJ).
 
 Le Claude du membre MJ ne touche jamais la table directement : la passerelle relaie ses appels au MCP de rpg-table avec
 le jeton de service de gm-agents et le sujet du membre (`operator_sub`), que la table revérifie (l'hôte l'a désigné dans
 sa console, le membre est toujours MJ de la campagne au hub). La table fait foi : suspension par l'hôte, narration qui
 cite une difficulté, action déjà répondue… ses refus reviennent à Claude avec leur code et une consigne.
+
+Plusieurs Claude MJ : la table dit le rôle de ce Claude (principal ou assistant, choisi par l'hôte). Un assistant suit la
+partie et propose au principal par des notes ; narrer, demander un jet, changer le mode ou écrire le résumé lui sont
+refusés ici (`claude_assistant_only`) — la table refuse aussi de sa main la narration et le résumé.
 
 Idempotence : une narration rejouée après une coupure porte la même opération (dérivée du membre, de la table et du
 contenu), un jet identique à un jet encore ouvert n'est pas redemandé, un mode déjà affiché n'est pas rechangé.
@@ -34,6 +39,8 @@ HINTS = {  # consignes rendues à Claude avec les refus de la table (codes stabl
     "claude_not_designated": "L'hôte ne vous a pas confié cette table : il choisit « Claude de <membre> » dans sa console.",
     "no_table_session": "Aucune table de cette campagne ne vous est confiée : demandez à l'hôte de vous choisir comme MJ IA.",
     "claude_operator_not_gm": "Vous n'êtes plus MJ de cette campagne au hub.",
+    "claude_assistant_only": ("Vous êtes MJ assistant : seul le MJ principal parle à la table, demande les jets et change le "
+                              "mode. Proposez-lui par gm_send_note ; il garde le dernier mot."),
     "action_not_pending": "Cette action a déjà reçu sa réponse ou a été annulée : ne la narrez pas deux fois.",
     "roll_not_pending": "Ce jet n'attend pas d'issue (pas encore lancé, déjà narré ou annulé).",
     "session_paused": "La partie est en pause : attendez sa reprise (gm_wait_for_event).",
@@ -69,7 +76,7 @@ class ClaudeTable:
     def __init__(self, tokens, backend, *, wait_backend=None, clock: Callable[[], float] = time.monotonic):
         self.tokens, self.backend, self.clock = tokens, backend, clock
         self.wait_backend = wait_backend or backend
-        self.sessions: dict[tuple[str, str], tuple[float, str | None]] = {}
+        self.sessions: dict[tuple[str, str], tuple[float, str | None, str]] = {}  # (expiration, table, rôle)
         self.turns: dict[tuple[str, str], int] = {}  # curseur du dernier appel d'attente : distingue deux tours d'un retry
 
     @classmethod
@@ -100,18 +107,33 @@ class ClaudeTable:
         return result.data if isinstance(result.data, dict) else {}
 
     async def session(self, ctx: PlayContext, *, fresh: bool = False) -> str:
+        return (await self.seat(ctx, fresh=fresh))[0]
+
+    async def seat(self, ctx: PlayContext, *, fresh: bool = False) -> tuple[str, str]:
+        """La table confiée à ce Claude et son rôle (« principal » ou « assistant ») ; le principal d'abord."""
         key = (ctx.campaign_ref, ctx.operator_sub)
         hit = self.sessions.get(key)
         if hit and hit[0] > self.clock() and not fresh and hit[1]:
-            return hit[1]
-        data = await self.call("claude_find_sessions", {"campaign_ref": ctx.campaign_ref, "operator_sub": ctx.operator_sub})
-        items = [i for i in data.get("items", []) if isinstance(i, dict) and isinstance(i.get("session_id"), str)]
-        session = items[0]["session_id"] if items else None
-        self.sessions[key] = (self.clock() + SESSION_CACHE_S, session)
+            return hit[1], hit[2]
+        items = await self.tables(ctx)
+        items.sort(key=lambda i: i.get("role") == "assistant")
+        session, role = (items[0]["session_id"], items[0].get("role") or "principal") if items else (None, "principal")
+        self.sessions[key] = (self.clock() + SESSION_CACHE_S, session, role)
         if len(self.sessions) > 1024:
             self.sessions.pop(next(iter(self.sessions)))
         if session is None:
             raise PlayRefused("no_table_session")
+        return session, role
+
+    async def tables(self, ctx: PlayContext) -> list[dict[str, Any]]:
+        data = await self.call("claude_find_sessions", {"campaign_ref": ctx.campaign_ref, "operator_sub": ctx.operator_sub})
+        return [i for i in data.get("items", []) if isinstance(i, dict) and isinstance(i.get("session_id"), str)]
+
+    async def lead(self, ctx: PlayContext) -> str:
+        """Table du MJ principal : un assistant ne parle jamais à la table (CM-19)."""
+        session, role = await self.seat(ctx)
+        if role == "assistant":
+            raise PlayRefused("claude_assistant_only")
         return session
 
     async def at_table(self, ctx: PlayContext, tool: str, arguments: dict[str, Any], **kwargs) -> dict[str, Any]:
@@ -140,8 +162,24 @@ class ClaudeTable:
     async def summary(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         return await self.at_table(ctx, "claude_session_summary", {})
 
-    async def narrate(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+    async def my_tables(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        self.sessions.pop((ctx.campaign_ref, ctx.operator_sub), None)  # relu à chaque fois : une relève change le rôle
+        items = await self.tables(ctx)
+        return {"tables": [{k: i.get(k) for k in ("session_id", "status", "role", "idle_s")} for i in items]}
+
+    async def send_note(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        """Note entre Claude MJ (CM-19) ; rejouée après une coupure, elle garde son opération et n'est envoyée qu'une fois."""
         session = await self.session(ctx)
+        content = {"text": args["text"], "kind": args.get("kind", "note"), "speaker": args.get("speaker"),
+                   "turn": self.turns.get((ctx.operator_sub, session))}
+        operation = str(uuid5(NAMESPACE_URL, f"claude-note:{ctx.operator_sub}:{session}:{_digest(content)}"))
+        body = {"operation_id": operation, "text": args["text"], "kind": content["kind"], "lang": ctx.lang}
+        if args.get("speaker"):
+            body["speaker"] = args["speaker"]
+        return await self.at_table(ctx, "claude_send_note", body)
+
+    async def narrate(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        session = await self.lead(ctx)
         replies, resolves = sorted(args.get("in_reply_to") or []), sorted(args.get("resolves") or [])
         content = {"text": args["text"], "speaker": args.get("speaker"), "in_reply_to": replies, "resolves": resolves,
                    "turn": self.turns.get((ctx.operator_sub, session))}
@@ -154,13 +192,13 @@ class ClaudeTable:
         return await self.at_table(ctx, "claude_narrate", body)
 
     async def write_summary(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
-        session = await self.session(ctx)
+        session = await self.lead(ctx)
         operation = str(uuid5(NAMESPACE_URL, f"claude-summary:{ctx.operator_sub}:{session}:{_digest(args['text'])}"))
         return await self.at_table(ctx, "claude_write_summary", {"operation_id": operation, "text": args["text"], "lang": ctx.lang})
 
     async def request_roll(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         """CM-7 : Claude ne lance jamais les dés ; la table les tire (jet secret) ou le joueur visé les lance (jet demandé)."""
-        session = await self.session(ctx)
+        session = await self.lead(ctx)
         secret = bool(args.get("secret"))
         if not secret and not args.get("character_ref"):
             raise PlayRefused("validation_error")
@@ -183,7 +221,7 @@ class ClaudeTable:
         return {"hidden_roll": data, "already_requested": False}
 
     async def set_mode(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
-        session = await self.session(ctx)
+        session = await self.lead(ctx)
         mode = args["mode"]
         for attempt in range(2):
             state = await self.call("get_table_state", {"session_id": session})
@@ -230,6 +268,8 @@ HANDLERS: dict[str, Handler] = {
     "gm_request_roll": ClaudeTable.request_roll,
     "gm_set_mode": ClaudeTable.set_mode,
     "gm_write_summary": ClaudeTable.write_summary,
+    "gm_my_tables": ClaudeTable.my_tables,
+    "gm_send_note": ClaudeTable.send_note,
 }
 
 
