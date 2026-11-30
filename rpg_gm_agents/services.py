@@ -121,8 +121,12 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
         campaign_memory.recap_for(campaign_ref, before=session_id), "text", None)  # « Précédemment… » (lot 2)
     turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
     _recover_jobs(engine)
-    return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets, table,
-                    campaign_memory=campaign_memory)
+    services = Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets,
+                        table, campaign_memory=campaign_memory)
+    from rpg_gm_agents.preparation_service import PreparationService
+    campaign_memory.prepare = lambda owners, lang: PreparationService(services).run(
+        lang=lang, owners=owners, limit=len(owners))  # scènes probables de la séance suivante (mémoire, lot 5)
+    return services
 
 
 def _recover_jobs(engine) -> None:

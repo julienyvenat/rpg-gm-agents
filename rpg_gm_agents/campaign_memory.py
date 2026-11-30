@@ -25,7 +25,7 @@ from typing import Any
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from rpg_gm_agents.agents import recap
+from rpg_gm_agents.agents import next_session, recap
 from rpg_gm_agents.agents.memory_keeper import (KEY_PREFIX, MAX_PLANNED, Planned, codex_ref, missed_places,
                                                 observe, records)
 from rpg_gm_agents.config import Limits
@@ -101,6 +101,7 @@ class CampaignMemoryService:
         self._queued: dict[str, dict[str, Any]] = {}  # au plus un passage en attente du verrou par session
         self._tasks: set[asyncio.Task] = set()
         self._planned: dict[str, Planned] = {}  # scénario lu une fois par session et par processus
+        self.prepare = None  # async (owners, lang) : agent de préparation sur des scènes choisies (lot 5)
 
     # ---------- état ----------
 
@@ -409,6 +410,34 @@ class CampaignMemoryService:
                 db.commit()
         counts["recap"] = 1
 
+    # ---------- entre deux séances (lot 5) ----------
+
+    async def _next_session(self, ctx: CallContext, subject: Subject, known: list[dict[str, Any]], planned: Planned,
+                            visited: set[str], budget, counts: dict[str, int]) -> None:
+        """Pistes ouvertes et lieux ratés proposés au MJ (MC-17), puis préparation d'avance des scènes qui vont
+        probablement servir (MC-18). Une fois par séance ; ni le modèle ni la préparation ne bloquent la mémoire."""
+        if any(entry.get("key") == next_session.key(subject.hub_id) for entry in known):
+            return
+        items = next_session.open_items(known)
+        if items:
+            proposals: dict[str, str] = {}
+            try:
+                proposals = await next_session.ideas(self.llm, items, budget, lang=subject.lang)
+            except GMError as exc:  # la liste reste utile sans les propositions
+                log_event("campaign_memory.next_session", reason="ideas_failed", session_id=subject.id,
+                          code=exc.reason or exc.code)
+            await self._record(ctx, next_session.entry(items, proposals, subject.hub_id, lang=subject.lang), counts)
+        scenes = next_session.likely_scenes(items, planned, visited)
+        if not scenes or self.prepare is None:
+            return
+        universe = subject.universe_ref.removeprefix("codex:")
+        try:
+            await self.prepare([(universe, scene) for scene in scenes], subject.lang)
+            counts["prepared_scenes"] = len(scenes)
+        except Exception as exc:  # noqa: BLE001 - la file du codex rattrapera ; la mémoire est déjà écrite
+            log_event("campaign_memory.next_session", reason="prepare_failed", session_id=subject.id,
+                      error_type=type(exc).__name__)
+
     def recap_for(self, campaign_ref: str, *, before: str | None = None) -> CampaignRecap | None:
         """Dernier résumé joueurs de la campagne, hors celui de la séance `before` (la séance en cours)."""
         with Session(self.engine) as db:
@@ -493,8 +522,11 @@ class CampaignMemoryService:
                 missed = {e["key"]: e for e in known if e.get("kind") == "place_missed" and isinstance(e.get("key"), str)
                           and e["key"].startswith(KEY_PREFIX)}
                 for body in missed_places(planned, visited, missed, lang=subject.lang):
-                    await self._record(ctx, origin({**body, "session_id": hub_id}, known), counts)
+                    entry = await self._record(ctx, origin({**body, "session_id": hub_id}, known), counts)
+                    if entry is not None:
+                        known.insert(0, entry)
                 await self._summaries(ctx, subject, known, budget, counts)
+                await self._next_session(ctx, subject, known, planned, visited, budget, counts)
                 final_done = True
         except GMError as exc:
             error = exc.reason or exc.code

@@ -167,9 +167,9 @@ def test_demo_session_fills_the_memory_without_any_gm_action(tmp_path):
     status = e.client.get(f"/api/v1/sessions/{sid}/memory", headers=headers(e)).json()
     assert status["final_done"] and status["pending_messages"] == 0 and status["last_outcome"] == "recorded"
     assert status["scenario_ref"] == "scenario/phare-des-brumes" and status["counts"]["created"] == len(hub.entries)
-    # Un seul lot de relevé pour toute la séance, puis les deux résumés de fin de séance (lot 2).
+    # Un seul lot de relevé pour toute la séance, puis les deux résumés (lot 2) et les suggestions (lot 5).
     assert [r.response_schema["title"] for r in memory_requests(e)] == ["MemoryObservations", "GMSessionSummary",
-                                                                         "PlayerRecap"]
+                                                                         "PlayerRecap", "NextSessionIdeas"]
 
 
 def test_a_second_pass_on_the_same_transcript_changes_nothing(tmp_path):
