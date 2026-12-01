@@ -92,12 +92,15 @@ def codex(previous):
     def handler(tool, args, token):
         if tool == "list_scenes":
             assert args["scenario_id"] == "scenario/phare-des-brumes" and args["universe_id"] == "universe/aria"
-            items = [{"id": sid, "type": "scene", "name": sid.split("/")[1], "data": {"location_id": loc, "npc_ids": npcs}}
+            # Noms localisés comme les sert le vrai codex : {"text", "content_lang"}.
+            items = [{"id": sid, "type": "scene", "name": {"text": sid.split("/")[1], "content_lang": "fr"},
+                      "data": {"location_id": loc, "npc_ids": npcs}}
                      for sid, loc, npcs in SCENES]
             return {"items": items, "total": len(items)}
         if tool in ("get_location", "get_npc"):
             ident = args.get("location_id") or args.get("npc_id")
-            return {"id": ident, "name": NAMES[ident]}
+            found = {"id": ident, "name": {"text": NAMES[ident], "content_lang": "fr"}}
+            return {"location": found, "relations": {"items": [], "total": 0}} if tool == "get_location" else found
         return previous.handler(tool, args, token) if hasattr(previous, "handler") else previous.call(tool, args)
     return CallableBackend(handler)
 
@@ -409,3 +412,12 @@ def test_memory_spending_never_eats_the_session_budget(tmp_path):
     with Session(e.services.engine) as db:
         assert db.get(GameSession, sid).spent_tokens == before
     assert e.services.campaign_memory.status(sid)["spent_tokens"] > 0  # suivie à part, visible du MJ
+
+
+def test_planned_names_are_read_in_every_codex_shape():
+    from rpg_gm_agents.campaign_memory import _label
+    assert _label({"text": "Quai des Brumes", "content_lang": "fr"}, "fr") == "Quai des Brumes"  # vue localisée du codex
+    assert _label({"fr": "Le quai", "en": "The quay"}, "en") == "The quay"  # nom bilingue
+    assert _label({"fr": None, "en": "The quay"}, "fr") == "The quay"
+    assert _label({"text": None, "content_lang": "fr"}, "fr") is None  # sans nom : l'identifiant servira
+    assert _label("Le phare", "fr") == "Le phare" and _label("  ", "fr") is None
