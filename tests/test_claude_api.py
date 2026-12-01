@@ -518,16 +518,20 @@ def test_stable_context_prefix_gets_its_own_breakpoint():
     assert json.dumps(body).count("cache_control") == 3  # système, contexte stable, conversation : 3 points sur 4
 
 
-def test_narrator_puts_scene_recap_and_summary_before_the_volatile_context():
+def test_narrator_puts_recap_and_summary_before_the_volatile_context():
     from types import SimpleNamespace
 
     from rpg_gm_agents.agents.narrator import Narrator, NarrationRequest
-    req = NarrationRequest("Elarion", "Je salue.", scene_context="Le pont.", lore_context="Lore du tour.",
-                           previously="Recap.")
-    text, split = Narrator._context_block(req, SimpleNamespace(summary="Résumé.", lines=["a: b"]))
-    stable, volatile = text[:split], text[split:]
-    assert "Le pont." in stable and "Recap." in stable and "Résumé." in stable
-    assert "Lore du tour." in volatile and "a: b" in volatile and "Je salue." in volatile
+    mem = SimpleNamespace(summary="Résumé.", lines=["a: b"])
+
+    def blocks(scene):
+        req = NarrationRequest("Elarion", "Je salue.", scene_context=scene, lore_context="Lore du tour.", previously="Recap.")
+        text, split = Narrator._context_block(req, mem)
+        return text[:split], text[split:]
+    stable, volatile = blocks("Combat, round 2.")
+    assert "Recap." in stable and "Résumé." in stable
+    assert all(x in volatile for x in ("Combat, round 2.", "Lore du tour.", "a: b", "Je salue."))
+    assert blocks("Combat, round 3.")[0] == blocks("")[0] == stable  # la scène change à chaque round : hors du cache
     assert Narrator._context_block(NarrationRequest("E", "x"), SimpleNamespace(summary="", lines=[]))[1] is None
 
 

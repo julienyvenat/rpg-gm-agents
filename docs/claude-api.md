@@ -51,9 +51,9 @@ L'API rend toujours le prompt dans l'ordre fixe **outils → système → messag
 quatre :
 1. le dernier bloc du système (consignes de l'agent) : outils et consignes forment le préfixe stable partagé par tous les
    appels d'un même agent, d'un tour à l'autre ;
-2. le début stable du contexte du narrateur (scène, rappel de la séance précédente, résumé de séance), d'un tour à
-   l'autre (`Message.cache_split`, ignoré par les autres fournisseurs) ; le lore du tour, l'historique récent, les faits
-   du tour et le texte du joueur viennent après ;
+2. le début stable du contexte du narrateur (rappel de la séance précédente, résumé de séance), d'un tour à l'autre
+   (`Message.cache_split`, ignoré par les autres fournisseurs) ; la scène (round et états en combat), le lore du tour,
+   l'historique récent, les faits du tour et le texte du joueur viennent après ;
 3. avec des outils seulement, le cache automatique de la requête (`cache_control` racine) : toute la conversation, que
    la boucle d'outils renvoie à chaque étape (règles, fiches et lore lus par les outils compris). Un appel unique sans
    outils (routeur, monteur de scène, mémoire…) ne le pose pas : l'écrire coûterait 1,25 fois l'entrée sans relecture.
