@@ -71,8 +71,8 @@ def _aware(value):
 
 
 def _label(value: Any, lang: str) -> str | None:
-    if isinstance(value, dict):
-        value = value.get(lang) or value.get("fr") or value.get("en")
+    if isinstance(value, dict):  # nom localisé du codex {"text", "content_lang"}, ou bilingue {"fr", "en"}
+        value = value.get("text") or value.get(lang) or value.get("fr") or value.get("en")
     return str(value)[:200] if isinstance(value, str) and value.strip() else None
 
 
@@ -338,7 +338,8 @@ class CampaignMemoryService:
             npc_ids.extend(n for n in npcs if isinstance(n, str) and n.startswith("npc/") and n not in npc_ids)
         for location, (order, scene_id) in list(place_ids.items())[:MAX_PLANNED]:
             res = await self.registry.call(ENGINE, "get_location", {"location_id": location}, ctx)
-            name = _label((res.data or {}).get("name"), ctx.lang) if res.ok and isinstance(res.data, dict) else None
+            found = (res.data or {}).get("location") if res.ok and isinstance(res.data, dict) else None  # {location, relations}
+            name = _label(found.get("name"), ctx.lang) if isinstance(found, dict) else None
             planned.places.append({"id": location, "name": name or location, "order": order, "scene_id": f"codex:{scene_id}"})
         for npc in npc_ids[:MAX_PLANNED]:
             res = await self.registry.call(ENGINE, "get_npc", {"npc_id": npc}, ctx)

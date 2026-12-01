@@ -92,12 +92,15 @@ def codex(previous):
     def handler(tool, args, token):
         if tool == "list_scenes":
             assert args["scenario_id"] == "scenario/phare-des-brumes" and args["universe_id"] == "universe/aria"
-            items = [{"id": sid, "type": "scene", "name": sid.split("/")[1], "data": {"location_id": loc, "npc_ids": npcs}}
+            # Noms localisés comme les sert le vrai codex : {"text", "content_lang"}.
+            items = [{"id": sid, "type": "scene", "name": {"text": sid.split("/")[1], "content_lang": "fr"},
+                      "data": {"location_id": loc, "npc_ids": npcs}}
                      for sid, loc, npcs in SCENES]
             return {"items": items, "total": len(items)}
         if tool in ("get_location", "get_npc"):
             ident = args.get("location_id") or args.get("npc_id")
-            return {"id": ident, "name": NAMES[ident]}
+            found = {"id": ident, "name": {"text": NAMES[ident], "content_lang": "fr"}}
+            return {"location": found, "relations": {"items": [], "total": 0}} if tool == "get_location" else found
         return previous.handler(tool, args, token) if hasattr(previous, "handler") else previous.call(tool, args)
     return CallableBackend(handler)
 
