@@ -253,6 +253,24 @@ class ToolTraceRow(SQLModel, table=True):
     duration_ms: int = 0
 
 
+class LLMCostRow(SQLModel, table=True):
+    """Suivi des coûts des modèles (CDC Claude API, lot 2) : un appel facturé par ligne, rangé par test et par agent."""
+    __tablename__ = "llm_cost"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    run: str = Field(index=True)  # libellé du test ou du lancement (LLM_COST_RUN, ou bench:<variant>:<situation>#<essai>)
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    provider: str
+    model: str
+    role: str  # agent : router, arbiter, narrator, director, memory…
+    input_tokens: int = 0  # hors cache
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost: float = 0.0  # unité de LLM_PRICES (LLM_COST_CURRENCY)
+    batch: bool = False
+    failed: bool = False  # appel facturé dont la réponse était inutilisable (refus, sortie invalide)
+
+
 def database_url() -> str:
     return os.environ.get("GM_AGENTS_DATABASE_URL", "sqlite:///./var/gm-agents.sqlite")
 

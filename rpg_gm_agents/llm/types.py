@@ -33,24 +33,32 @@ class Message:
     tool_calls: list[ToolCall] = field(default_factory=list)
     tool_call_id: Optional[str] = None  # pour role == "tool"
     name: Optional[str] = None  # nom de l'outil pour role == "tool"
+    # Blocs bruts d'une réponse assistant (ex. réflexion signée de Claude) à renvoyer tels quels au même fournisseur ;
+    # ignorés par les autres fournisseurs.
+    provider_blocks: Optional[list[dict[str, Any]]] = None
 
 
 @dataclass
 class Usage:
-    input_tokens: int = 0
+    input_tokens: int = 0  # entrée hors cache
     output_tokens: int = 0
+    cache_read_tokens: int = 0  # entrée lue dans le cache des prompts
+    cache_write_tokens: int = 0  # entrée écrite dans le cache des prompts
+    batch: bool = False  # facturé au tarif du traitement par lots (moitié prix)
 
     @property
     def total(self) -> int:
-        return self.input_tokens + self.output_tokens
+        return self.input_tokens + self.cache_read_tokens + self.cache_write_tokens + self.output_tokens
 
     def valid(self) -> bool:
-        return (valid_token_count(self.input_tokens) and valid_token_count(self.output_tokens)
-                and self.total > 0)
+        return (all(valid_token_count(v) for v in (self.input_tokens, self.output_tokens, self.cache_read_tokens,
+                                                   self.cache_write_tokens)) and self.total > 0)
 
     def __iadd__(self, other: "Usage") -> "Usage":
         self.input_tokens += other.input_tokens
         self.output_tokens += other.output_tokens
+        self.cache_read_tokens += other.cache_read_tokens
+        self.cache_write_tokens += other.cache_write_tokens
         return self
 
 
@@ -71,6 +79,7 @@ class LLMResponse:
     tool_calls: list[ToolCall] = field(default_factory=list)
     usage: Optional[Usage] = None  # None : le fournisseur n'a pas rapporté la consommation
     model: str = ""
+    provider_blocks: Optional[list[dict[str, Any]]] = None  # voir Message.provider_blocks
 
 
 class LLMProvider(Protocol):

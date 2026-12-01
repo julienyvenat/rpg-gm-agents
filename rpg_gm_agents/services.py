@@ -84,6 +84,9 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
         auth = Authenticator(jwks, issuer=issuer)
     engine = engine or make_engine()
     llm = llm or make_client(settings)
+    if llm.on_call is None and llm.provider.name != "fake":
+        from rpg_gm_agents.costs import CostLedger
+        llm.on_call = CostLedger(engine, settings.cost_run)  # suivi des coûts par test et par agent (CDC Claude API)
 
     def sink(tr: ToolTrace) -> None:
         with Session(engine) as s:

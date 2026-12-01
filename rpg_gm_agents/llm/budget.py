@@ -14,7 +14,10 @@ from rpg_gm_agents.llm.types import Usage
 
 
 def cost_eur(price: Price, usage: Usage) -> float:
-    return (usage.input_tokens * price.input + usage.output_tokens * price.output) / 1_000_000
+    """Coût dans l'unité de LLM_PRICES (EUR par défaut, voir LLM_COST_CURRENCY)."""
+    cost = (usage.input_tokens * price.input + usage.cache_read_tokens * price.read
+            + usage.cache_write_tokens * price.write + usage.output_tokens * price.output) / 1_000_000
+    return cost / 2 if usage.batch else cost
 
 
 @dataclass
@@ -106,7 +109,8 @@ class TurnBudget:
         if room_tokens <= 0:
             raise self._binding("tokens")
         out = min(wanted_output, room_tokens)
-        room_eur = self.remaining_eur() - est_input * price.input / 1_000_000
+        # L'entrée est réservée au pire tarif : une écriture complète dans le cache coûte plus qu'une entrée simple.
+        room_eur = self.remaining_eur() - est_input * price.worst_input / 1_000_000
         if room_eur <= 0 and (price.input > 0 or price.output > 0):
             raise self._binding("eur")
         if price.output > 0:
@@ -114,7 +118,7 @@ class TurnBudget:
         if out < 1:
             raise self._binding("eur")
         r = Reservation(out, est_input, price, held_tokens=est_input + out,
-                        held_eur=cost_eur(price, Usage(est_input, out)))
+                        held_eur=(est_input * price.worst_input + out * price.output) / 1_000_000)
         for b in (self, self.session):
             b.reserved_tokens += r.held_tokens
             b.reserved_eur += r.held_eur

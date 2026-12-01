@@ -16,6 +16,10 @@ rpg-gm-agents bench --variants docs/bench-variants.example.json --repeats 5 --re
 - **live** : vrai fournisseur (`env` : `LLM_PROVIDER`, `<PROVIDER>_API_KEY`, `MODEL_<ROLE>`, `LLM_PRICES`), `--repeats N` essais par
   situation. Le monde (rules, characters) est la fixture mémoire du dépôt : on mesure le comportement du modèle, pas la couverture
   des règles ; la partie contre les vrais MCP se joue avec `rpg-gm-agents play` (harnais).
+- **live par lots** (Claude API, `LLM_PROVIDER=anthropic` + `ANTHROPIC_BATCH=on` dans `env`) : chaque appel part par l'API de
+  traitement par lots (moitié prix, réponse en différé, de quelques secondes à quelques minutes par appel) ; la latence n'est
+  alors pas évaluée. Chaque essai live est consigné dans le suivi des coûts sous `bench:<variant>:<situation>#<essai>`
+  (`rpg-gm-agents costs`, voir `docs/claude-api.md`).
 
 ## Seuils (coût, jetons, latence, appels)
 Chaque essai évalue des **seuils** : `limits` du variant (`max_tokens`, `max_eur`, `max_latency_ms`, `max_calls`) ; un dépassement

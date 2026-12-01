@@ -117,6 +117,19 @@ def _settings(variant: Variant) -> Settings:
     return s
 
 
+def _live_llm(rec: "RecordingProvider", settings: Settings, run: str) -> LLMClient:
+    """Client d'un essai live : chaque appel facturé entre au suivi des coûts (base du service), sous le libellé de l'essai."""
+    from rpg_gm_agents.costs import CostLedger
+    llm = LLMClient(rec, settings)
+    llm.on_call = CostLedger(make_engine(), run)
+    return llm
+
+
+def batch_mode(variant: Variant) -> bool:
+    """Traitement par lots de Claude API (CA-12) : moitié prix, réponses différées ; demandé par ANTHROPIC_BATCH=on."""
+    return variant.mode == "live" and variant.env.get("ANTHROPIC_BATCH", os.environ.get("ANTHROPIC_BATCH", "off")).lower() == "on"
+
+
 def _script(sc: Scenario, variant: Variant) -> list[Any]:
     if variant.defect:
         if variant.defect not in sc.defects:
@@ -125,15 +138,16 @@ def _script(sc: Scenario, variant: Variant) -> list[Any]:
     return sc.gold
 
 
-async def _play(sc: Scenario, variant: Variant) -> RunResult:
+async def _play(sc: Scenario, variant: Variant, run: str = "bench") -> RunResult:
     world = World()
     ids = [world.characters.add_pc(name=p["name"], hp=p.get("hp", 20), ac=p.get("ac", 15)) for p in sc.pcs]
     if sc.setup:
         sc.setup(world, ids)
     settings = _settings(variant)
-    inner = FakeProvider([_resolve(x, ids) for x in _script(sc, variant)]) if variant.mode == "fake" else make_provider(settings)
+    inner = (FakeProvider([_resolve(x, ids) for x in _script(sc, variant)]) if variant.mode == "fake"
+             else make_provider(settings, allow_batch=True))
     rec = RecordingProvider(inner)
-    llm = LLMClient(rec, settings)
+    llm = LLMClient(rec, settings) if variant.mode == "fake" else _live_llm(rec, settings, run)
     backends = {"rules": world.rules, "characters": world.chars, "codex": world.codex, "media": world.media}
     script: dict[str, Any] = {"turns": sc.turns, "seed": sc.seed, "lang": sc.lang}
     table = sc.table() if sc.table else None
@@ -177,7 +191,7 @@ def _codex_schemas():
     return mod
 
 
-async def _architect(sc: Scenario, variant: Variant) -> RunResult:
+async def _architect(sc: Scenario, variant: Variant, run: str = "bench") -> RunResult:
     from rpg_gm_agents.agents.architect import WorldDraft, generate_draft, to_entities, validate_draft
     from rpg_gm_agents.llm.budget import SessionBudget
     from rpg_gm_agents.mcp_clients.registry import CallContext
@@ -185,9 +199,9 @@ async def _architect(sc: Scenario, variant: Variant) -> RunResult:
     world = World()
     settings = _settings(variant)
     gold = architect_gold.no_clues() if variant.defect == "no_clues" else architect_gold.gold()
-    inner = FakeProvider([gold]) if variant.mode == "fake" else make_provider(settings)
+    inner = FakeProvider([gold]) if variant.mode == "fake" else make_provider(settings, allow_batch=True)
     rec = RecordingProvider(inner)
-    llm = LLMClient(rec, settings)
+    llm = LLMClient(rec, settings) if variant.mode == "fake" else _live_llm(rec, settings, run)
     svc = build_services(settings=settings, llm=llm, offline_dice=True, engine=make_engine("sqlite://"),
                          backends={"rules": world.rules, "characters": world.chars, "codex": world.codex, "media": world.media},
                          tokens=StaticTokenProvider({a: "T" for a in ("rpg-rules", "rpg-characters", "rpg-codex", "rpg-media")}))
@@ -266,6 +280,8 @@ def _limits(sc: Scenario, variant: Variant) -> dict[str, float]:
         for k, v in DEFAULT_FAKE_LIMITS.items():
             lim.setdefault(k, v)
         lim.setdefault("max_calls", sc.max_calls or len(sc.gold) + 2)
+    if batch_mode(variant):
+        lim.pop("max_latency_ms", None)  # réponses différées : la latence ne mesure plus le modèle
     return lim
 
 
@@ -284,17 +300,20 @@ def run_one(sc: Scenario, variant: Variant, repeat: int = 0) -> Outcome:
     notes: list[str] = []
     if variant.mode == "fake" and variant.prompts:
         notes.append("prompts : placebo en mode factice (le script ignore le prompt)")
+    if batch_mode(variant):
+        notes.append("traitement par lots : latence non évaluée")
+    run = f"bench:{variant.name}:{sc.id}#{repeat}"
     res = RunResult(sc.id, variant.name, repeat)
     checks: dict[str, bool | str | None] = {}
     try:
         with patched_prompts(variant.prompts):
             if sc.area == "architect":
-                res = asyncio.run(_architect(sc, variant))
+                res = asyncio.run(_architect(sc, variant, run))
                 checks = architect_checks(res)
             else:
-                res = asyncio.run(_play(sc, variant))
+                res = asyncio.run(_play(sc, variant, run))
                 if sc.replay and res.error is None:
-                    again = asyncio.run(_play(sc, variant))
+                    again = asyncio.run(_play(sc, variant, run))
                     res.extra["replay_rolls"] = [x["total"] for x in again.events("roll")]
                     res.tokens += again.tokens  # le rejeu coûte aussi : compté
                     res.eur += again.eur

@@ -12,7 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from rpg_gm_agents.config import Price, Settings
 from rpg_gm_agents.errors import BudgetExceeded, ConfigError, InvalidModelOutput, LLMUnavailable
-from rpg_gm_agents.llm.budget import TurnBudget
+from rpg_gm_agents.llm.budget import TurnBudget, cost_eur
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.llm.types import LLMProvider, LLMRequest, LLMResponse, Message, ToolSpec, Usage
 
@@ -40,6 +40,8 @@ class CallRecord:
     usage: Usage
     cost_eur: float
     duration_ms: int
+    provider: str = ""
+    failed: bool = False  # facturé mais inutilisable (refus, sortie invalide)
 
 
 @dataclass
@@ -48,13 +50,26 @@ class LLMClient:
     settings: Settings
     calls: list[CallRecord] = field(default_factory=list)
     failures: list[tuple[str, int]] = field(default_factory=list)  # (rôle, durée ms) des appels échoués ou annulés
+    # Suivi des coûts (voir costs.CostLedger) : appelé pour chaque appel facturé, réussi ou non. Ne doit jamais casser un tour.
+    on_call: Optional[Callable[[CallRecord], None]] = None
     _free_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _free_next: float = field(default=0.0, init=False, repr=False)
+
+    def _notify(self, record: CallRecord) -> None:
+        if self.on_call is None:
+            return
+        try:
+            self.on_call(record)
+        except Exception as error:  # noqa: BLE001 - le suivi est secondaire : le tour continue
+            log_event('llm.cost.record_failed', role=record.role, model=record.model, error_type=type(error).__name__)
 
     def _price(self, model: str) -> Optional[Price]:
         if self.provider.name == "fake":
             return FREE
-        return self.settings.prices.get(model)
+        price = self.settings.prices.get(model)
+        if price is not None and self.provider.name == "anthropic":
+            return price.with_claude_cache_defaults()
+        return price
 
     async def complete(self, role: str, messages: list[Message], budget: TurnBudget, *,
                        tools: list[ToolSpec] | None = None, response_model: Type[BaseModel] | None = None,
@@ -115,6 +130,8 @@ class LLMClient:
                 log_event('llm.response.failed', role=role, model=model,
                           reason=getattr(error, 'response_stage', 'unknown'),
                           tokens_in=usage.input_tokens, tokens_out=usage.output_tokens)
+                self._notify(CallRecord(role, model, usage, cost_eur(res.price, usage),
+                                        int((time.monotonic() - t0) * 1000), self.provider.name, failed=True))
                 budget.record(res, usage)
             else:
                 budget.cancel(res)
@@ -123,9 +140,11 @@ class LLMClient:
         if not isinstance(usage, Usage) or not usage.valid():
             # Fournisseur muet sur la consommation : on impute le pire cas réservé (jamais zéro).
             usage = Usage(res.est_input, res.max_tokens)
+        duration = int((time.monotonic() - t0) * 1000)
+        self._notify(CallRecord(role, model, usage, cost_eur(res.price, usage), duration, self.provider.name))
         cost = budget.record(res, usage)
         resp.usage = usage
-        self.calls.append(CallRecord(role, model, resp.usage, cost, int((time.monotonic() - t0) * 1000)))
+        self.calls.append(CallRecord(role, model, resp.usage, cost, duration, self.provider.name))
         if budget.authorize:
             await budget.authorize()
         return resp
@@ -159,7 +178,7 @@ class LLMClient:
             resp = await self.complete(role, msgs, budget, tools=tools, max_tokens=max_tokens)
             if not resp.tool_calls:
                 return resp, msgs
-            msgs.append(Message("assistant", resp.content, tool_calls=resp.tool_calls))
+            msgs.append(Message("assistant", resp.content, tool_calls=resp.tool_calls, provider_blocks=resp.provider_blocks))
             for call in resp.tool_calls:
                 if call.name not in allowed:
                     # Outil inventé ou d'un autre rôle : jamais exécuté ; le modèle est renseigné et le tour continue
