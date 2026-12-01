@@ -138,7 +138,9 @@ CREATOR_TOOLS: tuple[CreatorTool, ...] = (
                 {}, (), "get_authoring_schema", universe=False),
     CreatorTool("creator_create_universe", WHO + " Créer un nouvel univers dont le membre devient le créateur : "
                 "universe_id universe/<slug> neuf, name {fr, en}, edition_id (creator_list_rule_systems), description "
-                "(genre, ton, époque).", {"name": TEXT, "edition_id": _S, "description": TEXT, "conversation_id": CONV},
+                "(genre, ton, époque). Système absent de la plateforme : edition_id \"text-only\" et rules_system (nom du système).",
+                {"name": TEXT, "edition_id": _S, "description": TEXT, "rules_system": {"type": "string", "maxLength": 100},
+                 "conversation_id": CONV},
                 ("name", "edition_id"), "create_universe"),
     CreatorTool("creator_get_universe", WHO + " Lire l'univers avec sa révision (à passer en expected_revision). "
                 "bilingual=true (défaut) rend les textes {fr, en} stockés.", {"bilingual": {"type": "boolean"}}, (),
@@ -174,6 +176,39 @@ CREATOR_TOOLS: tuple[CreatorTool, ...] = (
                 {"request": {"type": "object"}, "conversation_id": CONV}, ("request",), "reorder_children"),
     CreatorTool("creator_get_provenance", WHO + " Provenance d'un élément : créé par l'IA ou à la main, par qui, dans "
                 "quelle conversation, quand.", {"resource_id": _S}, ("resource_id",), "get_provenance"),
+    CreatorTool("creator_list_rule_editions", WHO + " Éditions de règles de la plateforme, avec l'édition « texte seul » "
+                "(text_only) pour un système absent. À proposer dès le début : un seul système par univers.",
+                {}, (), "list_rule_editions", universe=False, lang=True),
+    CreatorTool("creator_attach_rules_system", WHO + " Rattacher à un univers en texte seul le système de règles ajouté "
+                "depuis à la plateforme : edition_id (creator_list_rule_editions), expected_revision de l'univers. "
+                "Rend to_link : PNJ et objets à relier ensuite aux règles.",
+                {"edition_id": _S, "expected_revision": _REV, "conversation_id": CONV}, ("edition_id", "expected_revision"),
+                "attach_rules_system"),
+    CreatorTool("creator_list_maps", WHO + " Lister les cartes de l'univers et leurs lieux placés (x, y en fractions de l'image).",
+                {"limit": {"type": "integer", "minimum": 1, "maximum": 200}, "offset": {"type": "integer", "minimum": 0}},
+                (), "list_maps", lang=True),
+    CreatorTool("creator_get_map", WHO + " Lire une carte (map/slug) avec sa révision et ses lieux placés.",
+                {"map_id": _S}, ("map_id",), "get_map", lang=True),
+    CreatorTool("creator_generate_map", WHO + " Générer la carte de l'univers à partir d'une description : map {id map/<slug>, "
+                "name {fr, en}, prompt (géographie, sans texte), places? [{location_id, x, y}], world?, visibility?}. "
+                "Peut prendre ~30 s ; sur map_generation_pending, rappeler à l'identique.",
+                {"map": {"type": "object"}, "conversation_id": CONV}, ("map",), "generate_map"),
+    CreatorTool("creator_import_map", WHO + " Importer une carte PNG, JPEG ou WebP : map {id map/<slug>, name {fr, en}, "
+                "image_base64, places?, world?, visibility?}.",
+                {"map": {"type": "object"}, "conversation_id": CONV}, ("map",), "import_map"),
+    CreatorTool("creator_import_foundry_scene", WHO + " Importer une scène Foundry VTT : map {id map/<slug>, scene (JSON "
+                "« Export Data »), image_base64 (fond), name?, places?}. Les notes dont le texte est le nom d'un lieu le placent.",
+                {"map": {"type": "object"}, "conversation_id": CONV}, ("map",), "import_foundry_scene"),
+    CreatorTool("creator_place_locations", WHO + " Placer, déplacer ou retirer des lieux sur une carte : update "
+                "{expected_revision (de la carte), places [{location_id, x, y}] en fractions 0–1 depuis le coin haut gauche, "
+                "remove [location_id]}.", {"map_id": _S, "update": {"type": "object"}, "conversation_id": CONV},
+                ("map_id", "update"), "place_locations"),
+    CreatorTool("creator_update_map", WHO + " Renommer une carte, changer sa visibilité ou en faire la carte du monde : "
+                "patch {expected_revision, name?, visibility? (gm/players), world?}.",
+                {"map_id": _S, "patch": {"type": "object"}, "conversation_id": CONV}, ("map_id", "patch"), "update_map"),
+    CreatorTool("creator_delete_map", WHO + " Supprimer une carte et ses placements (les lieux restent).",
+                {"map_id": _S, "expected_revision": _REV, "conversation_id": CONV}, ("map_id", "expected_revision"),
+                "delete_map"),
 )
 CREATOR_BY_NAME = {t.name: t for t in CREATOR_TOOLS}
 INSTRUCTIONS = ("Profil créateur d'univers (outils creator_*) : lisez d'abord le guide (ressource "
@@ -226,6 +261,8 @@ class CreatorProfile:
         totals = await asyncio.gather(*(self._call(claude_token, "list_entities", universe_id,
                                                    {"types": [t], "limit": 1}, "fr", rid) for t in creator_guide.COUNTED))
         counts = {t: int(page.get("total", 0)) for t, page in zip(creator_guide.COUNTED, totals)}
+        counts[creator_guide.MAP] = int((await self._call(claude_token, "list_maps", universe_id, {"limit": 1}, "fr",
+                                                          rid)).get("total", 0))
         return creator_guide.progress(universe, counts)
 
     async def guide(self, claude_token: str, universe_id: str | None, lang: str, focus: str | None,

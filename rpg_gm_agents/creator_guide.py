@@ -28,6 +28,7 @@ class Step:
     write: Mapping[str, str]
     counts: tuple[str, ...] = ()  # types d'éléments comptés pour l'avancement
     minimum: int = 1  # règle explicite : l'étape est faite à partir de ce nombre d'éléments (somme des types comptés)
+    optional: bool = False  # proposée mais jamais « étape suivante » : l'univers est jouable sans elle
 
 
 STEPS: tuple[Step, ...] = (
@@ -41,10 +42,16 @@ STEPS: tuple[Step, ...] = (
     Step("systeme", {"fr": "Système de règles", "en": "Rules system"},
          {"fr": ("Avec quel système de règles jouer (un seul par univers) ?",),
           "en": ("Which rules system will be used (one per universe)?",)},
-         {"fr": "Proposez les systèmes de `creator_list_rule_systems`, puis créez l'univers avec `creator_create_universe` "
-                "(universe_id `universe/<slug>`, nom {fr, en}, description = genre, ton et époque, edition_id du système).",
-          "en": "Offer the systems from `creator_list_rule_systems`, then create the universe with `creator_create_universe` "
-                "(universe_id `universe/<slug>`, name {fr, en}, description = genre, tone and era, edition_id of the system)."}),
+         {"fr": "Proposez les systèmes de `creator_list_rule_editions`, puis créez l'univers avec `creator_create_universe` "
+                "(universe_id `universe/<slug>`, nom {fr, en}, description = genre, ton et époque, edition_id du système). "
+                "Système absent de la plateforme (ou « texte seul » souhaité) : edition_id `text-only` et `rules_system` "
+                "(nom du système) ; quand il arrive sur la plateforme, `creator_attach_rules_system` le rattache et rend "
+                "les PNJ et objets à relier aux règles.",
+          "en": "Offer the systems from `creator_list_rule_editions`, then create the universe with `creator_create_universe` "
+                "(universe_id `universe/<slug>`, name {fr, en}, description = genre, tone and era, edition_id of the system). "
+                "System missing from the platform (or \"text only\" wanted): edition_id `text-only` and `rules_system` "
+                "(the system name); once it reaches the platform, `creator_attach_rules_system` attaches it and returns "
+                "the NPCs and items to link to the rules."}),
     Step("histoire", {"fr": "Histoire et lore", "en": "History and lore"},
          {"fr": ("Quels grands événements ont façonné le monde ?", "Quels mythes, religions ou secrets ?",
                  "Faut-il un calendrier propre à l'univers ?"),
@@ -59,6 +66,18 @@ STEPS: tuple[Step, ...] = (
          {"fr": "Grandes zones en `location/<slug>` ; reliez-les avec `creator_create_relation` (kind `contains`).",
           "en": "Large areas as `location/<slug>`; link them with `creator_create_relation` (kind `contains`)."},
          ("location",)),
+    Step("carte", {"fr": "Carte (facultatif)", "en": "Map (optional)"},
+         {"fr": ("Voulez-vous une carte du monde ?", "La générer d'après la géographie décrite, ou importer une image "
+                 "(PNG, JPEG, WebP) ou une scène Foundry VTT ?"),
+          "en": ("Do you want a world map?", "Generate it from the geography described, or import an image "
+                 "(PNG, JPEG, WebP) or a Foundry VTT scene?")},
+         {"fr": "`creator_generate_map`, `creator_import_map` ou `creator_import_foundry_scene` (map {id `map/<slug>`, name "
+                "{fr, en}, …}), puis `creator_place_locations` pour y placer les lieux déjà créés ; `creator_update_map` "
+                "(world=true) en fait la carte du monde. Étape facultative : sans carte, l'univers reste jouable.",
+          "en": "`creator_generate_map`, `creator_import_map` or `creator_import_foundry_scene` (map {id `map/<slug>`, name "
+                "{fr, en}, …}), then `creator_place_locations` to place the locations already created; `creator_update_map` "
+                "(world=true) makes it the world map. Optional step: the universe is playable without a map."},
+         ("map",), 1, True),
     Step("races", {"fr": "Races et peuples", "en": "Races and peoples"},
          {"fr": ("Quels peuples vivent là ?", "Leur apparence, leurs traits, leurs langues, leur terre d'origine ?"),
           "en": ("Which peoples live there?", "Their appearance, traits, languages, homeland?")},
@@ -95,7 +114,8 @@ STEPS: tuple[Step, ...] = (
          ("scene",)),
 )
 BY_ID = {s.id: s for s in STEPS}
-COUNTED = tuple(sorted({t for s in STEPS for t in s.counts}))
+MAP = "map"  # compté par list_maps du codex, pas par list_entities
+COUNTED = tuple(sorted({t for s in STEPS for t in s.counts} - {MAP}))
 
 TEXT = {
     "fr": {
@@ -164,7 +184,7 @@ def progress(universe: Mapping[str, Any] | None, counts: Mapping[str, int]) -> d
         steps.append({"id": step.id, "done": done,
                       **({"count": sum(int(counts.get(t, 0)) for t in step.counts), "minimum": step.minimum}
                          if step.counts else {})})
-    todo = [s["id"] for s in steps if not s["done"]]
+    todo = [s["id"] for s in steps if not s["done"] and not BY_ID[s["id"]].optional]
     return {"universe_id": universe.get("id") if universe else None,
             "edition_id": universe.get("edition_id") if universe else None,
             "steps": steps, "next_step": todo[0] if todo else None,
