@@ -6,7 +6,7 @@ import pytest
 from rpg_gm_agents import claude_consignes
 from rpg_gm_agents.claude_play import HINTS
 from tests.test_claude_gateway import MINE, PLAYED, Rpc
-from tests.test_claude_play import ANA, GINA, SESSION, called, play  # noqa: F401 (fixture)
+from tests.test_claude_play import ANA, FIGHT, GINA, SESSION, called, play  # noqa: F401 (fixture)
 
 
 @pytest.fixture
@@ -47,7 +47,8 @@ def test_an_assistant_follows_the_game_and_proposes_but_never_speaks_to_the_tabl
     before = len(table.calls)
     for name, arguments in (("gm_narrate", {"text": "Le vent se lève."}), ("gm_write_summary", {"text": "Résumé."}),
                             ("gm_set_mode", {"mode": "combat"}),
-                            ("gm_request_roll", {"expression": "1d20", "label": "Perception", "secret": True})):
+                            ("gm_request_roll", {"expression": "1d20", "label": "Perception", "secret": True}),
+                            *FIGHT):
         failed, body = rpc.call(name, campaign_ref=MINE, **arguments)
         assert failed and body["error"] == {"code": "claude_assistant_only", "hint": HINTS["claude_assistant_only"]}, name
     assert {tool for tool, _, _ in table.calls[before:]} <= {"claude_find_sessions"}
@@ -93,7 +94,8 @@ def test_start_instructions_come_in_three_versions_by_profile(play):
 
 
 @pytest.mark.parametrize("version,musts", [
-    ("mj-principal", ("gm_wait_for_event", "jamais de dés", "difficulté", "issue", "relève", "gm_write_summary")),
+    ("mj-principal", ("gm_wait_for_event", "jamais de dés", "difficulté", "issue", "relève", "gm_write_summary",
+                      "gm_pose_condition", "gm_place_zone", "gm_combat")),
     ("mj-assistant", ("gm_send_note", "jamais à la table", "jamais de dés", "difficulté", "dernier mot", "relève")),
     ("aide-joueur", ("ne proposez aucune action", "ne jouez pas", "ce que voit le joueur", "jamais de dés")),
 ])
