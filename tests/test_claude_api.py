@@ -149,7 +149,8 @@ def test_assistant_message_from_another_provider_is_rebuilt():
             Message("assistant", None, tool_calls=[ToolCall("call_0", "roll", {"n": 1})]),
             Message("tool", "4", tool_call_id="call_0", name="roll"),
             Message("assistant", ""), Message("user", "Invalid output.")]
-    run(provider(wire).complete(LLMRequest(MODEL, msgs)))
+    roll = ToolSpec("roll", "Roll dice", {"type": "object", "properties": {"n": {"type": "integer"}}})
+    run(provider(wire).complete(LLMRequest(MODEL, msgs, tools=[roll])))
     sent = wire.bodies[0]["messages"]
     assert sent[1] == {"role": "assistant", "content": [{"type": "tool_use", "id": "call_0", "name": "roll", "input": {"n": 1}}]}
     assert sent[2]["content"][0]["type"] == "tool_result"
@@ -413,3 +414,82 @@ def test_bench_live_batch_variant_skips_latency_and_labels_each_trial(tmp_path, 
 def datetime_month():
     from rpg_gm_agents.costs import current_month
     return current_month()
+
+
+# --- Revue indépendante de la PR #32 ---------------------------------------------------------------------------------
+
+def test_tool_history_without_tools_is_flattened_to_text():
+    """Relance structurée de l'arbitre après sa boucle d'outils : l'API refuse tool_use/tool_result sans `tools`."""
+    wire = Wire((200, message([{"type": "text", "text": "{}"}])))
+    msgs = [Message("system", "s"), Message("user", "u"),
+            Message("assistant", "Je lis.", tool_calls=[ToolCall("toolu_1", "get_character", {"ident": "pc/a"})],
+                    provider_blocks=[{"type": "thinking", "thinking": "", "signature": "sig"},
+                                     {"type": "tool_use", "id": "toolu_1", "name": "get_character", "input": {"ident": "pc/a"}}]),
+            Message("tool", '{"hp": 3}', tool_call_id="toolu_1", name="get_character"),
+            Message("assistant", "Il a 3 PV."), Message("user", "Now output your final resolution as JSON.")]
+    run(provider(wire).complete(LLMRequest(MODEL, msgs, response_schema=Intent.model_json_schema())))
+    body = wire.bodies[0]
+    sent = json.dumps(body["messages"])
+    assert "tools" not in body and "tool_use" not in sent and "tool_result" not in sent and "thinking" not in sent
+    assert body["messages"][1] == {"role": "assistant", "content": 'Je lis.\n[tool call get_character {"ident": "pc/a"}]'}
+    assert body["messages"][2] == {"role": "user", "content": '[tool result get_character] {"hp": 3}'}
+
+
+def test_batch_call_arriving_while_a_batch_is_polled_is_sent_in_the_next_batch():
+    def ended(i):
+        return {"id": f"b{i}", "type": "message_batch", "processing_status": "ended",
+                "results_url": f"https://api.anthropic.test/v1/messages/batches/b{i}/results"}
+
+    def result(text):
+        return json.dumps({"custom_id": "r0", "result": {"type": "succeeded", "message": message(
+            [{"type": "text", "text": text}])}})
+    wire = Wire((200, {"id": "b1", "type": "message_batch", "processing_status": "in_progress"}),
+                (200, ended(1)), (200, ended(1)), (200, result("A")),
+                (200, ended(2)), (200, ended(2)), (200, result("B")))
+    p = provider(wire, batch=True, batch_poll_s=0.05, batch_window_s=0.0)
+
+    async def late():
+        a = asyncio.create_task(p.complete(LLMRequest(MODEL, [Message("user", "a")])))
+        await asyncio.sleep(0.02)  # pendant le suivi du premier lot
+        b = await asyncio.wait_for(p.complete(LLMRequest(MODEL, [Message("user", "b")])), 2)
+        return (await a).content, b.content
+    assert run(late()) == ("A", "B")
+
+
+def test_a_cancelled_call_is_recorded_with_its_charged_estimate():
+    engine = make_engine("sqlite://")
+
+    class Hang:
+        name = "anthropic"
+
+        async def complete(self, request):
+            await asyncio.sleep(10)
+    llm = LLMClient(Hang(), Settings(provider="anthropic", models={"router": MODEL}, prices={MODEL: PRICE}))
+    llm.on_call = CostLedger(engine, "t")
+    turn = SessionBudget(Limits()).new_turn()
+
+    async def cancel():
+        task = asyncio.create_task(llm.complete("router", [Message("user", "u" * 300)], turn))
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    run(cancel())
+    with Session(engine) as s:
+        row, = s.exec(select(LLMCostRow)).all()
+    assert row.failed and row.input_tokens > 0 and row.cost == pytest.approx(turn.eur)
+
+
+def test_batch_mode_needs_the_claude_provider(monkeypatch):
+    from rpg_gm_agents.bench import runner
+    monkeypatch.setenv("ANTHROPIC_BATCH", "on")
+    assert not runner.batch_mode(runner.Variant("or", mode="live", env={"LLM_PROVIDER": "openrouter"}))
+    assert runner.batch_mode(runner.Variant("c", mode="live", env={"LLM_PROVIDER": "anthropic"}))
+
+
+def test_explicit_zero_cache_prices_stay_free():
+    env = {"LLM_PROVIDER": "openrouter", "GM_AGENTS_FREE_ONLY": "true", "MODEL_ROUTER": "a/b:free",
+           "MODEL_ARBITER": "a/b:free", "MODEL_NARRATOR": "a/b:free", "MODEL_DIRECTOR": "a/b:free",
+           "MODEL_ARCHITECT": "a/b:free",
+           "LLM_PRICES": json.dumps({"a/b:free": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}})}
+    assert Settings.from_env(env).free_only

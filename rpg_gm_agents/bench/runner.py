@@ -121,13 +121,27 @@ def _live_llm(rec: "RecordingProvider", settings: Settings, run: str) -> LLMClie
     """Client d'un essai live : chaque appel facturé entre au suivi des coûts (base du service), sous le libellé de l'essai."""
     from rpg_gm_agents.costs import CostLedger
     llm = LLMClient(rec, settings)
-    llm.on_call = CostLedger(make_engine(), run)
+    llm.on_call = CostLedger(_cost_engine(), run)
     return llm
+
+
+_COST_ENGINES: dict[str, Any] = {}
+
+
+def _cost_engine():
+    """Une seule connexion à la base du suivi des coûts par URL, pour tout le passage du banc."""
+    from rpg_gm_agents.db import database_url
+    url = database_url()
+    if url not in _COST_ENGINES:
+        _COST_ENGINES[url] = make_engine(url)
+    return _COST_ENGINES[url]
 
 
 def batch_mode(variant: Variant) -> bool:
     """Traitement par lots de Claude API (CA-12) : moitié prix, réponses différées ; demandé par ANTHROPIC_BATCH=on."""
-    return variant.mode == "live" and variant.env.get("ANTHROPIC_BATCH", os.environ.get("ANTHROPIC_BATCH", "off")).lower() == "on"
+    def env(key: str, default: str) -> str:
+        return variant.env.get(key, os.environ.get(key, default)).strip().lower()
+    return variant.mode == "live" and env("LLM_PROVIDER", "fake") == "anthropic" and env("ANTHROPIC_BATCH", "off") == "on"
 
 
 def _script(sc: Scenario, variant: Variant) -> list[Any]:

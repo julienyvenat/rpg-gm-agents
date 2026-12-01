@@ -45,10 +45,23 @@ def _assistant(m: Message) -> dict[str, Any]:
     return {"role": "assistant", "content": blocks}
 
 
-def _messages(messages: list[Message]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _flatten(m: Message) -> Message:
+    """Historique d'outils mis en texte : l'API refuse tool_use/tool_result dans une requête sans `tools` (relance
+    structurée de l'arbitre après sa boucle d'outils)."""
+    if m.role == "tool":
+        return Message("user", f"[tool result {m.name or 'tool'}] {m.content or ''}")
+    if m.role == "assistant" and m.tool_calls:
+        calls = [f"[tool call {c.name} {json.dumps(c.arguments, ensure_ascii=False)}]" for c in m.tool_calls]
+        return Message("assistant", "\n".join(([m.content] if m.content else []) + calls))
+    if m.role == "assistant" and m.provider_blocks:
+        return Message("assistant", m.content)
+    return m
+
+
+def _messages(messages: list[Message], *, tools: bool = True) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     system = [{"type": "text", "text": m.content} for m in messages if m.role == "system" and m.content]
     out: list[dict[str, Any]] = []
-    for m in messages:
+    for m in messages if tools else [_flatten(m) for m in messages]:
         if m.role == "system":
             continue
         if m.role == "assistant":
@@ -128,7 +141,7 @@ class ClaudeProvider:
         self._flusher: asyncio.Task | None = None
 
     def build_params(self, r: LLMRequest) -> dict[str, Any]:
-        system, messages = _messages(r.messages)
+        system, messages = _messages(r.messages, tools=bool(r.tools))
         params: dict[str, Any] = {"model": r.model, "max_tokens": r.max_tokens}
         # Ordre de rendu fixe côté API (outils, système, messages) ; l'ordre des clés ici le rappelle.
         if r.tools:
@@ -176,8 +189,13 @@ class ClaudeProvider:
         return await future
 
     async def _flush(self) -> None:
-        await asyncio.sleep(self._window)  # regroupe les appels concurrents dans un même lot
-        pending, self._queue = self._queue, []
+        # Jusqu'à file vide : un appel arrivé pendant le suivi d'un lot part dans le lot suivant.
+        while self._queue:
+            await asyncio.sleep(self._window)  # regroupe les appels concurrents dans un même lot
+            pending, self._queue = self._queue, []
+            await self._send(pending)
+
+    async def _send(self, pending: list[tuple[dict[str, Any], LLMRequest, asyncio.Future]]) -> None:
         ids = {f"r{i}": item for i, item in enumerate(pending)}
         try:
             results = await self._run_batch([{"custom_id": cid, "params": p} for cid, (p, _, _) in ids.items()])

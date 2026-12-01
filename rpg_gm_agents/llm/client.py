@@ -119,6 +119,9 @@ class LLMClient:
             resp = await self.provider.complete(req)
         except asyncio.CancelledError:
             budget.record_cancelled(res)  # la requête est partie : le fournisseur a pu facturer l'entrée
+            estimate = Usage(res.est_input, 0)
+            self._notify(CallRecord(role, model, estimate, cost_eur(res.price, estimate),
+                                    int((time.monotonic() - t0) * 1000), self.provider.name, failed=True))
             self.failures.append((role, int((time.monotonic() - t0) * 1000)))
             raise
         except BaseException as error:

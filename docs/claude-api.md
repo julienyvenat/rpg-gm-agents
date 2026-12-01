@@ -62,8 +62,10 @@ part sans cache, sans erreur. Les jetons lus et écrits dans le cache apparaisse
 
 `ANTHROPIC_BATCH=on` dans l'`env` d'un variant live du banc : les appels concurrents d'une fenêtre d'une seconde
 partent dans un même lot (Message Batches API, moitié prix, cumulable avec le cache), suivi toutes les 30 s, résultats
-rangés par `custom_id`. Le banc joue ses situations l'une après l'autre : en pratique un lot par appel, réponse en
-quelques secondes à quelques minutes. Le service de jeu ne l'active jamais (réponses en direct).
+rangés par `custom_id` ; un appel arrivé pendant le suivi d'un lot part dans le lot suivant. Le banc joue ses
+situations l'une après l'autre : en pratique un lot par appel, et chaque appel attend au moins un suivi (30 s). Le lot
+divise le coût par deux mais allonge nettement le banc (une situation de 15 appels : plus de 7 minutes) ; il convient au
+banc planifié, pas à un essai rapide. Le service de jeu ne l'active jamais (réponses en direct).
 
 ## Suivi des coûts (lot 2, CA-13, CA-14)
 

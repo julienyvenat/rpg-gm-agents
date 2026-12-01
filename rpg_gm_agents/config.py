@@ -69,6 +69,10 @@ class Price:
                      self.input * 1.25 if self.cache_write is None else self.cache_write)
 
     @property
+    def free(self) -> bool:
+        return self.input == self.output == self.read == self.write == 0
+
+    @property
     def worst_input(self) -> float:
         return max(self.input, self.read, self.write)
 
@@ -106,7 +110,7 @@ class Settings:
         for model, label in self.model_choices:
             if (not isinstance(model, str) or not re.fullmatch(r'[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+:free', model) or len(model) > 160
                     or not isinstance(label, str) or not label.strip() or len(label) > 100
-                    or model in seen or self.prices.get(model) != Price(0.0, 0.0)):
+                    or model in seen or not getattr(self.prices.get(model), 'free', False)):
                 raise ConfigError('Choices require distinct free models with explicit zero prices', reason='bad_model_choices')
             seen.add(model)
     media_mode: str = "off"  # off | images | images+speech : la génération de médias coûte, elle est désactivée par défaut
@@ -170,7 +174,7 @@ class Settings:
             model = self.model_for(role)
             if not (model.endswith(':free') or model == 'openrouter/free'):
                 raise ConfigError('Free-only mode refuses a paid model', reason='free_only_model')
-            if self.prices.get(model) != Price(0.0, 0.0):
+            if not getattr(self.prices.get(model), 'free', False):
                 raise ConfigError('Free-only mode requires explicit zero prices', reason='free_only_price')
 
     def api_key(self) -> str:
