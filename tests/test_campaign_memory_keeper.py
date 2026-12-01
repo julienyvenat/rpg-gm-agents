@@ -412,3 +412,12 @@ def test_memory_spending_never_eats_the_session_budget(tmp_path):
     with Session(e.services.engine) as db:
         assert db.get(GameSession, sid).spent_tokens == before
     assert e.services.campaign_memory.status(sid)["spent_tokens"] > 0  # suivie à part, visible du MJ
+
+
+def test_planned_names_are_read_in_every_codex_shape():
+    from rpg_gm_agents.campaign_memory import _label
+    assert _label({"text": "Quai des Brumes", "content_lang": "fr"}, "fr") == "Quai des Brumes"  # vue localisée du codex
+    assert _label({"fr": "Le quai", "en": "The quay"}, "en") == "The quay"  # nom bilingue
+    assert _label({"fr": None, "en": "The quay"}, "fr") == "The quay"
+    assert _label({"text": None, "content_lang": "fr"}, "fr") is None  # sans nom : l'identifiant servira
+    assert _label("Le phare", "fr") == "Le phare" and _label("  ", "fr") is None
