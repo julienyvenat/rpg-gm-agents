@@ -1,4 +1,4 @@
-# Mémoire de campagne (CDC « Mémoire de campagne », lots 1 et 2)
+# Mémoire de campagne (CDC « Mémoire de campagne », lots 1, 2 et 5)
 
 La mémoire vit dans le hub (MJ seul, lot 0). Ce service la **remplit** sans action du MJ et rédige les **résumés**.
 
@@ -32,6 +32,22 @@ La mémoire vit dans le hub (MJ seul, lot 0). Ce service la **remplit** sans act
 - Le narrateur du MJ IA reçoit ce résumé joueurs (« PREVIOUSLY IN THE CAMPAIGN ») ; il ne lit jamais la mémoire
   complète, car toute sa narration part aux joueurs (décision du 28/11/2026).
 - Voix et lecture en début de séance : côté rpg-table (voix Piper en direct de rpg-media).
+
+## Entre deux séances (lot 5)
+Code : `rpg_gm_agents/agents/next_session.py`. Tests : `tests/test_campaign_suggestions.py`.
+- **Suggestions au MJ** (MC-17) : en fin de séance, après les résumés, les pistes (`lead`) et lieux ratés (`place_missed`)
+  encore ouverts, de l'IA comme du MJ, avec pour chacun une proposition de l'IA pour le remettre en jeu → entrée
+  `summary` du hub « Pistes pour la prochaine séance », clé `ai/summary/next-session-<uuid hub>`, MJ seul, une fois par
+  séance (rien d'ouvert : l'entrée le dit). Le MJ humain la lit dans sa vue mémoire, le MJ IA avec les outils de mémoire.
+  Le modèle en échec : la liste est écrite sans propositions. Corrigée par le MJ, elle n'est plus réécrite.
+- **Préparation d'avance** (MC-18) : le passage retient au plus 5 scènes du scénario (table `next_session_preparation`) :
+  la scène qui suit le lieu prévu le plus avancé déjà visité, puis celles des lieux ratés et des pistes (scène ou lieu du
+  scénario). L'agent de préparation (`PreparationService`, comme `prepare --scene`) passe ensuite sur ces scènes, **après**
+  le passage de mémoire et hors de son verrou, dans la langue de la préparation (`GM_AGENTS_PREPARER_LANG`) et jamais
+  dans celle de la séance : le contenu préparé est celui de l'univers de base, commun à toutes les campagnes. La mémoire
+  choisit quoi préparer, elle n'entre jamais dans ce contenu. Une scène déjà prête et inchangée ne coûte aucun appel au
+  modèle. Une scène en échec (codex, scope `codex:prepare` absent, budget) reste en attente : le rattrapage la reprend,
+  5 fois au plus. Suivi dans l'état du relevé (`next_session_preparation`).
 
 ## Réglages
 `MODEL_MEMORY` (sinon le modèle du narrateur), `GM_AGENTS_MEMORY_MAX_TOKENS` / `_MAX_EUR` (plafond d'un passage ; la

@@ -292,6 +292,14 @@ def session_recap(request: LLMRequest, *, player: bool) -> dict[str, Any]:
     return {"text": (" ".join(lines) or ("Séance sans événement notable." if fr else "Uneventful session."))[:3000]}
 
 
+def next_session_ideas(request: LLMRequest) -> dict[str, Any]:
+    """Une proposition factice par piste ou lieu reçu (ids de la requête). Déterministe."""
+    found = re.search(r"<items>(.*)</items>", _last_user(request), re.S)
+    items = json.loads(found.group(1)) if found else []
+    return {"ideas": [{"id": item["id"], "idea": f"Un PNJ ramène « {item['title']} » dans la conversation."}
+                      for item in items if isinstance(item, dict) and item.get("id")]}
+
+
 def minimal_instance(schema: dict[str, Any]) -> Any:
     """Instance minimale valide d'un JSON Schema (pydantic) : champs requis seulement, premier enum, `null` si permis,
     `$ref` locaux résolus. Les références récursives sont coupées par `null`/vide quand le schéma le permet."""
@@ -351,6 +359,7 @@ class ReactiveFakeProvider:
     - agent de préparation (`ScenePreparation`) : seulement les parties demandées, voir `scene_preparation` ;
     - IA de mémoire de campagne (`MemoryObservations`) : lieux, PNJ, pistes et promesses, voir `memory_observations` ;
       résumés de fin de séance (`GMSessionSummary`, `PlayerRecap`) : reprise de la transcription reçue, voir `session_recap` ;
+      suggestions entre séances (`NextSessionIdeas`) : une proposition par élément reçu, voir `next_session_ideas` ;
     - autre schéma : instance minimale valide ; ni outils ni schéma (résumés…) : texte court non vide.
     Déterministe : seule la rotation des narrations dépend d'un compteur. `requests` garde les requêtes reçues.
     """
@@ -402,6 +411,8 @@ class ReactiveFakeProvider:
             return memory_observations(request)
         if title in ("GMSessionSummary", "PlayerRecap"):
             return session_recap(request, player=title == "PlayerRecap")
+        if title == "NextSessionIdeas":
+            return next_session_ideas(request)
         if title == "SceneSuggestion":
             return {"ambiance": "Lumière tamisée, crépitement du feu, odeur de bois humide ; tempo lent.",
                     "gm_tip": "Laissez un silence avant de faire parler le premier PNJ.", "image_worthy": False,

@@ -174,6 +174,19 @@ class CampaignRecap(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class NextSessionPreparation(SQLModel, table=True):
+    """Scènes à préparer d'avance pour la séance suivante (CDC mémoire, lot 5, MC-18), choisies en fin de séance. La
+    préparation tourne hors du passage de mémoire ; une scène en échec reste ici et le rattrapage la reprend."""
+    __tablename__ = "next_session_preparation"
+    session_id: str = Field(primary_key=True)  # séance close : session du MJ IA, ou UUID hub (MJ humain)
+    universe_id: str  # universe/<slug> du codex (univers de base)
+    scenes: list[str] = Field(default_factory=list, sa_column=Column(JSON))  # scènes restant à préparer
+    done: bool = False
+    attempts: int = 0
+    last_error: Optional[str] = None
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class MediaRequest(SQLModel, table=True):
     """Média demandé à rpg-media pour un tour (asynchrone : le tour n'attend jamais le média)."""
 

@@ -27,7 +27,8 @@ def main(argv: list[str] | None = None) -> int:
     translate.add_argument("--target", action="append", help="règle à traduire (répétable) ; défaut : la file « requested »")
     translate.add_argument("--limit", type=int, default=10, help="nombre maximal de règles (1 à 50)")
     prepare = sub.add_parser("prepare", help="agent de préparation : préparer les scènes enregistrées dans le Studio (hors partie)")
-    prepare.add_argument("--lang", choices=("fr", "en"), default="fr", help="langue des textes préparés")
+    prepare.add_argument("--lang", choices=("fr", "en"), default=None,
+                         help="langue des textes préparés (défaut : GM_AGENTS_PREPARER_LANG, sinon fr)")
     prepare.add_argument("--scene", action="append", metavar="UNIVERSE:OWNER",
                          help="scène ou univers à préparer, ex. universe/x:scene/y (répétable) ; défaut : la file du codex")
     prepare.add_argument("--limit", type=int, default=10, help="scènes par passage (1 à 50)")
@@ -122,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         try:
             service = PreparationService(build_services())
+            args.lang = args.lang or service.s.settings.preparer_lang
             if args.watch:
                 asyncio.run(service.watch(lang=args.lang, limit=args.limit, interval=args.interval,
                                           on_report=lambda report: print(json.dumps(report, ensure_ascii=False), flush=True)))

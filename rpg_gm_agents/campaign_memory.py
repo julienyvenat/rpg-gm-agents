@@ -25,12 +25,12 @@ from typing import Any
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from rpg_gm_agents.agents import recap
+from rpg_gm_agents.agents import next_session, recap
 from rpg_gm_agents.agents.memory_keeper import (KEY_PREFIX, MAX_PLANNED, Planned, codex_ref, missed_places,
                                                 observe, records)
 from rpg_gm_agents.config import Limits
 from rpg_gm_agents.db import (CampaignMemoryCursor, CampaignRecap, GameSession, MemoryJournalSession, MemoryMessage,
-                              utcnow)
+                              NextSessionPreparation, utcnow)
 from rpg_gm_agents.errors import GMError
 from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.logging_utils import log_event
@@ -49,6 +49,7 @@ STALE_S = 14 * 86400.0  # séance sans message depuis 14 jours : plus interrogé
 MAX_FAILURES = 5  # échecs de suite : le rattrapage ne relance plus la séance (un nouveau tour, si)
 MAX_JOURNAL = 2000  # entrées du journal du hub relues par passage (MJ humain)
 GM_LINES = ("narration", "effect")  # entrées du journal écrites par le MJ
+PREPARED = ("prepared", "unchanged", "media_pending")  # scène préparée (un média en cours se termine par la file)
 
 
 @dataclass
@@ -84,6 +85,12 @@ def origin(body: dict[str, Any], known: list[dict[str, Any]]) -> dict[str, Any]:
     return {**body, "session_id": first or body["session_id"], "scene_ref": entry.get("scene_ref") or body.get("scene_ref")}
 
 
+def _preparation(row: NextSessionPreparation | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return {"scenes": list(row.scenes), "done": row.done, "attempts": row.attempts, "last_error": row.last_error}
+
+
 def _scene_ref(value: str | None) -> str | None:
     """Scène du codex (`codex:scene/<slug>`) ou, à défaut, titre de scène donné par la table (texte libre du hub)."""
     ref = codex_ref(value)
@@ -101,6 +108,8 @@ class CampaignMemoryService:
         self._queued: dict[str, dict[str, Any]] = {}  # au plus un passage en attente du verrou par session
         self._tasks: set[asyncio.Task] = set()
         self._planned: dict[str, Planned] = {}  # scénario lu une fois par session et par processus
+        self.prepare = None  # async (owners, lang) -> rapport de `PreparationService.run` (lot 5)
+        self._preparing: set[str] = set()
 
     # ---------- état ----------
 
@@ -192,7 +201,8 @@ class CampaignMemoryService:
                     "passes": row.passes, "last_outcome": row.last_outcome, "last_error": row.last_error,
                     "failures": row.failures, "spent_tokens": row.spent_tokens, "spent_eur": round(row.spent_eur, 6),
                     "counts": dict(row.counts or {}), "running": self._locks.get(session_id, asyncio.Lock()).locked(),
-                    "updated_at": row.updated_at}
+                    "updated_at": row.updated_at, "next_session_preparation": _preparation(db.get(NextSessionPreparation,
+                                                                                                    session_id))}
 
     def _spend(self, session_id: str, budget) -> None:
         with Session(self.engine) as db:
@@ -256,10 +266,13 @@ class CampaignMemoryService:
             queued["then_scene"] = then_scene or queued["then_scene"]
             return True
         self._queued[session_id] = {"reason": reason, "final": final, "then_scene": then_scene}
-        task = loop.create_task(self._background(session_id))
+        self._spawn(loop, self._background(session_id))
+        return True
+
+    def _spawn(self, loop, coro) -> None:
+        task = loop.create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        return True
 
     async def _background(self, session_id: str) -> None:
         try:
@@ -409,6 +422,63 @@ class CampaignMemoryService:
                 db.commit()
         counts["recap"] = 1
 
+    # ---------- entre deux séances (lot 5) ----------
+
+    async def _next_session(self, ctx: CallContext, subject: Subject, known: list[dict[str, Any]], planned: Planned,
+                            visited: set[str], budget, counts: dict[str, int]) -> None:
+        """Pistes ouvertes et lieux ratés proposés au MJ (MC-17), une fois par séance ; puis les scènes qui vont
+        probablement servir sont retenues pour la préparation d'avance (MC-18), lancée après le passage
+        (`prepare_next`). Un échec du modèle ne bloque pas la mémoire : la liste est écrite sans propositions."""
+        items = next_session.open_items(known)
+        if not any(entry.get("key") == next_session.key(subject.hub_id) for entry in known):
+            proposals: dict[str, str] = {}
+            if items:
+                try:
+                    proposals = await next_session.ideas(self.llm, items, budget, lang=subject.lang)
+                except GMError as exc:  # la liste reste utile sans les propositions
+                    log_event("campaign_memory.next_session", reason="ideas_failed", session_id=subject.id,
+                              code=exc.reason or exc.code)
+            entry = next_session.entry(items, proposals, subject.hub_id, lang=subject.lang)
+            if await self._record(ctx, entry, counts) is None:
+                log_event("campaign_memory.next_session", reason="entry_rejected", session_id=subject.id)
+        scenes = next_session.likely_scenes(items, planned, visited)
+        with Session(self.engine) as db:
+            if scenes and db.get(NextSessionPreparation, subject.id) is None:
+                db.add(NextSessionPreparation(session_id=subject.id, scenes=scenes,
+                                              universe_id=subject.universe_ref.removeprefix("codex:")))
+                db.commit()
+
+    async def prepare_next(self, session_id: str) -> None:
+        """Préparation d'avance des scènes retenues (MC-18), hors du verrou de la mémoire, dans la langue de la
+        préparation (le contenu préparé est celui de l'univers de base, commun à toutes les campagnes). Une scène en
+        échec reste en attente : le rattrapage la reprend, `MAX_FAILURES` fois au plus."""
+        if self.prepare is None or session_id in self._preparing:
+            return
+        with Session(self.engine) as db:
+            row = db.get(NextSessionPreparation, session_id)
+            if row is None or row.done:
+                return
+            owners = [(row.universe_id, scene) for scene in row.scenes]
+        self._preparing.add(session_id)
+        try:
+            try:
+                report = await self.prepare(owners, self.settings.preparer_lang)
+                failed = [r for r in report["results"] if r.get("outcome") not in PREPARED]
+                left = [r["owner_id"] for r in failed]
+                error = next((str(r.get("error") or r.get("outcome")) for r in failed), None)
+            except Exception as exc:  # noqa: BLE001 - codex ou modèle indisponible : repris par le rattrapage
+                left, error = [owner for _, owner in owners], type(exc).__name__
+            with Session(self.engine) as db:
+                row = db.get(NextSessionPreparation, session_id)
+                row.scenes, row.done, row.last_error, row.updated_at = left, not left, error, utcnow()
+                row.attempts += 1 if left else 0
+                db.add(row)
+                db.commit()
+            if left:
+                log_event("campaign_memory.next_session", reason="prepare_failed", session_id=session_id, code=error)
+        finally:
+            self._preparing.discard(session_id)
+
     def recap_for(self, campaign_ref: str, *, before: str | None = None) -> CampaignRecap | None:
         """Dernier résumé joueurs de la campagne, hors celui de la séance `before` (la séance en cours)."""
         with Session(self.engine) as db:
@@ -433,6 +503,8 @@ class CampaignMemoryService:
             if job is not None and job["then_scene"] is not None:
                 self._save(session_id, scene_ref=job["then_scene"])
         log_event("campaign_memory.pass", reason=report["outcome"], session_id=session_id, code=report.get("error"))
+        if report.get("final_done"):
+            self._spawn(asyncio.get_running_loop(), self.prepare_next(session_id))  # jamais sous le verrou (MC-18)
         return report
 
     async def _run(self, session_id: str, reason: str, final: bool) -> dict[str, Any]:
@@ -493,8 +565,11 @@ class CampaignMemoryService:
                 missed = {e["key"]: e for e in known if e.get("kind") == "place_missed" and isinstance(e.get("key"), str)
                           and e["key"].startswith(KEY_PREFIX)}
                 for body in missed_places(planned, visited, missed, lang=subject.lang):
-                    await self._record(ctx, origin({**body, "session_id": hub_id}, known), counts)
+                    entry = await self._record(ctx, origin({**body, "session_id": hub_id}, known), counts)
+                    if entry is not None:
+                        known.insert(0, entry)
                 await self._summaries(ctx, subject, known, budget, counts)
+                await self._next_session(ctx, subject, known, planned, visited, budget, counts)
                 final_done = True
         except GMError as exc:
             error = exc.reason or exc.code
@@ -545,6 +620,11 @@ class CampaignMemoryService:
             stale = waiting and (age >= idle_s or cursor.last_outcome == "failed")
             if closed or stale:
                 reports.append(await self.run(session_id, reason="catch_up", final=closed))
+        with Session(self.engine) as db:  # préparations d'avance en échec (lot 5)
+            waiting = db.exec(select(NextSessionPreparation.session_id).where(
+                NextSessionPreparation.done == False, NextSessionPreparation.attempts < MAX_FAILURES)).all()  # noqa: E712
+        for session_id in waiting[:limit]:
+            await self.prepare_next(session_id)
         return reports
 
     async def sweep(self, *, interval: float, limit: int = 20) -> None:

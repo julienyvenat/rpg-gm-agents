@@ -10,7 +10,9 @@ CDC « Préparation du scénario en amont » v1.0, lot 1 (PS-1 à PS-3, PS-7). C
 Le codex met en file, sans action du créateur, toute scène enregistrée au Studio, les scènes d'un PNJ ou d'un lieu
 modifié, et le stock d'un univers créé ou modifié. `rpg-gm-agents prepare --watch` vide cette file en continu
 (pause `--interval`, 30 s par défaut, quand elle est vide) : c'est la préparation automatique. Sans `--watch`, un seul
-passage ; `--scene universe/x:scene/y` prépare une scène précise. Jamais pendant un tour de jeu.
+passage ; `--scene universe/x:scene/y` prépare une scène précise. Jamais pendant un tour de jeu. Langue des textes :
+`--lang`, sinon `GM_AGENTS_PREPARER_LANG` (`fr` par défaut), la même pour la file et pour la préparation d'avance de la
+mémoire de campagne (lot 5, voir `campaign-memory.md`).
 
 ## Ce qui est préparé
 
