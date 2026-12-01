@@ -270,7 +270,7 @@ def test_batch_mode_groups_concurrent_calls_into_one_batch_at_half_price():
     assert a.usage.batch and b.usage.batch
     create = wire.requests[0]
     assert create[1] == "/v1/messages/batches" and [r["custom_id"] for r in create[2]["requests"]] == ["r0", "r1"]
-    assert create[2]["requests"][0]["params"]["cache_control"] == {"type": "ephemeral"}
+    assert "cache_control" not in create[2]["requests"][0]["params"]  # appel unique : rien à relire dans le cache
     assert cost_eur(PRICE, a.usage) == pytest.approx((10 * 0.10 + 4 * 0.50) / 2 / 1_000_000)
 
 
@@ -493,3 +493,59 @@ def test_explicit_zero_cache_prices_stay_free():
            "MODEL_ARCHITECT": "a/b:free",
            "LLM_PRICES": json.dumps({"a/b:free": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}})}
     assert Settings.from_env(env).free_only
+
+
+# --- Revue indépendante de la PR #32, second passage ----------------------------------------------------------------
+
+def test_single_shot_call_writes_only_the_stable_prefix_to_the_cache():
+    wire = Wire((200, message([{"type": "text", "text": "ok"}])))
+    run(provider(wire).complete(LLMRequest(MODEL, [Message("system", "Consignes du routeur."), Message("user", "u")])))
+    body = wire.bodies[0]
+    # Sans outils, la conversation n'est jamais renvoyée : l'écrire au cache coûterait 1,25 fois l'entrée pour rien.
+    assert "cache_control" not in body
+    assert body["system"][-1]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_stable_context_prefix_gets_its_own_breakpoint():
+    wire = Wire((200, message([{"type": "text", "text": "ok"}])))
+    text = "SCENE stable\n\nPLAYER volatile"
+    run(provider(wire).complete(LLMRequest(MODEL, [Message("system", "s"), Message("user", text, cache_split=12)],
+                                           tools=TOOLS)))
+    body = wire.bodies[0]
+    assert body["messages"] == [{"role": "user", "content": [
+        {"type": "text", "text": "SCENE stable", "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": "\n\nPLAYER volatile"}]}]
+    assert json.dumps(body).count("cache_control") == 3  # système, contexte stable, conversation : 3 points sur 4
+
+
+def test_narrator_puts_scene_recap_and_summary_before_the_volatile_context():
+    from types import SimpleNamespace
+
+    from rpg_gm_agents.agents.narrator import Narrator, NarrationRequest
+    req = NarrationRequest("Elarion", "Je salue.", scene_context="Le pont.", lore_context="Lore du tour.",
+                           previously="Recap.")
+    text, split = Narrator._context_block(req, SimpleNamespace(summary="Résumé.", lines=["a: b"]))
+    stable, volatile = text[:split], text[split:]
+    assert "Le pont." in stable and "Recap." in stable and "Résumé." in stable
+    assert "Lore du tour." in volatile and "a: b" in volatile and "Je salue." in volatile
+    assert Narrator._context_block(NarrationRequest("E", "x"), SimpleNamespace(summary="", lines=[]))[1] is None
+
+
+def test_claude_costs_default_to_dollars():
+    assert Settings.from_env({"LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": SECRET}).cost_currency == "USD"
+    assert Settings.from_env({"LLM_PROVIDER": "fake"}).cost_currency == "EUR"
+    assert Settings.from_env({"LLM_PROVIDER": "anthropic", "LLM_COST_CURRENCY": "EUR"}).cost_currency == "EUR"
+
+
+def test_a_timed_out_batch_reports_the_requests_already_billed(monkeypatch):
+    from rpg_gm_agents.llm import claude_api
+    logged = []
+    monkeypatch.setattr(claude_api, "log_event", lambda event, level=None, **f: logged.append((event, f)))
+    batch = {"id": "b", "type": "message_batch", "processing_status": "in_progress"}
+    cancelled = {**batch, "processing_status": "canceling",
+                 "request_counts": {"processing": 0, "succeeded": 2, "errored": 0, "canceled": 1, "expired": 0}}
+    wire = Wire((200, batch), (200, cancelled))
+    with pytest.raises(LLMUnavailable):
+        run(provider(wire, batch=True, batch_poll_s=0.0, batch_window_s=0.0, batch_max_wait_s=-1).complete(
+            LLMRequest(MODEL, [Message("user", "a")])))
+    assert logged == [("llm.batch_cancelled", {"rows": 2, "reason": "llm_batch_failed"})]

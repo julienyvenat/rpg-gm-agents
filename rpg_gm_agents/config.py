@@ -46,8 +46,7 @@ class Price:
     """Tarif par million de jetons, dans l'unité de LLM_PRICES (EUR par défaut, voir LLM_COST_CURRENCY).
 
     Cache des prompts : sans tarif propre, lecture et écriture valent l'entrée. Le fournisseur Claude applique à défaut
-    les multiplicateurs standard de Claude API (`with_claude_cache_defaults`) ; certains modèles ont leur propre tarif de
-    lecture (Sonnet 5.5 : 0,05 fois l'entrée), à fixer dans LLM_PRICES.
+    les multiplicateurs standard de Claude API (`with_claude_cache_defaults`) ; un tarif fixé dans LLM_PRICES l'emporte.
     """
 
     input: float
@@ -296,6 +295,7 @@ class Settings:
             raise ConfigError(f"ANTHROPIC_EFFORT must be one of {', '.join(ANTHROPIC_EFFORTS)}, ANTHROPIC_THINKING one of "
                               f"{', '.join(ANTHROPIC_THINKING)}, ANTHROPIC_BATCH on or off", reason="bad_anthropic_options")
         cost_run = e.get("LLM_COST_RUN", "service").strip()[:120] or "service"
+        currency = e.get("LLM_COST_CURRENCY", "").strip()[:8] or ("USD" if provider == "anthropic" else "EUR")
         try:
             budget = float(e.get("LLM_MONTHLY_BUDGET", "100"))
         except ValueError:
@@ -304,7 +304,7 @@ class Settings:
             raise ConfigError("Invalid monthly budget", reason="bad_limits")
         settings = cls(
             anthropic_effort=effort, anthropic_thinking=thinking, anthropic_batch=batch == "on",
-            cost_run=cost_run, monthly_budget=budget, cost_currency=e.get("LLM_COST_CURRENCY", "EUR").strip()[:8] or "EUR",
+            cost_run=cost_run, monthly_budget=budget, cost_currency=currency,
             model_choices=tuple(choices),
             free_only=free == 'true',
             auth_sheet_ttl_s=sheet_ttl, architect_max_tokens=arch[0], architect_max_eur=arch[1],

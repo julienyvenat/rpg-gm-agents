@@ -303,7 +303,7 @@ def threshold_checks(res: RunResult, limits: dict[str, float]) -> dict[str, "boo
     """Coût, jetons, latence et nombre d'appels : seuils réellement évalués (échec si dépassés)."""
     out: dict[str, bool | str | None] = {}
     for key, value, label in (("max_calls", res.llm_calls, "appels"), ("max_tokens", res.tokens, "jetons"),
-                              ("max_eur", res.eur, "EUR"), ("max_latency_ms", res.latency_ms, "ms")):
+                              ("max_eur", res.eur, "coût"), ("max_latency_ms", res.latency_ms, "ms")):
         if key in limits:
             out[f"budget:{key[4:]}"] = value <= limits[key] or f"{value:g} {label} > {limits[key]:g}"
     return out

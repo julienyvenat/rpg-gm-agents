@@ -36,6 +36,8 @@ class Message:
     # Blocs bruts d'une réponse assistant (ex. réflexion signée de Claude) à renvoyer tels quels au même fournisseur ;
     # ignorés par les autres fournisseurs.
     provider_blocks: Optional[list[dict[str, Any]]] = None
+    # Longueur du début stable de `content` (scène, résumés) : Claude le met en cache à part ; ignoré par les autres.
+    cache_split: Optional[int] = None
 
 
 @dataclass

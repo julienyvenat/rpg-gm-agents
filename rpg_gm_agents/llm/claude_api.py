@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from typing import Any
 
@@ -17,6 +18,7 @@ import anthropic
 from rpg_gm_agents.config import key_rejected_message
 from rpg_gm_agents.errors import InvalidModelOutput, LLMUnavailable
 from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, Message, ToolCall, Usage, valid_token_count
+from rpg_gm_agents.logging_utils import log_event
 
 DEFAULT_URL = "https://api.anthropic.com"
 CACHE = {"type": "ephemeral"}
@@ -73,6 +75,12 @@ def _messages(messages: list[Message], *, tools: bool = True) -> tuple[list[dict
                 block["is_error"] = True
         else:
             block = {"type": "text", "text": _text(m.content)}
+            if m.cache_split and 0 < m.cache_split < len(block["text"]):
+                # Contexte stable (scène, résumés) en tête, avec son propre point de cache ; la suite change à chaque tour.
+                text = block["text"]
+                out.append({"role": "user", "content": [{"type": "text", "text": text[:m.cache_split], "cache_control": CACHE},
+                                                        {"type": "text", "text": text[m.cache_split:]}]})
+                continue
         prev = out[-1] if out else None
         if prev is not None and prev["role"] == "user" and isinstance(prev["content"], list):
             prev["content"].append(block)  # résultats d'outils groupés dans un seul message utilisateur
@@ -149,7 +157,9 @@ class ClaudeProvider:
         if system:
             params["system"] = system
         params["messages"] = messages
-        params["cache_control"] = CACHE
+        if r.tools:
+            # Seule la boucle d'outils renvoie la conversation : un appel unique ne paierait que l'écriture du cache.
+            params["cache_control"] = CACHE
         # Pas de température : les modèles 5.5 la refusent. Pas de tool_choice : « auto » par défaut ; any/tool sont refusés.
         output: dict[str, Any] = {"effort": self.effort}
         if r.response_schema is not None:
@@ -225,7 +235,11 @@ class ClaudeProvider:
         deadline = time.monotonic() + self._max_wait
         while batch.processing_status != "ended":
             if time.monotonic() > deadline:
-                await self._client.messages.batches.cancel(batch.id)
+                cancelled = await self._client.messages.batches.cancel(batch.id)
+                counts = getattr(cancelled, "request_counts", None)
+                # Les requêtes déjà réussies restent facturées : le signaler, faute de pouvoir les inscrire au suivi.
+                log_event("llm.batch_cancelled", logging.WARNING, rows=getattr(counts, "succeeded", None),
+                          reason="llm_batch_failed")
                 raise LLMUnavailable("Batch took too long", reason="llm_batch_failed")
             await asyncio.sleep(self._poll)
             batch = await self._client.messages.batches.retrieve(batch.id)

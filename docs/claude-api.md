@@ -18,7 +18,7 @@ préprod et le refus de démarrer en production avec la clé sont le lot 4.
 | `ANTHROPIC_THINKING` | `default` (paramètre absent : réflexion adaptative des modèles 5.5), `adaptive`, `between_tools` (Sonnet 5.5 : pas de réflexion avant le premier outil), `disabled` (modèles qui l'acceptent encore) |
 | `ANTHROPIC_BATCH` | `on` : traitement par lots, **banc d'évaluation seulement** (le service de jeu l'ignore) |
 | `LLM_PRICES` | tarifs par million de jetons, avec le cache : voir ci-dessous |
-| `LLM_COST_CURRENCY` | unité de `LLM_PRICES` et des plafonds en coût (défaut `EUR` ; `USD` pour Claude API) |
+| `LLM_COST_CURRENCY` | unité de `LLM_PRICES` et des plafonds en coût (défaut `USD` avec `LLM_PROVIDER=anthropic`, `EUR` sinon) |
 | `LLM_MONTHLY_BUDGET` | budget mensuel du crédit Claude API (défaut 100) |
 | `LLM_COST_RUN` | libellé du test en cours dans le suivi des coûts (défaut `service`) |
 
@@ -26,13 +26,12 @@ Tarifs Claude API (USD par million de jetons, au 01/12/2026, https://platform.cl
 
 ```json
 {"claude-haiku-5-5":  {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write": 0.125},
- "claude-sonnet-5-5": {"input": 2.00, "output": 10.00, "cache_read": 0.10, "cache_write": 2.50}}
+ "claude-sonnet-5-5": {"input": 2.00, "output": 10.00, "cache_read": 0.20, "cache_write": 2.50}}
 ```
 
-Sans `cache_read`/`cache_write`, le fournisseur Claude prend 0,1 et 1,25 fois l'entrée (tarif standard). Sonnet 5.5 lit
-le cache à 0,05 fois l'entrée : fixez-le. Haiku 5.5 coûte cinq fois plus au-delà de 100 000 jetons de prompt ; les
-plafonds d'un tour (60 000 jetons) restent en dessous. Avec `LLM_COST_CURRENCY=USD`, les plafonds `MAX_COST_EUR_PER_*`
-s'entendent aussi en dollars (même unité que `LLM_PRICES`).
+Sans `cache_read`/`cache_write`, le fournisseur Claude prend 0,1 et 1,25 fois l'entrée (tarif standard). Haiku 5.5 coûte cinq fois plus au-delà de 100 000 jetons de prompt ; les
+plafonds d'un tour (60 000 jetons) restent en dessous. Avec Claude API, les plafonds `MAX_COST_EUR_PER_*` s'entendent
+donc en dollars (même unité que `LLM_PRICES`).
 
 ## Appels des agents (lot 0)
 
@@ -48,14 +47,18 @@ Le fournisseur traduit l'interface neutre (`llm/types.py`) vers l'API Messages :
 
 ## Cache des prompts (lot 1, CA-11)
 
-L'API rend toujours le prompt dans l'ordre fixe **outils → système → messages**. Deux points de cache sur quatre :
+L'API rend toujours le prompt dans l'ordre fixe **outils → système → messages**. Au plus trois points de cache sur
+quatre :
 1. le dernier bloc du système (consignes de l'agent) : outils et consignes forment le préfixe stable partagé par tous les
    appels d'un même agent, d'un tour à l'autre ;
-2. le cache automatique de la requête (`cache_control` racine) : toute la conversation, que la boucle d'outils de
-   l'arbitre renvoie 6 à 10 fois par tour (règles, fiches et lore lus par les outils compris).
+2. le début stable du contexte du narrateur (scène, rappel de la séance précédente, résumé de séance), d'un tour à
+   l'autre (`Message.cache_split`, ignoré par les autres fournisseurs) ; le lore du tour, l'historique récent, les faits
+   du tour et le texte du joueur viennent après ;
+3. avec des outils seulement, le cache automatique de la requête (`cache_control` racine) : toute la conversation, que
+   la boucle d'outils renvoie à chaque étape (règles, fiches et lore lus par les outils compris). Un appel unique sans
+   outils (routeur, monteur de scène, mémoire…) ne le pose pas : l'écrire coûterait 1,25 fois l'entrée sans relecture.
 
-Dans le message de contexte d'un agent, les données les plus variables (historique récent, faits du tour, texte du
-joueur) viennent en dernier, après la scène et le lore. Minimum cacheable : 512 jetons sur Haiku 5.5 ; en dessous, l'appel
+Minimum cacheable : 512 jetons sur Haiku 5.5 ; en dessous, l'appel
 part sans cache, sans erreur. Les jetons lus et écrits dans le cache apparaissent dans le suivi des coûts.
 
 ## Traitement par lots (lot 1, CA-12)

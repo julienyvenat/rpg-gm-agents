@@ -38,6 +38,7 @@ MESSAGES = {
     "campaign_memory.pass": "Campaign memory pass processed",
     "campaign_memory.next_session": "Next session suggestions step failed",
     "db.migrate": "Data migration applied",
+    "llm.batch_cancelled": "LLM batch cancelled at its deadline; succeeded requests are billed but not recorded",
 }
 LIBRARY_EVENT, LIBRARY_MESSAGE = "library_event", "Library event"
 
