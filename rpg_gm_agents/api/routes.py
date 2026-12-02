@@ -27,7 +27,7 @@ from rpg_gm_agents.services import Services
 from rpg_gm_agents.table_dice import TableLink
 from rpg_gm_agents.table_bridge import TableBridge, BridgeSessionReceipt, BridgeTurn, RosterState, fingerprint
 from sqlalchemy.exc import IntegrityError
-from rpg_gm_agents.turns import TurnRequest, character_id
+from rpg_gm_agents.turns import StoredEvent, TurnRequest, character_id
 
 MAX_OPEN_SESSIONS = 5
 CAMPAIGN = r"^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$"
@@ -645,7 +645,11 @@ def build_router(svc: Services) -> APIRouter:
                 if guard:
                     try:
                         await guard()
-                    except GMError:
+                    except GMError as e:
+                        # Fin de flux explicite (YVE-167) : la table conclut l'action en échec avec ce code. L'événement
+                        # retenu n'est pas transmis ; la trame d'erreur prend son numéro.
+                        yield StoredEvent(ev.seq,'error','all',{'error':{'code':e.code,'message':e.message,
+                            'details':e.details},'request_id':req.request_id},ev.turn_id).sse()
                         return
                 yield ev.sse()
 
