@@ -105,6 +105,10 @@ class FakeCodex:
                 found["revision"] += 1
                 found.update({k: v for k, v in patch.items() if k in ("name", "places")})
             return found
+        if tool == "get_universe_dashboard":  # lot 3 : calculé par le codex, sans IA
+            return {"summary": {"fr": f"{len(u['entities'])} élément(s)"}, "gaps": [], "fingerprint": "f" + str(len(u["entities"]))}
+        if tool == "undo_conversation_writes":
+            return {"undone": [e for e, v in u["entities"].items() if v.get("conversation_id") == args["request"]["conversation_id"]]}
         if tool == "attach_rules_system":
             if args["expected_revision"] != u["revision"]:
                 return self.error("conflict")
@@ -406,3 +410,23 @@ def test_guide_progress_rules_are_explicit_and_deterministic():
     assert creator_guide.progress(universe, {"lore": 2, "location": 2}) == state
     lieux = next(s for s in state["steps"] if s["id"] == "lieux")
     assert lieux == {"id": "lieux", "done": False, "count": 2, "minimum": 3}
+
+
+def test_dashboard_tasks_pending_and_undo_of_lots_3_to_5_are_exposed_in_the_universe_of_the_call(setup):
+    """Bilan et manques dans le chat : ceux du codex (le même tableau de bord que le Studio, UC-15, UC-16)."""
+    client, codex, tokens, *_ = setup
+    names = Rpc(client, CELIA).tools()
+    assert {"creator_get_universe_dashboard", "creator_get_universe_tasks", "creator_launch_universe_tasks",
+            "creator_list_pending_changes", "creator_list_conversation_writes", "creator_undo_conversation_writes"} <= names
+    ok(Rpc(client, CELIA).call("creator_create_universe", universe_id="universe/brumes", name=text("Brumes"),
+                               edition_id="dnd5e-srd-5.2.1", conversation_id=CONV))
+    ok(Rpc(client, CELIA).call("creator_create_entity", universe_id="universe/brumes", conversation_id=CONV,
+                               entity={"id": "location/port", "type": "location", "name": text("Port")}))
+    board = ok(Rpc(client, CELIA).call("creator_get_universe_dashboard", universe_id="universe/brumes"))
+    assert board["fingerprint"] == "f1" and codex.calls[-1][1] == {"universe_id": "universe/brumes"}
+    assert codex.calls[-1][2] == "codex|user/celia|universe/brumes"
+    undone = ok(Rpc(client, CELIA).call("creator_undo_conversation_writes", universe_id="universe/brumes",
+                                        request={"conversation_id": CONV, "count": "all"}))
+    assert undone["undone"] == ["location/port"]
+    failed, body = Rpc(client, EVE).call("creator_get_universe_dashboard", universe_id="universe/brumes")
+    assert failed and body["error"]["code"] == "not_found"

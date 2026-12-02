@@ -22,6 +22,7 @@ MESSAGES = {
     "mcp.tool": "MCP invocation completed",
     "claude.tool": "Claude gateway invocation completed",
     "claude.journal_failed": "Claude tool journal entry not delivered to the table",
+    "studio_assistant.reply": "Studio assistant reply completed",
     "tool.call": "Tool call completed",
     "turn.failed": "Turn failed",
     "budget.exceeded": "Budget exceeded",

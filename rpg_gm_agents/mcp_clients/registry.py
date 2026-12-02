@@ -436,6 +436,21 @@ CATALOG: tuple[ToolDef, ...] = (
     ToolDef("delete_map", "codex", "codex:write", "Delete a map and its placements.",
             _obj({"map_id": _S, "expected_revision": _REV, **_CONV}, ["map_id", "expected_revision"]), (CREATOR,),
             _CREATOR_INJECT, user_token=True),
+    # Lots 3 à 5 : bilan et manques calculés par le codex (le même que dans le Studio), liste de tâches, modifications
+    # en attente (avant / après) et annulation des écritures d'une conversation.
+    ToolDef("get_universe_dashboard", "codex", "codex:read", "Universe dashboard: estimated play time, complexity, level, gaps.",
+            _obj({}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("get_universe_tasks", "codex", "codex:read", "Universe task list (portraits, voices, images, scenes) and state.",
+            _obj({"kind": _S, "state": _S}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("launch_universe_tasks", "codex", "codex:write", "Queue the universe tasks still to do or in error.",
+            _obj({"launch": _OBJ}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("list_pending_changes", "codex", "codex:read", "AI changes waiting for the creator (before / after).",
+            _obj({"status": _S, "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                  "offset": {"type": "integer", "minimum": 0}}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("list_conversation_writes", "codex", "codex:read", "AI conversations on the universe and their writes.",
+            _obj({"conversation_id": _S}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("undo_conversation_writes", "codex", "codex:write", "Undo the last writes of a conversation.",
+            _obj({"request": _OBJ}, ["request"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
 )
 BY_NAME: dict[str, ToolDef] = {t.name: t for t in CATALOG}
 LocalHandler = Callable[[dict[str, Any], CallContext], Awaitable[dict[str, Any]]]
