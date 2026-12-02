@@ -25,7 +25,8 @@ class NpcTable(FakeSceneTable):
 
     def __init__(self):
         super().__init__()
-        self.lines = {'greeting'}
+        self.lines = {'greeting': 'Bienvenue au port.', 'rumor': 'On dit que le phare est hanté.'}
+        self.recorded = {'greeting'}  # « rumor » n'est pas encore enregistrée : la table la dit en `live`
 
     async def call(self, tool, arguments, *, token, request_id):
         if tool not in ('say_npc_line', 'attach_npc_voice'):
@@ -36,9 +37,14 @@ class NpcTable(FakeSceneTable):
             return ToolResult(True, {'event_id': arguments['event_id'], 'asset_ref': arguments['asset_ref'], 'in_time': True})
         if 'key' in arguments and arguments['key'] not in self.lines:
             return ToolResult(False, {'error': {'code': 'not_found'}}, 'not_found')
-        voice = 'cry' if arguments['npc_id'].startswith('monster/') else 'line' if 'key' in arguments else 'live'
+        if 'key' not in arguments and 'text' not in arguments and not arguments['npc_id'].startswith('monster/'):
+            return ToolResult(False, {'error': {'code': 'validation_error'}}, 'validation_error')
+        voice = ('cry' if arguments['npc_id'].startswith('monster/') else 'line' if arguments.get('key') in self.recorded
+                 else 'live')
+        text = self.lines[arguments['key']] if 'key' in arguments else arguments.get('text')
         return ToolResult(True, {'operation_id': arguments['operation_id'], 'event_id': str(uuid.uuid5(uuid.NAMESPACE_URL, arguments['operation_id'])),
-                                 'voice': voice, 'wait_ms': 3000 if voice == 'live' else 0, 'private': 'to' in arguments})
+                                 'voice': voice, 'wait_ms': 3000 if voice == 'live' else 0, 'private': 'to' in arguments}
+                          | ({'text': text} if voice == 'live' else {}))
 
 
 class Media:
@@ -126,6 +132,14 @@ def test_an_improvised_line_is_cloned_from_the_confirmed_voice_and_attached(npc_
     assert 'SECRET' not in str(result.data) and 'Je suis Mara' not in str(result.data)
 
 
+def test_an_unrecorded_signature_line_is_cloned_with_the_words_the_table_said(npc_world):
+    registry, voice, backend, media, _, _, ctx = npc_world
+    result = speak(registry, voice, {'npc_id': 'npc/mara', 'key': 'rumor', 'text': 'Autre chose.'}, ctx)
+    assert result.data['voice'] == 'live' and 'text' not in result.data
+    assert media.bodies[0][0]['speech']['text'] == 'On dit que le phare est hanté.'
+    assert len(backend.sent('attach_npc_voice')) == 1
+
+
 def test_a_late_or_missing_voice_is_never_attached_and_never_blocks(npc_world):
     registry, voice, backend, media, _, _, ctx = npc_world
     media.done_after = 10 ** 6  # le GPU ne répond pas à temps : la table a déjà lu la voix du narrateur (S-4)
@@ -148,6 +162,7 @@ def test_mute_creatures_private_lines_and_validation(npc_world):
     private = speak(registry, voice, {'npc_id': 'npc/mara', 'key': 'greeting',
                                       'character_id': 'characters:character/' + str(uuid.uuid4())}, ctx)
     assert private.data['private'] is True and backend.sent('say_npc_line')[-1]['to'].startswith('characters:character/')
+    assert not speak(registry, voice, {'npc_id': 'npc/mara', 'key': 'Salut'}, ctx).ok  # clé hors du schéma de l'outil
     for args in ({'npc_id': 'mara', 'text': 'x'}, {'npc_id': 'npc/mara'}, {'npc_id': 'npc/mara', 'text': 'x', 'character_id': 'bob'}):
         with pytest.raises(GMError):
             speak(registry, voice, args, ctx)

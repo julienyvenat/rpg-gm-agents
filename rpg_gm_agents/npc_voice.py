@@ -43,8 +43,6 @@ class NpcVoice:
             raise ValidationFailed('Unknown line', reason='invalid_line_key')
         if to is not None and (not isinstance(to, str) or not CHARACTER.match(to)):
             raise ValidationFailed('Unknown character', reason='invalid_character')
-        if key is None and not (isinstance(text, str) and text.strip()) and not npc_id.startswith('monster/'):
-            raise ValidationFailed('A line needs a key or a text', reason='missing_line')
         body = {'npc_id': npc_id, 'lang': ctx.lang} | ({'to': to} if to else {})
         try:
             result = await self.say(ctx, body | ({'key': key} if key else {'text': text.strip()} if text else {}))
@@ -53,9 +51,9 @@ class NpcVoice:
                 raise
             result = await self.say(ctx, body | {'text': text.strip()})  # pas de réplique fétiche sous cette clé : le texte
         if result.get('voice') == 'live' and isinstance(result.get('event_id'), str):
-            spoken = text.strip() if isinstance(text, str) and text.strip() else None
-            if spoken:
-                task = asyncio.create_task(self.clone(ctx, npc_id, spoken, result['event_id'],
+            spoken = result.get('text')  # ce que la table a dit (réplique fétiche pas encore enregistrée, ou texte)
+            if isinstance(spoken, str) and spoken.strip():
+                task = asyncio.create_task(self.clone(ctx, npc_id, spoken.strip(), result['event_id'],
                                                       float(result.get('wait_ms') or 0) / 1000))
                 self.tasks.add(task)
                 task.add_done_callback(self.tasks.discard)
