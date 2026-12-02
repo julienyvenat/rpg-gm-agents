@@ -1,8 +1,8 @@
-"""Suivi des coûts des modèles (CDC Claude API, lot 2 : CA-13, CA-14).
+"""Suivi des coûts des modèles (CDC Claude API, lot 2 : CA-13, CA-14 ; lot 3 : CA-8, CA-9).
 
-Chaque appel facturé devient une ligne `llm_cost` (test, agent, modèle, jetons dont cache, coût). Le rapport du mois donne,
-pour chaque test, le détail par agent, puis le coût du mois et le reste du budget du crédit Claude API
-(`rpg-gm-agents costs`).
+Chaque appel facturé devient une ligne `llm_cost` (test, agent, modèle, jetons dont cache, coût), chaque bascule sur le faux
+fournisseur une ligne `llm_fallback`. Le rapport du mois donne, pour chaque test, le détail par agent et les bascules,
+puis le coût du mois, le reste du budget du crédit Claude API et les alertes du mois (`rpg-gm-agents costs`).
 """
 from __future__ import annotations
 
@@ -12,11 +12,14 @@ from typing import Any
 
 from sqlmodel import Session, select
 
-from rpg_gm_agents.db import LLMCostRow
+from rpg_gm_agents.db import LLMBudgetAlertRow, LLMCostRow, LLMFallbackRow
 from rpg_gm_agents.llm.client import CallRecord
 
 CLAUDE = "anthropic"  # le budget mensuel est celui du crédit Claude API (CA-1)
 TOKENS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+FALLBACK_LABELS = {"run_cap": "plafond du lancement", "day_cap": "plafond du jour", "month_cap": "budget du mois",
+                   "api_rate_limited": "limite de débit de l'API", "api_unavailable": "API indisponible",
+                   "guard_unavailable": "suivi des coûts illisible"}
 
 
 class CostLedger:
@@ -28,6 +31,10 @@ class CostLedger:
     def __call__(self, record: CallRecord) -> None:
         u = record.usage
         with Session(self.engine) as s:
+            if record.fallback:
+                s.add(LLMFallbackRow(run=self.run, model=record.model, role=record.role, reason=record.fallback))
+                s.commit()
+                return
             s.add(LLMCostRow(run=self.run, provider=record.provider, model=record.model, role=record.role,
                              input_tokens=u.input_tokens, output_tokens=u.output_tokens,
                              cache_read_tokens=u.cache_read_tokens, cache_write_tokens=u.cache_write_tokens,
@@ -50,14 +57,21 @@ def month_report(engine, month: str, *, budget: float, run: str | None = None) -
     with Session(engine) as s:
         rows = s.exec(select(LLMCostRow).where(LLMCostRow.created_at >= start, LLMCostRow.created_at < end)
                       .order_by(LLMCostRow.created_at)).all()
+        fallbacks = s.exec(select(LLMFallbackRow).where(LLMFallbackRow.created_at >= start, LLMFallbackRow.created_at < end)
+                           .order_by(LLMFallbackRow.created_at)).all()
+        alerts = s.exec(select(LLMBudgetAlertRow).where(LLMBudgetAlertRow.month == month)
+                        .order_by(LLMBudgetAlertRow.threshold)).all()
     claude = sum(r.cost for r in rows if r.provider == CLAUDE)
     tests: dict[str, dict[str, Any]] = {}
     agents: dict[tuple[str, str, str], dict[str, Any]] = defaultdict(lambda: {"calls": 0, "cost": 0.0, **dict.fromkeys(TOKENS, 0)})
+
+    def test(label: str, when: datetime) -> dict[str, Any]:
+        return tests.setdefault(label, {"run": label, "first": when.isoformat(), "calls": 0, "cost": 0.0, "failed": 0,
+                                        **dict.fromkeys(TOKENS, 0), "agents": [], "fallbacks": {}})
     for r in rows:
         if run is not None and r.run != run:
             continue
-        t = tests.setdefault(r.run, {"run": r.run, "first": r.created_at.isoformat(), "calls": 0, "cost": 0.0,
-                                     "failed": 0, **dict.fromkeys(TOKENS, 0), "agents": []})
+        t = test(r.run, r.created_at)
         a = agents[(r.run, r.role, r.model)]
         for d in (t, a):
             d["calls"] += 1
@@ -65,10 +79,16 @@ def month_report(engine, month: str, *, budget: float, run: str | None = None) -
             for k in TOKENS:
                 d[k] += getattr(r, k)
         t["failed"] += r.failed
+    for f in fallbacks:
+        if run is None or f.run == run:
+            counts = test(f.run, f.created_at)["fallbacks"]
+            counts[f.reason] = counts.get(f.reason, 0) + 1
     for (run_label, role, model), a in agents.items():
         tests[run_label]["agents"].append({"role": role, "model": model, **a})
     return {"month": month, "budget": budget, "claude_month_cost": claude, "budget_left": budget - claude,
-            "month_cost": sum(r.cost for r in rows), "tests": list(tests.values())}
+            "month_cost": sum(r.cost for r in rows), "tests": list(tests.values()),
+            "alerts": [{"threshold": a.threshold, "spent": a.spent, "budget": a.budget, "at": a.created_at.isoformat(),
+                        "delivered": a.delivered} for a in alerts]}
 
 
 def render_report(rep: dict[str, Any], *, currency: str) -> str:
@@ -87,8 +107,17 @@ def render_report(rep: dict[str, Any], *, currency: str) -> str:
                      f"{t['cache_read_tokens']} | {t['cache_write_tokens']} | **{money(t['cost'])}** |")
     if not rep["tests"]:
         lines.append("| (aucun appel facturé ce mois-ci) | | | | | | | | |")
+    switched = [t for t in rep["tests"] if t["fallbacks"]]
+    if switched:
+        lines += ["", "Bascule sur le faux fournisseur réactif (appels non envoyés à Claude API) :"]
+        for t in switched:
+            detail = ", ".join(f"{FALLBACK_LABELS.get(k, k)} : {n}" for k, n in sorted(t["fallbacks"].items()))
+            lines.append(f"- {t['run']} : {sum(t['fallbacks'].values())} appel(s) ({detail})")
     lines += ["", f"- Coût du mois, tous fournisseurs : {money(rep['month_cost'])} {currency}",
               f"- Coût du mois, crédit Claude API : {money(rep['claude_month_cost'])} {currency} "
               f"sur {money(rep['budget'])} {currency}",
               f"- Reste du budget : {money(rep['budget_left'])} {currency}"]
+    for a in rep["alerts"]:
+        state = "remise à Julien" if a["delivered"] else "à remettre (notification Paperclip non configurée ou en échec)"
+        lines.append(f"- Alerte {a['threshold']} % du budget : {money(a['spent'])} {currency} le {a['at'][:10]}, {state}")
     return "\n".join(lines)

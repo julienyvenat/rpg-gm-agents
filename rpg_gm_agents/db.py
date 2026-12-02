@@ -271,6 +271,28 @@ class LLMCostRow(SQLModel, table=True):
     failed: bool = False  # appel facturé dont la réponse était inutilisable (refus, sortie invalide)
 
 
+class LLMFallbackRow(SQLModel, table=True):
+    """Appel servi par le faux fournisseur réactif au lieu de Claude API (CDC Claude API, lot 3, CA-8)."""
+    __tablename__ = "llm_fallback"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    run: str = Field(index=True)
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    model: str  # modèle Claude remplacé
+    role: str
+    reason: str  # run_cap | day_cap | month_cap | api_rate_limited | api_unavailable | guard_unavailable
+
+
+class LLMBudgetAlertRow(SQLModel, table=True):
+    """Alerte du budget mensuel du crédit Claude API (CA-9) : une par mois et par seuil."""
+    __tablename__ = "llm_budget_alert"
+    month: str = Field(primary_key=True)  # AAAA-MM (UTC)
+    threshold: int = Field(primary_key=True)  # 50 | 80 (%)
+    created_at: datetime = Field(default_factory=utcnow)
+    spent: float = 0.0
+    budget: float = 0.0
+    delivered: bool = False  # remise à Julien par notification Paperclip
+
+
 def database_url() -> str:
     return os.environ.get("GM_AGENTS_DATABASE_URL", "sqlite:///./var/gm-agents.sqlite")
 

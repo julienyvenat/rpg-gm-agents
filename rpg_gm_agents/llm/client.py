@@ -6,7 +6,7 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Optional, Type, TypeVar
+from typing import Any, Awaitable, Callable, Optional, Type, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -42,6 +42,7 @@ class CallRecord:
     duration_ms: int
     provider: str = ""
     failed: bool = False  # facturé mais inutilisable (refus, sortie invalide)
+    fallback: str = ""  # servi par le faux fournisseur au lieu de Claude API : raison de la bascule (voir llm/guard.py)
 
 
 @dataclass
@@ -52,6 +53,9 @@ class LLMClient:
     failures: list[tuple[str, int]] = field(default_factory=list)  # (rôle, durée ms) des appels échoués ou annulés
     # Suivi des coûts (voir costs.CostLedger) : appelé pour chaque appel facturé, réussi ou non. Ne doit jamais casser un tour.
     on_call: Optional[Callable[[CallRecord], None]] = None
+    # Plafonds du crédit Claude API (llm/guard.ClaudeGuard) : au-delà, ou API en panne, le faux fournisseur réactif répond.
+    guard: Any = None
+    _fake: Optional[LLMProvider] = field(default=None, init=False, repr=False)
     _free_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _free_next: float = field(default=0.0, init=False, repr=False)
 
@@ -63,11 +67,12 @@ class LLMClient:
         except Exception as error:  # noqa: BLE001 - le suivi est secondaire : le tour continue
             log_event('llm.cost.record_failed', role=record.role, model=record.model, error_type=type(error).__name__)
 
-    def _price(self, model: str) -> Optional[Price]:
-        if self.provider.name == "fake":
+    def _price(self, model: str, provider: LLMProvider | None = None) -> Optional[Price]:
+        provider = provider or self.provider
+        if provider.name == "fake":
             return FREE
         price = self.settings.prices.get(model)
-        if price is not None and self.provider.name == "anthropic":
+        if price is not None and provider.name == "anthropic":
             return price.with_claude_cache_defaults()
         return price
 
@@ -99,7 +104,7 @@ class LLMClient:
 
     async def _complete(self, role: str, messages: list[Message], budget: TurnBudget, *,
                         tools: list[ToolSpec] | None = None, response_model: Type[BaseModel] | None = None,
-                        max_tokens: int = 1024, temperature: float = 0.2) -> LLMResponse:
+                        max_tokens: int = 1024, temperature: float = 0.2, fallback: str = "") -> LLMResponse:
         self.settings.validate_free_only()
         if budget.authorize:
             await budget.authorize()
@@ -108,21 +113,32 @@ class LLMClient:
             # The selection may have been withdrawn since this operation started. Fail closed; never fallback.
             from rpg_gm_agents.model_selection import validate_selection
             validate_selection(self.settings, model)
-        price = self._price(model)
+        provider = self._fallback_provider() if fallback else self.provider
+        guard = self.guard if not fallback and provider.name == "anthropic" else None
+        price = self._price(model, provider)
         schema = response_model.model_json_schema() if response_model else None
         est_input = estimate_input_tokens(messages, tools or [], schema)
         res = budget.reserve(price, est_input, max_tokens)
+        if guard is not None:
+            reason = guard.admit(res.held_eur)
+            if reason:
+                budget.cancel(res)
+                return await self._fall_back(reason, role, model, messages, budget, tools=tools,
+                                             response_model=response_model, max_tokens=max_tokens, temperature=temperature)
         req = LLMRequest(model=model, messages=messages, tools=tools or [], role=role, temperature=temperature,
                          max_tokens=res.max_tokens, response_schema=schema)
         t0 = time.monotonic()
         try:
-            resp = await self.provider.complete(req)
+            resp = await provider.complete(req)
         except asyncio.CancelledError:
             budget.record_cancelled(res)  # la requête est partie : le fournisseur a pu facturer l'entrée
             estimate = Usage(res.est_input, 0)
-            self._notify(CallRecord(role, model, estimate, cost_eur(res.price, estimate),
-                                    int((time.monotonic() - t0) * 1000), self.provider.name, failed=True))
+            billed = cost_eur(res.price, estimate)
+            self._notify(CallRecord(role, model, estimate, billed, int((time.monotonic() - t0) * 1000), provider.name,
+                                    failed=True))
             self.failures.append((role, int((time.monotonic() - t0) * 1000)))
+            if guard is not None:
+                guard.settle(res.held_eur, billed)
             raise
         except BaseException as error:
             self.failures.append((role, int((time.monotonic() - t0) * 1000)))
@@ -133,24 +149,52 @@ class LLMClient:
                 log_event('llm.response.failed', role=role, model=model,
                           reason=getattr(error, 'response_stage', 'unknown'),
                           tokens_in=usage.input_tokens, tokens_out=usage.output_tokens)
-                self._notify(CallRecord(role, model, usage, cost_eur(res.price, usage),
-                                        int((time.monotonic() - t0) * 1000), self.provider.name, failed=True))
+                billed = cost_eur(res.price, usage)
+                self._notify(CallRecord(role, model, usage, billed, int((time.monotonic() - t0) * 1000), provider.name,
+                                        failed=True))
+                if guard is not None:
+                    guard.settle(res.held_eur, billed)
+                    await guard.check_alerts()
                 budget.record(res, usage)
             else:
                 budget.cancel(res)
+                if guard is not None:
+                    guard.settle(res.held_eur, 0.0)
+                    reason = guard.api_failed(error)
+                    if reason:
+                        return await self._fall_back(reason, role, model, messages, budget, tools=tools,
+                                                     response_model=response_model, max_tokens=max_tokens,
+                                                     temperature=temperature)
             raise
         usage = resp.usage
         if not isinstance(usage, Usage) or not usage.valid():
             # Fournisseur muet sur la consommation : on impute le pire cas réservé (jamais zéro).
             usage = Usage(res.est_input, res.max_tokens)
         duration = int((time.monotonic() - t0) * 1000)
-        self._notify(CallRecord(role, model, usage, cost_eur(res.price, usage), duration, self.provider.name))
+        billed = cost_eur(res.price, usage)
+        if not fallback:  # le faux fournisseur de repli ne coûte rien : seule sa ligne de bascule entre au suivi
+            self._notify(CallRecord(role, model, usage, billed, duration, provider.name))
+        if guard is not None:
+            guard.settle(res.held_eur, billed)
+            await guard.check_alerts()
         cost = budget.record(res, usage)
         resp.usage = usage
-        self.calls.append(CallRecord(role, model, resp.usage, cost, duration, self.provider.name))
+        self.calls.append(CallRecord(role, model, resp.usage, cost, duration, provider.name, fallback=fallback))
         if budget.authorize:
             await budget.authorize()
         return resp
+
+    def _fallback_provider(self) -> LLMProvider:
+        if self._fake is None:
+            from rpg_gm_agents.llm.reactive import ReactiveFakeProvider
+            self._fake = ReactiveFakeProvider()
+        return self._fake
+
+    async def _fall_back(self, reason: str, role: str, model: str, messages: list[Message], budget: TurnBudget,
+                         **kw) -> LLMResponse:
+        """Bascule sur le faux fournisseur réactif, sans erreur (CA-8) ; la bascule entre au suivi des coûts."""
+        self._notify(CallRecord(role, model, Usage(0, 0), 0.0, 0, "fake", fallback=reason))
+        return await self._complete(role, messages, budget, fallback=reason, **kw)
 
     async def structured(self, role: str, messages: list[Message], model_cls: Type[T], budget: TurnBudget, *,
                          max_tokens: int = 1024, temperature: float = 0.0, retries: int = 1) -> T:

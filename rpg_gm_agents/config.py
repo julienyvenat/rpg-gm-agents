@@ -150,7 +150,16 @@ class Settings:
     cost_run: str = "service"
     monthly_budget: float = 100.0
     cost_currency: str = "EUR"
+    # Plafonds du crédit Claude API (lot 3, CA-5 à CA-7) : au-delà, bascule sur le faux fournisseur réactif.
+    run_budget: float | None = None  # par lancement ; None : 10 si un rôle utilise Sonnet, sinon 2 (voir run_cap)
+    daily_budget: float = 20.0  # par jour UTC, tous lancements confondus
     auth_sheet_ttl_s: float = 0.0  # cache opt-in des champs d'autorité de la fiche PJ (0 = désactivé, défaut : chaque garde relit la fiche)
+
+    def run_cap(self) -> float:
+        """Plafond d'un lancement : LLM_RUN_BUDGET, sinon 10 $ pour une recette Sonnet (CA-6) et 2 $ pour Haiku (CA-5)."""
+        if self.run_budget is not None:
+            return self.run_budget
+        return 10.0 if any("sonnet" in m for m in self.models.values()) else 2.0
 
     def model_for(self, role: str) -> str:
         if role not in ROLES:
@@ -296,15 +305,23 @@ class Settings:
                               f"{', '.join(ANTHROPIC_THINKING)}, ANTHROPIC_BATCH on or off", reason="bad_anthropic_options")
         cost_run = e.get("LLM_COST_RUN", "service").strip()[:120] or "service"
         currency = e.get("LLM_COST_CURRENCY", "").strip()[:8] or ("USD" if provider == "anthropic" else "EUR")
-        try:
-            budget = float(e.get("LLM_MONTHLY_BUDGET", "100"))
-        except ValueError:
-            raise ConfigError("Invalid monthly budget", reason="bad_limits") from None
-        if not math.isfinite(budget) or budget <= 0:
-            raise ConfigError("Invalid monthly budget", reason="bad_limits")
+        def amount(var: str, default: str | None) -> float | None:
+            raw = e.get(var, default)
+            if raw is None:
+                return None
+            try:
+                value = float(raw)
+            except ValueError:
+                raise ConfigError(f"Invalid {var}", reason="bad_limits") from None
+            if not math.isfinite(value) or value <= 0:
+                raise ConfigError(f"Invalid {var}", reason="bad_limits")
+            return value
+        budget = amount("LLM_MONTHLY_BUDGET", "100")
+        run_budget, daily_budget = amount("LLM_RUN_BUDGET", None), amount("LLM_DAILY_BUDGET", "20")
         settings = cls(
             anthropic_effort=effort, anthropic_thinking=thinking, anthropic_batch=batch == "on",
-            cost_run=cost_run, monthly_budget=budget, cost_currency=currency,
+            cost_run=cost_run, monthly_budget=budget, cost_currency=currency, run_budget=run_budget,
+            daily_budget=daily_budget,
             model_choices=tuple(choices),
             free_only=free == 'true',
             auth_sheet_ttl_s=sheet_ttl, architect_max_tokens=arch[0], architect_max_eur=arch[1],

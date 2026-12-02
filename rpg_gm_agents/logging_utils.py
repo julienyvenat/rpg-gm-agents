@@ -39,6 +39,11 @@ MESSAGES = {
     "campaign_memory.next_session": "Next session suggestions step failed",
     "db.migrate": "Data migration applied",
     "llm.batch_cancelled": "LLM batch cancelled at its deadline; succeeded requests are billed but not recorded",
+    "llm.fallback.capped": "Claude API cap reached; the reactive fake provider answers for the rest of the launch",
+    "llm.fallback.api": "Claude API unavailable or rate limited; the reactive fake provider answers for a while",
+    "llm.guard.failed": "Claude API caps could not be checked; the reactive fake provider answers",
+    "llm.budget.alert": "Claude API monthly budget alert threshold reached",
+    "llm.budget.alert_failed": "Claude API budget alert could not be delivered; retried later",
 }
 LIBRARY_EVENT, LIBRARY_MESSAGE = "library_event", "Library event"
 
