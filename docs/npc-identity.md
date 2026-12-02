@@ -64,3 +64,21 @@ réplique réécrit par le créateur pendant un enregistrement n'est jamais écr
 
 Prompts, descriptions de voix, transcriptions et répliques sont « MJ seul » dans le codex (ID-2) ; l'architecte ne les
 écrit que par les outils de service du codex et ne les envoie à aucun joueur.
+
+## En session : le MJ IA fait parler un PNJ (lot 5)
+
+Code : `rpg_gm_agents/npc_voice.py` ; tests : `tests/test_npc_voice.py`. Côté table : `docs/npc-speech.md` de rpg-table.
+
+L'outil local du narrateur `npc_speaks` (`npc_id`, `key` ou `text`, `character_id?`) appelle `say_npc_line` de
+rpg-table, qui diffuse la réplique aussitôt avec le portrait du PNJ :
+
+- `key` : réplique fétiche enregistrée, jouée sans délai (S-2) ; une clé absente retombe sur le `text` donné avec elle ;
+- `text` d'un PNJ à la voix confirmée : la table répond `voice: live`. En tâche de fond, le code lit la voix confirmée
+  (`get_npc_identity`, vue MJ, jamais montrée au modèle), la fait cloner par rpg-media dans la campagne
+  (`clone_speech`, jeton `media:generate` + `media:prepare` pour lire la voix de référence de préparation), puis la
+  rattache (`attach_npc_voice`) si elle est prête avant `wait_ms`. Sinon la table lit la réplique avec la voix du
+  narrateur (S-4). Le tour n'attend jamais. Sans GPU local, media clone avec sa voix générique de repli (ID-7) ;
+- une créature muette joue son cri (S-5) ; `character_id` en fait une réplique privée (S-6).
+
+Sur la GTX 1080, un clonage de quelques secondes de parole prend ~30 s : en pratique une réplique improvisée est le
+plus souvent lue par la voix du narrateur ; les répliques fétiches et de scénario, pré-générées, sont le cas nominal.

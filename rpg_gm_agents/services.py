@@ -118,6 +118,8 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     from rpg_gm_agents.table_scenes import TableScenes, register_scene_tools
     scenes = TableScenes(table)  # contenu préparé du scénario, lu et déclenché à la table (préparation, lot 5)
     register_scene_tools(registry, scenes)
+    from rpg_gm_agents.npc_voice import NpcVoice, register_npc_tools
+    register_npc_tools(registry, NpcVoice(registry, scenes, table, settings))  # PNJ en session (identité des PNJ, lot 5)
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
                         arbiter=arbiter, narrator=narrator, media=media, budgets=budgets, dice_factory=table.roller,
                         combat=TableCombat(table), hidden=hidden)
