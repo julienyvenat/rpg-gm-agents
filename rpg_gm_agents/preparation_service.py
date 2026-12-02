@@ -15,6 +15,7 @@ from typing import Any
 
 from rpg_gm_agents.agents.prepared_media import (TRANSIENT, digest, element_in, license_from, request_for, safe_code,
                                                  uuid_of)
+from rpg_gm_agents.agents.identity import CLONING
 from rpg_gm_agents.agents.preparer import ROLE, error_element, plan, prepare_material, touched
 from rpg_gm_agents.config import Limits
 from rpg_gm_agents.errors import BudgetExceeded, GMError
@@ -102,7 +103,7 @@ class PreparationService:
         for key, element in current.items():
             if element.get("status") == "error":
                 continue
-            spec = request_for(element, universe_ref, ctx.lang, self.s.settings)
+            spec = request_for(element, universe_ref, ctx.lang, self.s.settings, material.get("identities"))
             if spec is None:
                 continue
             tool, body = spec
@@ -140,6 +141,9 @@ class PreparationService:
                 return self._media_failed(element, want, ident, job.get("error_code"))
             if job.get("status") != "done" or not job.get("asset_ids"):
                 return {**element, "status": "in_progress", "error_code": None, "media": {"input": want, "job": ident}}
+            if (body.get("speech") or {}).get("reference_asset_id") and job.get("provider") not in CLONING:
+                # Voix générique de repli (GPU local arrêté) : la réplique attend le retour de la voix du PNJ.
+                return {**element, "status": "in_progress", "error_code": None, "media": {"input": want}}
             assets = ["media:" + str(asset) for asset in job["asset_ids"]]
             done = {**element, "status": "ready", "error_code": None,
                     "media": {"input": want, "job": ident, "assets": assets}}

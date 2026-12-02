@@ -33,7 +33,7 @@ action du créateur (PS-2, PS-4) ; code : `rpg_gm_agents/agents/prepared_media.p
 | Élément | Demande à rpg-media | Réglage |
 | --- | --- | --- |
 | `narration` | voix (`generate_speech`) | `GM_AGENTS_PREPARER_SPEECH_PROVIDER` (`default` = Piper), `_SPEECH_FORMAT` (`wav`), `_NARRATOR_VOICE` |
-| `npc_line` | voix, la même pour un PNJ d'une scène à l'autre | `GM_AGENTS_PREPARER_NPC_VOICES` (liste ; vide = voix du narrateur) |
+| `npc_line` | voix clonée de la voix confirmée du PNJ (ou de son type de créature) ; sans voix confirmée, une voix de l'opérateur, la même d'une scène à l'autre | `GM_AGENTS_IDENTITY_SPEECH_PROVIDER` (`default` = GPU local) ; sinon `GM_AGENTS_PREPARER_NPC_VOICES` (liste ; vide = voix du narrateur) |
 | `image` | image de scène 1536×1024 (`generate_image`) | `GM_AGENTS_PREPARER_IMAGE_PROVIDER` (`openrouter-image`) |
 | `music` | son de banque (`generate_sound`) : source, licence et attribution gardées, `origin: sound_bank` | `GM_AGENTS_PREPARER_SOUND_PROVIDER` (`default`) |
 | `waiting_text` | aucune (texte en v1) | |
@@ -53,8 +53,11 @@ action du créateur (PS-2, PS-4) ; code : `rpg_gm_agents/agents/prepared_media.p
 - **Coût** : `openrouter-image` n'accepte que les modèles gratuits approuvés et le budget de media (0 EUR par défaut) ;
   sans modèle gratuit configuré, l'image passe « à revoir ». Le fournisseur local d'images (CDC Identité des PNJ) le
   remplacera.
-- Voix Qwen3-TTS des PNJ : à brancher quand le fournisseur local de media existera (CDC Identité des PNJ) ; d'ici là,
-  Piper en repli (décision de Julien du 28/11/2026).
+- Voix des PNJ (CDC Identité des PNJ, lot 3) : le matériau d'une scène donne le bloc identité de ses PNJ (`identities`).
+  Une réplique d'un PNJ à la voix confirmée est clonée de son extrait de référence (`reference_asset_id`,
+  `reference_text`). Confirmer une nouvelle voix remet les scènes du PNJ en file : la demande change, la réplique est
+  réenregistrée. Si media retombe sur une voix générique (GPU local arrêté), la réplique reste `in_progress` et attend
+  le retour du GPU : jamais une autre voix que celle du PNJ. Voir [identité des PNJ](npc-identity.md).
 
 ## Repréparation partielle (PS-3) et corrections (PS-6)
 

@@ -1,0 +1,66 @@
+# Identité des PNJ : l'architecte d'univers
+
+CDC « Identité visuelle et sonore des PNJ et monstres » v1.0, lot 3 (ID-3, ID-9 ; génération automatique, confirmation
+humaine). Code : `rpg_gm_agents/identity_service.py` (file, jobs, propositions), `rpg_gm_agents/agents/identity.py`
+(consignes du modèle, demandes à media). Tests : `tests/test_npc_identity.py`, et `tests/test_preparer_media.py` pour
+les répliques de scénario. Contrat du codex : `docs/npc-identity.md` et `docs/universe-chat.md` (liste de tâches) de
+rpg-codex.
+
+## Déclenchement
+
+Le codex met les tâches en file, sans action du créateur :
+
+| Tâche | Quand (codex) | Ce que fait l'architecte |
+| --- | --- | --- |
+| `npc_portrait` | création d'un PNJ, relance du portrait | le modèle écrit une description et un prompt ; media produit `GM_AGENTS_IDENTITY_CANDIDATES` portraits (3 par défaut, un par seed) |
+| `npc_voice` | création d'un PNJ, relance de la voix | le modèle écrit une description de voix (voice design) et un extrait de 40 à 70 mots (10 à 30 s) dit par le PNJ ; media produit autant de voix candidates (WAV) |
+| `creature_cry` | relance du cri d'un type de créature | recherche dans les banques de sons de media (`category: cry`), source et licence gardées ; pas de modèle |
+| `npc_lines` | voix confirmée (du PNJ ou de son type), réplique réécrite par le créateur | le modèle écrit les répliques fétiches manquantes (dix clés du CDC) ; chacune est clonée de la voix confirmée |
+
+Les candidats partent au codex par `propose_npc_identity`. **L'architecte ne confirme jamais** : seul le créateur
+humain retient un portrait, une voix ou un cri, dans le Studio (ID-3). Une description plus précise donnée par le
+créateur à la relance est suivie à la lettre et n'est jamais remplacée par celle du modèle. Une relance change les seeds,
+donc les candidats ; le choix confirmé reste en place jusqu'au remplacement (ID-4).
+
+Un PNJ ou un type qui ne parle pas (`speaks: false`) n'a ni voix ni répliques (`ready`, `{"skipped": "silent"}`) : son
+cri le remplace en session. Un PNJ sans voix propre enregistre ses répliques avec la voix confirmée de son type de
+créature.
+
+Les répliques **de scénario** restent l'affaire de la [préparation](preparation.md) : elles sont clonées de la même
+voix confirmée.
+
+## Lancement
+
+```sh
+rpg-gm-agents identities                 # un passage : chaque tâche avance d'un pas
+rpg-gm-agents identities --watch         # en continu (génération automatique)
+rpg-gm-agents identities --until-done    # lot, par exemple nocturne (ID-9) : jusqu'à ce que plus rien n'avance
+rpg-gm-agents identities --universe universe/<slug> --until-done   # les identités manquantes d'un univers
+```
+
+Le créateur lance le lot d'un univers, ou d'une partie de ses PNJ, depuis le tableau de bord du Studio (« Lancer »,
+`launch_universe_tasks` avec `kinds` / `target_ids`) ; le passage suivant de l'architecte les traite.
+
+Un passage ne bloque jamais sur un job : il soumet, puis relit les jobs aux passages suivants (toutes les 5 s tant
+qu'un job tourne en `--watch`). Le travail en cours (textes du modèle, jobs) est gardé en mémoire ; après un
+redémarrage, la tâche, toujours en file, est refaite (même seed : media rend les jobs déjà faits depuis son cache).
+
+## Fournisseurs et repli (ID-6, ID-7)
+
+`GM_AGENTS_IDENTITY_IMAGE_PROVIDER` et `GM_AGENTS_IDENTITY_SPEECH_PROVIDER` valent `default` : media choisit son
+serveur GPU local (coût nul), sinon son repli. Jeton de service `media:prepare`, sans campagne,
+`universe_ref: codex:<univers>`, comme la préparation. Codex : scope de service `codex:prepare` seulement.
+
+| GPU local arrêté | Effet |
+| --- | --- |
+| Portrait | repli de media sur un modèle d'image gratuit approuvé : les candidats sont proposés |
+| Conception de voix | `provider_unavailable` : la tâche reste en file (`error` affiché, `request_revision: 0`), sans nouvel appel au modèle ; elle repart au retour du GPU |
+| Réplique clonée | media rendrait une voix générique : elle n'est pas gardée. La réplique est écrite en texte seul, la tâche reste en file (`voice_fallback`) et l'audio est enregistré au retour du GPU |
+
+`--until-done` s'arrête quand il ne reste que des tâches en attente du GPU : le lot suivant les reprend. Un texte de
+réplique réécrit par le créateur pendant un enregistrement n'est jamais écrasé (le codex a remis la tâche en file).
+
+## Ce qui n'est pas exposé
+
+Prompts, descriptions de voix, transcriptions et répliques sont « MJ seul » dans le codex (ID-2) ; l'architecte ne les
+écrit que par les outils de service du codex et ne les envoie à aucun joueur.

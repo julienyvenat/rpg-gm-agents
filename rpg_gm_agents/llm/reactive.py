@@ -221,6 +221,31 @@ def scene_preparation(request: LLMRequest) -> dict[str, Any]:
     return out
 
 
+IDENTITY_BLOCK = re.compile(r"<(character|creator_description|requested)>\n?(.*?)\n?</\1>", re.S)
+
+
+def npc_identity(request: LLMRequest, title: str) -> dict[str, Any]:
+    """Identité factice d'un PNJ (architecte, CDC Identité des PNJ) : construite à partir de son nom et des premiers mots
+    de sa fiche, ou de la description plus précise du créateur. Une entrée modifiée change donc la sortie."""
+    blocks: dict[str, Any] = {}
+    for name, raw in IDENTITY_BLOCK.findall(_last_user(request)):
+        try:
+            blocks[name] = json.loads(raw)
+        except ValueError:
+            blocks[name] = None
+    character = blocks.get("character") if isinstance(blocks.get("character"), dict) else {}
+    name = _label(character.get("name")) or "Le PNJ"
+    hint = blocks.get("creator_description") if isinstance(blocks.get("creator_description"), str) else None
+    about = hint or _words(character.get("body"), 12) or name
+    if title == "PortraitDesign":
+        return {"description": f"{name} : {about}.", "prompt": f"Head and shoulders portrait of {name}, {about}, neutral background"}
+    if title == "VoiceDesign":
+        return {"description": f"Voice of {name}: {about}"[:600],
+                "sample": f"Je suis {name}. {about}. Approchez, je n'ai pas toute la journée, et vous non plus."}
+    keys = blocks.get("requested") if isinstance(blocks.get("requested"), list) else []
+    return {"lines": [{"key": key, "text": f"{name} ({key}) : « {about}. »"} for key in keys if isinstance(key, str)]}
+
+
 MEMORY_BLOCK = re.compile(r"<(planned|known)>(.*?)</\1>", re.S)
 TRANSCRIPT = re.compile(r"<transcript>\n?(.*?)\n?</transcript>", re.S)
 FRIENDLY = ("merci", "ami", "aide", "thank", "friend", "help")
@@ -357,6 +382,7 @@ class ReactiveFakeProvider:
     - monteur de scène (`SceneDecision`) : `ignore` ; narrateur avec outils : narration FR en rotation ;
     - traducteur de règles (`RuleTranslation`) : recette en vigueur ou premier exemple, voir `rule_translation` ;
     - agent de préparation (`ScenePreparation`) : seulement les parties demandées, voir `scene_preparation` ;
+    - architecte, identité des PNJ (`PortraitDesign`, `VoiceDesign`, `SignatureLines`) : voir `npc_identity` ;
     - IA de mémoire de campagne (`MemoryObservations`) : lieux, PNJ, pistes et promesses, voir `memory_observations` ;
       résumés de fin de séance (`GMSessionSummary`, `PlayerRecap`) : reprise de la transcription reçue, voir `session_recap` ;
       suggestions entre séances (`NextSessionIdeas`) : une proposition par élément reçu, voir `next_session_ideas` ;
@@ -407,6 +433,8 @@ class ReactiveFakeProvider:
             return rule_translation(request)
         if title == "ScenePreparation":
             return scene_preparation(request)
+        if title in ("PortraitDesign", "VoiceDesign", "SignatureLines"):
+            return npc_identity(request, title)
         if title == "MemoryObservations":
             return memory_observations(request)
         if title in ("GMSessionSummary", "PlayerRecap"):
