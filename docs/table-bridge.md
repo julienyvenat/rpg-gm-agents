@@ -78,6 +78,15 @@ Chaque donnée ajoute `turn_id`, `seq` et **`event_visibility: all|gm`**.
 Ce dernier champ décrit l'événement ; il est distinct du `visibility: public|gm`
 d'un reçu de dé. Le frontend déduplique avec `(turn_id, seq)`.
 
+La garde d'autorité est relancée avant chaque trame. Si elle échoue en cours de
+flux (par exemple joueur sorti de la présence du hub, contexte changé), la
+trame retenue n'est pas transmise : le flux se termine par une trame `error`
+(`event_visibility: all`, numéro de la trame retenue) qui porte le code de la
+garde (`not_found`, `conflict`…). Pour la table, une trame `error` termine le
+tour en échec ; la relecture par opération reste refusée par la même garde.
+La présence au hub reste exigée pendant tout le tour : un joueur qui n'est
+plus à la table ne reçoit pas la suite.
+
 `GET /api/v1/sessions/{gm_uuid}/turns/{turn_uuid}?subject_sub=…` et
 `GET /api/v1/sessions/{gm_uuid}/turn-operations/{operation_uuid}?subject_sub=…`
 retournent :

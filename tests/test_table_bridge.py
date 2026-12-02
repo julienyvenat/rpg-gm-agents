@@ -74,3 +74,41 @@ def test_other_machine_never_reaches_legacy_or_architect_routes(tmp_path):
             scope=['gm-agents:run'],campaigns={'campaign/aria':'gm'})}
         assert env.client.get('/api/v1/sessions/'+sid,headers=auth).status_code in (403,404)
         assert env.client.post('/api/v1/generate/universe',headers=auth,json={}).status_code==403
+
+
+def test_guard_failing_mid_stream_sends_a_final_error_frame(tmp_path):
+    """YVE-167 : le joueur perd son autorité (sorti de la présence du hub) pendant le tour ; la table reçoit une trame
+    finale `error` portant le code de la garde au lieu d'un flux coupé sans fin de tour."""
+    from sqlmodel import Session,select
+    from rpg_gm_agents.db import TurnEvent
+    from rpg_gm_agents.errors import NotFound
+    from rpg_gm_agents.table_bridge import Authority
+    from rpg_gm_agents.table_dice import TableLink
+    from tests.support.env import CAMPAIGN, action_script
+    env=Env(tmp_path)
+    env.provider.push(*action_script(env.pc))
+    sid=env.create_session().json()['id']
+    with Session(env.services.engine) as db:
+        db.add(TableLink(session_id=sid,table_session_id=str(uuid4()),campaign_ref=CAMPAIGN));db.commit()
+    subject='user/'+str(uuid4())
+    ref='characters:character/'+env.pc
+    context={'campaign_ref':CAMPAIGN,'universe_ref':'codex:universe/aria','edition_id':'dnd5e-srd-5.2.1'}
+
+    async def authorize(principal,table_id,subject_sub=None,**kwargs):
+        with Session(env.services.engine) as db:
+            if db.exec(select(TurnEvent).where(TurnEvent.event=='intent')).first():
+                raise NotFound('Not found')  # le joueur n'est plus présent à la table du hub
+        return Authority(subject_sub,'player',context,{ref:subject},'stamp','Elarion')
+    env.services.bridge.authorize=authorize
+    auth={'Authorization':'Bearer '+env.issuer.mint(sub='service/table',token_use='service',roles=['service'],
+        scope=['gm-agents:run'],campaigns={CAMPAIGN:'gm'})}
+    response=env.client.post(f'/api/v1/sessions/{sid}/turns',headers=auth,json={'subject_sub':subject,
+        'actor':{'character_ref':ref,'name':'Elarion'},'text':'Je tire','mode':'ai_gm','operation_id':str(uuid4())})
+    env.drain()
+    assert response.status_code==200
+    frames=parse_sse(response.text)
+    final=frames[-1]
+    assert final['event']=='error' and 'turn.completed' not in [frame['event'] for frame in frames]
+    assert final['data']['error']['code']=='not_found' and final['data']['event_visibility']=='all'
+    assert final['id']==final['data']['seq'] and final['id']>max([0]+[frame['id'] for frame in frames[:-1]])
+    assert 'narration' not in [frame['event'] for frame in frames]  # rien de ce que le joueur ne peut plus voir
