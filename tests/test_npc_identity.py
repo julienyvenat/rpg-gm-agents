@@ -414,3 +414,47 @@ def test_identity_settings_from_env():
             assert exc.reason == "bad_identity_candidates"
         else:
             raise AssertionError(value)
+
+
+def test_review_queue_alternates_kinds_and_forgets_deleted_targets():
+    codex, media, _, _, service = setup()
+    for index in range(4):
+        codex.create_npc(f"npc/n{index}", f"N{index}", "Habitant.")
+    codex.relaunch("monster/boar", "cry", description="sanglier")
+    report = run(service, limit=3)
+    assert [r["kind"] for r in report["results"]] == ["npc_portrait", "npc_voice", "creature_cry"]
+    # un PNJ supprimé pendant sa génération : sa tâche sort de la file, son travail en mémoire est oublié
+    assert ("universe/coast", "npc_portrait", "npc/n0") in service.work
+    del codex.tasks[("npc_portrait", "npc/n0")]
+    run(service, limit=1)
+    assert ("universe/coast", "npc_portrait", "npc/n0") not in service.work
+
+
+def test_review_lines_that_media_cannot_clone_end_in_error_and_unreadable_jobs_do_not_spin():
+    codex, media, _, _, service = setup()
+    codex.create_npc("npc/mara", "Mara", "Gardienne du port.")
+    settle(service, media, 2)
+    codex.confirm("npc/mara", "voice", "1")
+    original = media.handle
+
+    def refuse(tool, args, token):
+        if tool == "generate_speech" and "reference_asset_id" in args["body"]["speech"]:
+            return ToolResult(False, {"error": {"code": "reference_not_found"}}, "reference_not_found")
+        return original(tool, args, token)
+    media.backend.handler = refuse
+    report = run(service)
+    assert report["counts"] == {"failed": 1}
+    task = codex.tasks[("npc_lines", "npc/mara")]
+    assert task["status"] == "error" and task["error_code"] == "reference_not_found" and codex.pending() == []
+    assert len(codex.view("npc/mara")["lines"]) == 10  # les textes sont gardés
+    # un job devenu illisible (purgé) clôt la tâche au lieu de tourner sans fin
+    media.backend.handler = original
+    codex.relaunch("npc/mara", "portrait")
+    run(service)
+
+    def purged(tool, args, token):
+        if tool == "get_job":
+            return ToolResult(False, {"error": {"code": "not_found"}}, "not_found")
+        return original(tool, args, token)
+    media.backend.handler = purged
+    assert run(service)["counts"] == {"failed": 1} and codex.pending() == []

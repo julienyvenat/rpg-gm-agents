@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from itertools import zip_longest
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -70,12 +71,19 @@ class IdentityService:
         return res.data
 
     async def queue(self, ctx: CallContext, limit: int, universe: str | None) -> list[dict[str, Any]]:
-        tasks = []
-        for kind in KINDS:  # une requête par type : une longue file de portraits n'affame pas les répliques
-            data = await self._call(ctx, "get_task_queue", {"kind": kind, "limit": limit})
-            tasks += [item for item in (data or {}).get("items", []) if isinstance(item, dict)
-                      and item.get("kind") == kind and item.get("universe_id") and item.get("target_id")
-                      and (universe is None or item["universe_id"] == universe)]
+        """Tâches en file, types alternés : une longue file de portraits n'affame pas les cris ni les répliques. Le travail
+        en mémoire d'une tâche sortie de la file (élément supprimé…) est oublié."""
+        lists = []
+        for kind in KINDS:
+            data = await self._call(ctx, "get_task_queue", {"kind": kind, "limit": MAX_TASKS_PER_RUN})
+            items = [item for item in (data or {}).get("items", []) if isinstance(item, dict)
+                     and item.get("kind") == kind and item.get("universe_id") and item.get("target_id")]
+            if len(items) < MAX_TASKS_PER_RUN:  # file complète pour ce type : ce qui n'y est plus est abandonné
+                present = {(item["universe_id"], kind, item["target_id"]) for item in items}
+                for key in [key for key in self.work if key[1] == kind and key not in present]:
+                    self.work.pop(key)
+            lists.append([item for item in items if universe is None or item["universe_id"] == universe])
+        tasks = [item for group in zip_longest(*lists) for item in group if item is not None]
         return tasks[:limit]
 
     async def report(self, ctx, task: dict[str, Any], revision: int, status: str, *, result=None, code=None):
@@ -149,17 +157,20 @@ class IdentityService:
                 code = safe_code(exc.reason)
                 if code in WAITING:
                     job.ident, waiting = None, waiting or code
-                elif job.ident is None:
-                    job.error = code
-                continue  # lecture du job impossible : on repassera
+                else:
+                    job.error = code  # job refusé ou illisible (purgé…) : ce candidat est perdu
+                continue
             if view.get("status") == "failed":
                 code = safe_code(view.get("error_code"))
                 if code in WAITING:
                     job.ident, waiting = None, waiting or code
                 else:
                     job.error = code
-            elif view.get("status") == "done" and view.get("asset_ids"):
-                job.view = view
+            elif view.get("status") == "done":
+                if view.get("asset_ids"):
+                    job.view = view
+                else:
+                    job.error = "media_invalid_response"
         return waiting
 
     # ---------- ce que le modèle rédige ----------
@@ -276,6 +287,9 @@ class IdentityService:
             work.data["new"] = {}
             return "waiting"
         recorded = sum(1 for line in submit.values() if line.get("asset_ref"))
+        if work.jobs and not done:
+            # Aucun enregistrement possible (voix de référence refusée par media…) : le créateur doit le savoir.
+            raise GMError("No line recorded", reason=next((j.error for j in work.jobs if j.error), "media_failed"))
         await self.report(ctx, task, work.revision, "ready", result={"lines": len(submit), "recorded": recorded})
         return "recorded"
 
