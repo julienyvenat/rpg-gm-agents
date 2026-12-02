@@ -295,6 +295,9 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"location_id": _S}, ["location_id"]), ("narrator", ENGINE, *CLAUDE), _CODEX_INJECT, audience_view=True),
     ToolDef("get_npc", "codex", "codex:read", "Read an NPC by id (npc/<slug>).",
             _obj({"npc_id": _S}, ["npc_id"]), ("narrator", ENGINE, *CLAUDE), _CODEX_INJECT, audience_view=True),
+    # Identité des PNJ en session (lot 5) : la voix confirmée, lue par le code (vue MJ), jamais montrée au modèle.
+    ToolDef("get_npc_identity", "codex", "codex:read", "Read the identity block of an NPC or creature type.",
+            _obj({"owner_id": _S}, ["owner_id"]), (ENGINE,), _CODEX_WRITE_INJECT),
     ToolDef("get_scene", "codex", "codex:read", "Read a scenario scene by id (scene/<slug>).",
             _obj({"scene_id": _S}, ["scene_id"]), ("narrator", "claude_gm"), _CODEX_INJECT, audience_view=True),
     # Mémoire de campagne du hub (CDC mémoire, MC-16) : MJ seul, jamais lue pour un contenu destiné aux joueurs.
@@ -326,6 +329,10 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_speech", extra_scopes=("media:prepare",)),
     ToolDef("prepare_sound", "media", "media:generate", "Search a sound bank for a scene ambiance.",
             _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_sound", extra_scopes=("media:prepare",)),
+    # Réplique improvisée d'un PNJ (identité des PNJ, lot 5) : clonée dans la campagne ; la voix de référence est un
+    # asset de préparation, lisible avec media:prepare.
+    ToolDef("clone_speech", "media", "media:generate", "Clone an NPC voice for an improvised line.",
+            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_speech", extra_scopes=("media:prepare",)),
     ToolDef("get_prepared_job", "media", "media:read", "Read a preparation media job.",
             _obj({"ident": _S}, ["ident"]), (ENGINE,), remote="get_job", extra_scopes=("media:prepare",)),
     ToolDef("get_prepared_asset", "media", "media:read", "Read a preparation asset.",
