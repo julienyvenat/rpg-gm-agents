@@ -235,7 +235,8 @@ CREATOR_TOOLS: tuple[CreatorTool, ...] = (
 CREATOR_BY_NAME = {t.name: t for t in CREATOR_TOOLS}
 INSTRUCTIONS = ("Profil créateur d'univers (outils creator_*) : lisez d'abord le guide (ressource "
                 f"{creator_guide.GUIDE_URI}/fr ou outil creator_get_guide), puis écrivez directement dans le codex, "
-                "un élément par appel, sans demander de confirmation ; seulement dans les univers du membre.")
+                "un élément par appel, sans demander de confirmation ; seulement dans les univers du membre. Après chaque "
+                "étape, donnez le bilan et les manques de creator_get_universe_dashboard (calculés par la plateforme).")
 PROMPT = types.Prompt(name="creer-un-univers", title="Créer un univers",
                       description="Démarrer la création (ou l'enrichissement) d'un univers guidée par le guide de la plateforme.",
                       arguments=[types.PromptArgument(name="universe_id", description="Univers existant à enrichir (facultatif)."),

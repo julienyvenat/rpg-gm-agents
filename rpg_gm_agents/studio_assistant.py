@@ -81,13 +81,11 @@ def system_prompt(body: AssistantBody, guide: str) -> str:
     fr = body.lang == "fr"
     lead = ("Tu es l'IA de création d'univers intégrée au Studio. Tu travailles UNIQUEMENT dans l'univers "
             f"{body.universe_id} (il est déjà choisi : n'indique jamais universe_id ni conversation_id). "
-            "Réponds en français, brièvement, et pose les questions du guide une étape à la fois. Après chaque étape "
-            "écrite, donne le bilan et les manques de creator_get_universe_dashboard, tels quels."
+            "Réponds en français, brièvement, et pose les questions du guide une étape à la fois."
             if fr else
             "You are the universe-creation AI built into the Studio. You work ONLY in universe "
             f"{body.universe_id} (already chosen: never pass universe_id or conversation_id). Answer in English, "
-            "briefly, and ask the guide questions one step at a time. After each written step, report the summary and "
-            "gaps from creator_get_universe_dashboard, as is.")
+            "briefly, and ask the guide questions one step at a time.")
     return f"{lead}\n\n{INSTRUCTIONS}\n\n{guide}"
 
 
