@@ -367,3 +367,21 @@ def test_bench_trials_of_a_live_variant_share_one_launch_cap(tmp_path, monkeypat
     assert first.guard is second.guard and first.guard.run_budget == 0.0102
     assert say(first).content == "réponse Claude"
     assert say(second).model == "fake-reactive"  # le second essai hérite du plafond atteint par le premier
+
+
+def test_a_bench_trial_waits_for_the_alert_being_delivered(tmp_path, monkeypatch):
+    from rpg_gm_agents.bench import runner
+    engine = make_engine("sqlite://")
+    seed(engine, 0.055)
+    delivered = []
+
+    async def slow(alert):
+        await asyncio.sleep(0.05)
+        delivered.append(alert["threshold"])
+    llm = client(Wire(ok()), engine, monthly=0.1, notify=slow)
+
+    async def trial():  # comme _play : un asyncio.run par essai, qui annulerait une remise encore en cours
+        await llm.complete("narrator", [Message("user", "u")], turn())
+        await runner._drain_alerts(llm)
+    run(trial())
+    assert delivered == [50]

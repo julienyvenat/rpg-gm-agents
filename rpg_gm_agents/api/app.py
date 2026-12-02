@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, nullcontext, suppress
 
 from fastapi import FastAPI
 from mcp.server.transport_security import TransportSecuritySettings
@@ -38,6 +38,9 @@ def create_app(services=None, *, claude_gateway=None) -> FastAPI:
                 await app.state.services.turns.shutdown()
                 if app.state.services.architect is not None:
                     await app.state.services.architect.shutdown()
+                if services.llm.guard is not None:  # alerte de budget en cours de remise (CDC Claude API, lot 3)
+                    with suppress(Exception):
+                        await asyncio.wait_for(services.llm.guard.drain(), 15)
 
     app = FastAPI(title="rpg-gm-agents", version="0.1.0", docs_url="/api/docs", redoc_url=None,
                   openapi_url="/api/openapi.json", lifespan=lifespan)

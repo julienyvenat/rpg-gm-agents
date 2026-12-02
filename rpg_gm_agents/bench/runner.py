@@ -120,6 +120,15 @@ def _settings(variant: Variant) -> Settings:
 _GUARDS: dict[str, Any] = {}  # plafonds Claude API : un lancement par variant live et par passage du banc (run_bench)
 
 
+async def _drain_alerts(llm: LLMClient) -> None:
+    """Fin d'un essai : la remise d'une alerte de budget en cours se termine avant que asyncio.run ne l'annule."""
+    if llm.guard is not None:
+        try:
+            await asyncio.wait_for(llm.guard.drain(), 15)
+        except Exception:  # noqa: BLE001 - l'alerte reste « à remettre », retentée au prochain lancement
+            pass
+
+
 def _live_llm(rec: "RecordingProvider", settings: Settings, run: str, variant: str = "") -> LLMClient:
     """Client d'un essai live : chaque appel facturé entre au suivi des coûts (base du service), sous le libellé de l'essai ;
     avec Claude API, les plafonds du lancement, du jour et du mois s'appliquent (bascule sur le faux fournisseur)."""
@@ -202,6 +211,7 @@ async def _play(sc: Scenario, variant: Variant, run: str = "bench") -> RunResult
     res.failures = len(llm.failures)
     narrator_reqs = [q for q in rec.requests if q.role == "narrator"]
     res.last_narrator_prompt = "\n".join(m.content or "" for m in narrator_reqs[-1].messages) if narrator_reqs else ""
+    await _drain_alerts(llm)
     return res
 
 
@@ -244,6 +254,7 @@ async def _architect(sc: Scenario, variant: Variant, run: str = "bench") -> RunR
     res.latency_ms = int((time.monotonic() - t0) * 1000)
     res.llm_calls, res.tokens, res.eur = len(llm.calls), sum(c.usage.total for c in llm.calls), sum(c.cost_eur for c in llm.calls)
     res.failures = len(llm.failures)
+    await _drain_alerts(llm)
     return res
 
 
