@@ -12,7 +12,7 @@ from rpg_gm_agents.agents.translator import ROLE, translate_rule
 from rpg_gm_agents.config import Limits
 from rpg_gm_agents.errors import BudgetExceeded, GMError
 from rpg_gm_agents.llm.budget import SessionBudget
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import in_action, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 
 MAX_RULES_PER_RUN = 50
@@ -31,6 +31,7 @@ class TranslatorService:
             raise GMError("The rules translation queue is not available", reason=f"queue_{res.error_code}"[:60])
         return [item["target"] for item in res.data.get("items", []) if isinstance(item, dict) and item.get("target")]
 
+    @in_action  # un passage hors requête : son propre request_id
     async def run(self, *, edition: str, lang: str = "fr", targets: list[str] | None = None, limit: int = 10) -> dict[str, Any]:
         """Traduit `targets`, ou les `limit` premières règles demandées de la file. Rend le bilan par règle."""
         if not 1 <= limit <= MAX_RULES_PER_RUN:

@@ -20,7 +20,7 @@ from rpg_gm_agents.consult import ConsultService
 from rpg_gm_agents.db import GameSession, MediaRequest, Turn, utcnow
 from rpg_gm_agents.errors import Conflict, Forbidden, GMError, NotFound, UpstreamUnavailable, ValidationFailed
 from rpg_gm_agents.mcp_clients.tokens import unverified_claims
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import bind, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.refs import UNIVERSE_REF_MAX, normalize_universe_ref
 from rpg_gm_agents.services import Services
@@ -217,6 +217,7 @@ def build_router(svc: Services) -> APIRouter:
         return set_choice(svc.engine, svc.settings, ref, body.model_id, body.expected_version)
 
     def load(session_id: str) -> GameSession:
+        bind(session_id=session_id)
         with Session(svc.engine) as s:
             g = s.get(GameSession, session_id)
             if g is None:
