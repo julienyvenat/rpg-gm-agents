@@ -200,6 +200,13 @@ class Settings:
         env = e.get("GM_AGENTS_ENV", "dev").strip().lower()
         if env not in ("dev", "production"):
             raise ConfigError("GM_AGENTS_ENV must be dev or production", reason="bad_env")
+        # CA-16 : la clé Claude API est celle du crédit de test ; hors préprod (posée par le compose d'après
+        # RPG_IMAGE_TAG), la production refuse de démarrer si elle la trouve, même inutilisée.
+        if (env == "production" and e.get("ANTHROPIC_API_KEY", "").strip()
+                and e.get("GM_AGENTS_DEPLOYMENT", "").strip().lower() != "preprod"):
+            raise ConfigError("ANTHROPIC_API_KEY is the Claude API test credit, reserved for preprod and tests: remove "
+                              "it from the production environment, then restart.",
+                              reason="claude_test_key_in_production")
         if env == "production" and provider == "fake":
             raise ConfigError("The fake provider is forbidden in production", reason="fake_in_production")
         prices: dict[str, Price] = {}

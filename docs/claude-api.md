@@ -1,16 +1,24 @@
 # Claude API : fournisseur direct, cache des prompts, suivi des coûts
 
-CDC « Claude API pour les tests et la préprod » (v1.0, 01/12/2026), lots 0 à 3. Le crédit Claude API de Julien
+CDC « Claude API pour les tests et la préprod » (v1.0, 01/12/2026), lots 0 à 4. Le crédit Claude API de Julien
 (100 $ par mois) sert **uniquement aux tests et à la préprod** (CA-1). L'intégration continue et les agents de
 développement utilisent toujours le faux fournisseur réactif (CA-18) ; la vraie API ne se lance que sur demande (CA-19).
-Le secret de préprod et le refus de démarrer en production avec la clé sont le lot 4.
+
+**Garde-fou de production (lot 4, CA-16)** : avec `GM_AGENTS_ENV=production`, le service et ses commandes (`serve`,
+`costs`, banc…) refusent de démarrer (`ConfigError` `claude_test_key_in_production`, code 2, valeur jamais affichée)
+dès que `ANTHROPIC_API_KEY` est présente, même si `LLM_PROVIDER` est un autre fournisseur, **sauf** avec
+`GM_AGENTS_DEPLOYMENT=preprod`. Cette variable n'est posée que par le compose de rpg-platform, d'après
+`RPG_IMAGE_TAG=preprod`, que `scripts/platform.sh` réserve au projet de préprod ; `scripts/platform.sh` refuse aussi
+(code 2) une production dont le shell ou le fichier d'environnement contient la clé. En dev, la clé reste admise
+(tests sur demande).
 
 ## Configuration
 
 | Variable | Rôle |
 |---|---|
 | `LLM_PROVIDER=anthropic` | fournisseur Claude direct (SDK officiel `anthropic`), à côté de `openrouter`, `openai`, `gemini`, `fake` |
-| `ANTHROPIC_API_KEY` | clé dédiée à JDR 4.0 (CA-17) : secret de l'environnement de préprod ou de test, jamais dans un dépôt |
+| `ANTHROPIC_API_KEY` | clé dédiée à JDR 4.0 (CA-17) : secret de l'environnement de préprod ou de test, jamais dans un dépôt ; refusée en production (ci-dessus) |
+| `GM_AGENTS_DEPLOYMENT` | `preprod` : admet la clé avec `GM_AGENTS_ENV=production` ; posée par le compose de rpg-platform, jamais à la main |
 | `ANTHROPIC_BASE_URL` | facultatif (défaut `https://api.anthropic.com`) |
 | `MODEL_<ROLE>` | `claude-haiku-5-5` pour les tests courants (CA-5), `claude-sonnet-5-5` pour les recettes de qualité (CA-6) |
 | `ANTHROPIC_EFFORT` | `low` (défaut), `medium`, `high`, `xhigh`, `max` : profondeur de réflexion et dépense |

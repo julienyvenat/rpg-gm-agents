@@ -37,6 +37,8 @@ Comportements depuis la migration (tâche rpg-kit 05) :
 - Démarrage refusé (`ConfigError`, code 2) : `GM_AGENTS_JWKS_FILE` hors `GM_AGENTS_ENV=dev` (`jwks_file_forbidden`),
   URL et fichier ensemble (`jwks_misconfigured`), URL JWKS non HTTPS (`jwks_url_invalid`), URL du hub non HTTPS hors dev
   (`hub_url_insecure` ; l'ancienne copie acceptait `http://` pour l'appartenance).
+  Aussi `claude_test_key_in_production` : `ANTHROPIC_API_KEY` (crédit Claude API de test) en production hors préprod
+  (`GM_AGENTS_DEPLOYMENT=preprod`), voir [docs/claude-api.md](docs/claude-api.md).
 - **URL du hub** (`GM_AGENTS_HUB_URL`) : une origine seule, sans chemin, requête, fragment ni identifiants ; HTTPS, sauf en
   `GM_AGENTS_ENV=dev` où HTTP n'est accepté que vers loopback (`localhost`, `127.0.0.1`, `::1`) — un nom de service Docker
   en `http://` est refusé même en dev (utiliser HTTPS, ou un port publié sur loopback). Raisons exactes au démarrage :
