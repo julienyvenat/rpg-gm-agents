@@ -99,7 +99,8 @@ budget de tour) tient sous trois plafonds, dans l'unité de `LLM_PRICES` :
 | mois | `LLM_MONTHLY_BUDGET` (100 $) | lignes `anthropic` du suivi du mois, tous lancements |
 
 Un plafond atteint **bascule sur le faux fournisseur réactif**, sans erreur : l'appel reçoit une réponse factice
-valide et le test continue ; tout le reste du lancement passe aussi au faux fournisseur. Une panne de l'API (5xx, 529,
+valide et le test continue. Au plafond du lancement, tout le reste du lancement passe au faux fournisseur ; les plafonds
+du jour et du mois sont revus à chaque appel (Claude reprend après minuit UTC ou au changement de mois). Une panne de l'API (5xx, 529,
 réseau, lot échoué) ou une limite de débit (429, après les deux relances du SDK) bascule de même cet appel et ceux de la
 minute suivante, puis Claude est réessayé. Une clé refusée (401) ou une requête refusée (4xx) reste une erreur : c'est
 une configuration à corriger, pas une panne. Chaque appel basculé est une ligne `llm_fallback` (test, agent, modèle
@@ -109,9 +110,9 @@ basculé y apparaît aussi. Journal : `llm.fallback.capped` (raison, plafond, d�
 Après chaque appel facturé, la dépense Claude du mois est comparée au budget mensuel : à **50 %** puis **80 %**, une
 alerte est enregistrée (table `llm_budget_alert`, une par mois et par seuil, journal `llm.budget.alert`) et remise à
 Julien comme les rapports, par une demande de confirmation `human_only` sur la tâche `LLM_ALERT_PAPERCLIP_ISSUE`
-(clé d'idempotence `llm-budget-alert:<mois>:<seuil>` : jamais deux cartes pour la même alerte). Sans ces variables, ou si
-Paperclip ne répond pas, l'alerte reste « à remettre » dans `rpg-gm-agents costs` et la remise est retentée une minute
-plus tard, au prochain appel. Une alerte ne coupe rien : seuls les plafonds basculent.
+(clé d'idempotence `llm-budget-alert:<mois>:<seuil>` : jamais deux cartes pour la même alerte). La remise part en tâche
+de fond : un appel n'attend jamais Paperclip. Sans ces variables, ou si Paperclip ne répond pas, l'alerte reste « à
+remettre » dans `rpg-gm-agents costs` et la remise est retentée une minute plus tard, au prochain appel. Une alerte ne coupe rien : seuls les plafonds basculent.
 
 Limites : la part en vol (appels partis, pas encore comptés) n'est connue que du processus qui les envoie ; deux
 lancements simultanés peuvent donc ensemble dépasser le plafond du jour de quelques appels. Le coût réel d'un appel peut
