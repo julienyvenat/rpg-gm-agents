@@ -1,10 +1,9 @@
 # Claude API : fournisseur direct, cache des prompts, suivi des coûts
 
-CDC « Claude API pour les tests et la préprod » (v1.0, 01/12/2026), lots 0 à 2. Le crédit Claude API de Julien
+CDC « Claude API pour les tests et la préprod » (v1.0, 01/12/2026), lots 0 à 3. Le crédit Claude API de Julien
 (100 $ par mois) sert **uniquement aux tests et à la préprod** (CA-1). L'intégration continue et les agents de
 développement utilisent toujours le faux fournisseur réactif (CA-18) ; la vraie API ne se lance que sur demande (CA-19).
-Les plafonds par lancement et par jour, la bascule sur le faux fournisseur et les alertes sont le lot 3 ; le secret de
-préprod et le refus de démarrer en production avec la clé sont le lot 4.
+Le secret de préprod et le refus de démarrer en production avec la clé sont le lot 4.
 
 ## Configuration
 
@@ -19,7 +18,10 @@ préprod et le refus de démarrer en production avec la clé sont le lot 4.
 | `ANTHROPIC_BATCH` | `on` : traitement par lots, **banc d'évaluation seulement** (le service de jeu l'ignore) |
 | `LLM_PRICES` | tarifs par million de jetons, avec le cache : voir ci-dessous |
 | `LLM_COST_CURRENCY` | unité de `LLM_PRICES` et des plafonds en coût (défaut `USD` avec `LLM_PROVIDER=anthropic`, `EUR` sinon) |
-| `LLM_MONTHLY_BUDGET` | budget mensuel du crédit Claude API (défaut 100) |
+| `LLM_MONTHLY_BUDGET` | budget mensuel du crédit Claude API (défaut 100) : plafond et base des alertes à 50 % et 80 % |
+| `LLM_RUN_BUDGET` | plafond d'un lancement (défaut : 10 si un rôle utilise un modèle Sonnet, sinon 2) |
+| `LLM_DAILY_BUDGET` | plafond du jour UTC, tous lancements confondus (défaut 20) |
+| `LLM_ALERT_PAPERCLIP_URL`, `LLM_ALERT_PAPERCLIP_KEY`, `LLM_ALERT_PAPERCLIP_ISSUE` | remise des alertes à Julien (les trois ensemble, ou aucune) : URL de Paperclip, clé d'API (secret), tâche qui porte la carte |
 | `LLM_COST_RUN` | libellé du test en cours dans le suivi des coûts (défaut `service`) |
 
 Tarifs Claude API (USD par million de jetons, au 01/12/2026, https://platform.claude.com/docs/en/about-claude/pricing) :
@@ -84,6 +86,38 @@ rpg-gm-agents costs --json
 ```
 
 Le reste du budget ne compte que les lignes du fournisseur `anthropic` (crédit Claude API) du mois.
+
+## Plafonds, bascule sur le faux fournisseur, alertes (lot 3, CA-5 à CA-10)
+
+Avec `LLM_PROVIDER=anthropic`, le service et le banc vérifient avant chaque appel que son pire cas (la réservation du
+budget de tour) tient sous trois plafonds, dans l'unité de `LLM_PRICES` :
+
+| Plafond | Variable | Compté sur |
+|---|---|---|
+| lancement | `LLM_RUN_BUDGET` (2 $ en Haiku, 10 $ en Sonnet) | dépense du processus depuis son démarrage ; au banc, de chaque variant live d'un passage |
+| jour | `LLM_DAILY_BUDGET` (20 $) | lignes `anthropic` du suivi depuis minuit UTC, tous lancements |
+| mois | `LLM_MONTHLY_BUDGET` (100 $) | lignes `anthropic` du suivi du mois, tous lancements |
+
+Un plafond atteint **bascule sur le faux fournisseur réactif**, sans erreur : l'appel reçoit une réponse factice
+valide et le test continue. Au plafond du lancement, tout le reste du lancement passe au faux fournisseur ; les plafonds
+du jour et du mois sont revus à chaque appel (Claude reprend après minuit UTC ou au changement de mois). Une panne de l'API (5xx, 529,
+réseau, lot échoué) ou une limite de débit (429, après les deux relances du SDK) bascule de même cet appel et ceux de la
+minute suivante, puis Claude est réessayé. Une clé refusée (401) ou une requête refusée (4xx) reste une erreur : c'est
+une configuration à corriger, pas une panne. Chaque appel basculé est une ligne `llm_fallback` (test, agent, modèle
+remplacé, raison) ; `rpg-gm-agents costs` liste les bascules de chaque test avec leur raison, et un test entièrement
+basculé y apparaît aussi. Journal : `llm.fallback.capped` (raison, plafond, dépense) et `llm.fallback.api`.
+
+Après chaque appel facturé, la dépense Claude du mois est comparée au budget mensuel : à **50 %** puis **80 %**, une
+alerte est enregistrée (table `llm_budget_alert`, une par mois et par seuil, journal `llm.budget.alert`) et remise à
+Julien comme les rapports, par une demande de confirmation `human_only` sur la tâche `LLM_ALERT_PAPERCLIP_ISSUE`
+(clé d'idempotence `llm-budget-alert:<mois>:<seuil>` : jamais deux cartes pour la même alerte). La remise part en tâche
+de fond : un appel n'attend jamais Paperclip. Sans ces variables, ou si Paperclip ne répond pas, l'alerte reste « à
+remettre » dans `rpg-gm-agents costs` et la remise est retentée une minute plus tard, au prochain appel. Une alerte ne coupe rien : seuls les plafonds basculent.
+
+Limites : la part en vol (appels partis, pas encore comptés) n'est connue que du processus qui les envoie ; deux
+lancements simultanés peuvent donc ensemble dépasser le plafond du jour de quelques appels. Le coût réel d'un appel peut
+dépasser son pire cas estimé (estimation de l'entrée à 1 jeton pour 3 caractères), comme pour les plafonds de session.
+Les tables sont créées au démarrage (aucune migration).
 
 ## Appels réels
 

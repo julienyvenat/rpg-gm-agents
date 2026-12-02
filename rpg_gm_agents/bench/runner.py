@@ -117,11 +117,31 @@ def _settings(variant: Variant) -> Settings:
     return s
 
 
-def _live_llm(rec: "RecordingProvider", settings: Settings, run: str) -> LLMClient:
-    """Client d'un essai live : chaque appel facturé entre au suivi des coûts (base du service), sous le libellé de l'essai."""
+_GUARDS: dict[str, Any] = {}  # plafonds Claude API : un lancement par variant live et par passage du banc (run_bench)
+
+
+async def _drain_alerts(llm: LLMClient) -> None:
+    """Fin d'un essai : la remise d'une alerte de budget en cours se termine avant que asyncio.run ne l'annule."""
+    if llm.guard is not None:
+        try:
+            await asyncio.wait_for(llm.guard.drain(), 15)
+        except Exception:  # noqa: BLE001 - l'alerte reste « à remettre », retentée au prochain lancement
+            pass
+
+
+def _live_llm(rec: "RecordingProvider", settings: Settings, run: str, variant: str = "") -> LLMClient:
+    """Client d'un essai live : chaque appel facturé entre au suivi des coûts (base du service), sous le libellé de l'essai ;
+    avec Claude API, les plafonds du lancement, du jour et du mois s'appliquent (bascule sur le faux fournisseur)."""
     from rpg_gm_agents.costs import CostLedger
     llm = LLMClient(rec, settings)
     llm.on_call = CostLedger(_cost_engine(), run)
+    if rec.name == "anthropic":
+        from rpg_gm_agents.llm.guard import ClaudeGuard, notifier_from_env
+        if variant not in _GUARDS:
+            _GUARDS[variant] = ClaudeGuard(_cost_engine(), run_budget=settings.run_cap(), daily_budget=settings.daily_budget,
+                                           monthly_budget=settings.monthly_budget, notify=notifier_from_env(os.environ),
+                                           currency=settings.cost_currency)
+        llm.guard = _GUARDS[variant]
     return llm
 
 
@@ -161,7 +181,7 @@ async def _play(sc: Scenario, variant: Variant, run: str = "bench") -> RunResult
     inner = (FakeProvider([_resolve(x, ids) for x in _script(sc, variant)]) if variant.mode == "fake"
              else make_provider(settings, allow_batch=True))
     rec = RecordingProvider(inner)
-    llm = LLMClient(rec, settings) if variant.mode == "fake" else _live_llm(rec, settings, run)
+    llm = LLMClient(rec, settings) if variant.mode == "fake" else _live_llm(rec, settings, run, variant.name)
     backends = {"rules": world.rules, "characters": world.chars, "codex": world.codex, "media": world.media}
     script: dict[str, Any] = {"turns": sc.turns, "seed": sc.seed, "lang": sc.lang}
     table = sc.table() if sc.table else None
@@ -191,6 +211,7 @@ async def _play(sc: Scenario, variant: Variant, run: str = "bench") -> RunResult
     res.failures = len(llm.failures)
     narrator_reqs = [q for q in rec.requests if q.role == "narrator"]
     res.last_narrator_prompt = "\n".join(m.content or "" for m in narrator_reqs[-1].messages) if narrator_reqs else ""
+    await _drain_alerts(llm)
     return res
 
 
@@ -215,7 +236,7 @@ async def _architect(sc: Scenario, variant: Variant, run: str = "bench") -> RunR
     gold = architect_gold.no_clues() if variant.defect == "no_clues" else architect_gold.gold()
     inner = FakeProvider([gold]) if variant.mode == "fake" else make_provider(settings, allow_batch=True)
     rec = RecordingProvider(inner)
-    llm = LLMClient(rec, settings) if variant.mode == "fake" else _live_llm(rec, settings, run)
+    llm = LLMClient(rec, settings) if variant.mode == "fake" else _live_llm(rec, settings, run, variant.name)
     svc = build_services(settings=settings, llm=llm, offline_dice=True, engine=make_engine("sqlite://"),
                          backends={"rules": world.rules, "characters": world.chars, "codex": world.codex, "media": world.media},
                          tokens=StaticTokenProvider({a: "T" for a in ("rpg-rules", "rpg-characters", "rpg-codex", "rpg-media")}))
@@ -233,6 +254,7 @@ async def _architect(sc: Scenario, variant: Variant, run: str = "bench") -> RunR
     res.latency_ms = int((time.monotonic() - t0) * 1000)
     res.llm_calls, res.tokens, res.eur = len(llm.calls), sum(c.usage.total for c in llm.calls), sum(c.cost_eur for c in llm.calls)
     res.failures = len(llm.failures)
+    await _drain_alerts(llm)
     return res
 
 
@@ -358,6 +380,7 @@ def run_bench(variants: list[Variant], scenario_ids: list[str] | None = None, re
     if scenario_ids and len(chosen) != len(set(scenario_ids)):
         raise ValueError("unknown scenario id")
     out: list[Outcome] = []
+    _GUARDS.clear()
     for v in variants:
         for sc in chosen:
             if v.defect and v.defect not in sc.defects:

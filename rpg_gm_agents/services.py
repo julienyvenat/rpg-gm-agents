@@ -87,6 +87,12 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     if llm.on_call is None and llm.provider.name != "fake":
         from rpg_gm_agents.costs import CostLedger
         llm.on_call = CostLedger(engine, settings.cost_run)  # suivi des coûts par test et par agent (CDC Claude API)
+    if llm.guard is None and llm.provider.name == "anthropic":
+        from rpg_gm_agents.llm.guard import ClaudeGuard, notifier_from_env
+        # Plafonds du crédit Claude API, bascule sur le faux fournisseur réactif et alertes (CDC Claude API, lot 3)
+        llm.guard = ClaudeGuard(engine, run_budget=settings.run_cap(), daily_budget=settings.daily_budget,
+                                monthly_budget=settings.monthly_budget, notify=notifier_from_env(e),
+                                currency=settings.cost_currency)
 
     def sink(tr: ToolTrace) -> None:
         with Session(engine) as s:
