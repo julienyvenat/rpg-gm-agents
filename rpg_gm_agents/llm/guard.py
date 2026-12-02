@@ -2,17 +2,19 @@
 
 Avant chaque appel à Claude API, le pire cas de l'appel (réservation du budget de tour) doit tenir sous trois plafonds :
 le lancement (dépense de ce processus), le jour UTC et le mois (lignes `anthropic` du suivi des coûts, tous lancements
-confondus). Sinon l'appel part au faux fournisseur réactif, sans erreur, et le reste du lancement aussi (CA-8). Une panne
+confondus). Sinon l'appel part au faux fournisseur réactif, sans erreur (CA-8) ; au plafond du lancement, tout le reste du
+lancement aussi, aux plafonds du jour et du mois, jusqu'à ce que la dépense comptée y tienne de nouveau. Une panne
 ou une limite de débit de l'API bascule de même, pendant une pause de `pause_s` secondes, puis Claude est réessayé.
 Chaque bascule est une ligne `llm_fallback` du suivi.
 
 Après chaque appel facturé, la dépense du mois est comparée au budget mensuel : à 50 % puis 80 %, une alerte est
-enregistrée (`llm_budget_alert`, une par mois et par seuil) et remise à Julien par une notification Paperclip (CA-9).
-Une remise échouée est retentée après `pause_s`. Vérification et réservation sont synchrones : atomiques dans la boucle
+enregistrée (`llm_budget_alert`, une par mois et par seuil) et remise à Julien par une notification Paperclip (CA-9), en
+tâche de fond. Une remise échouée est retentée après `pause_s`, au prochain appel. Vérification et réservation sont synchrones : atomiques dans la boucle
 asyncio, comme les budgets de session (mono-processus pour la part en vol ; la base fait foi pour le reste).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import datetime, timezone
@@ -20,6 +22,7 @@ from typing import Any, Awaitable, Callable, Mapping, Optional
 
 import httpx
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from rpg_gm_agents.db import LLMBudgetAlertRow, LLMCostRow
@@ -42,9 +45,10 @@ class ClaudeGuard:
         self.run_budget, self.daily_budget, self.monthly_budget = run_budget, daily_budget, monthly_budget
         self.run_spent = 0.0
         self.reserved = 0.0  # pire cas des appels Claude en vol dans ce processus
-        self.capped: str | None = None  # plafond atteint : tout le reste du lancement passe au faux fournisseur
+        self.capped: str | None = None  # plafond du lancement atteint : tout le reste du lancement passe au faux fournisseur
         self._down: tuple[float, str] | None = None  # (fin de la pause, raison) après une panne de l'API
         self._retry_at = 0.0
+        self._delivery: asyncio.Task | None = None  # remise des alertes en cours (une seule à la fois)
         self.clock: Callable[[], float] = time.monotonic
 
     def _spent_since(self, start: datetime) -> float:
@@ -55,7 +59,7 @@ class ClaudeGuard:
 
     def admit(self, held: float) -> str | None:
         """Réserve `held` (pire cas de l'appel) et renvoie None, ou la raison de la bascule."""
-        if self.capped:
+        if self.capped:  # plafond du lancement : définitif ; jour et mois sont revus à chaque appel (minuit, nouveau mois)
             return self.capped
         if self._down and self.clock() < self._down[0]:
             return self._down[1]
@@ -70,7 +74,8 @@ class ClaudeGuard:
             return "guard_unavailable"
         for reason, spent, cap in caps:
             if spent + self.reserved + held > cap:
-                self.capped = reason
+                if reason == "run_cap":
+                    self.capped = reason
                 log_event("llm.fallback.capped", logging.WARNING, reason=reason, limit=cap, spent=round(spent, 6))
                 return reason
         self.reserved += held
@@ -91,25 +96,42 @@ class ClaudeGuard:
             log_event("llm.fallback.api", logging.WARNING, reason=reason)
         return reason
 
-    async def check_alerts(self) -> None:
-        """Alertes à 50 % et 80 % du budget mensuel ; ne lève jamais (le tour continue)."""
+    def check_alerts(self) -> None:
+        """Alertes à 50 % et 80 % du budget mensuel : enregistrées tout de suite, remises en tâche de fond (l'appel
+        n'attend jamais Paperclip). Ne lève jamais."""
         try:
             month_start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
             month = month_start.strftime("%Y-%m")
             spent = self._spent_since(month_start)
+            for threshold in THRESHOLDS:
+                if spent < self.monthly_budget * threshold / 100:
+                    continue
+                with Session(self.engine) as s:
+                    if s.get(LLMBudgetAlertRow, (month, threshold)) is not None:
+                        continue
+                    s.add(LLMBudgetAlertRow(month=month, threshold=threshold, spent=spent, budget=self.monthly_budget))
+                    try:
+                        s.commit()
+                    except IntegrityError:  # un autre lancement vient de l'enregistrer
+                        continue
+                log_event("llm.budget.alert", logging.WARNING, reason=f"budget_{threshold}", spent=round(spent, 6),
+                          limit=self.monthly_budget)
+                self._retry_at = 0.0
+        except Exception as error:  # noqa: BLE001 - l'appel continue ; le seuil sera revu au prochain appel
+            log_event("llm.budget.alert_failed", logging.WARNING, error_type=type(error).__name__)
+        if self.notify is None or self.clock() < self._retry_at or (self._delivery and not self._delivery.done()):
+            return
+        try:
+            self._delivery = asyncio.get_running_loop().create_task(self._deliver())
+        except RuntimeError:  # hors boucle asyncio : remise au prochain appel
+            pass
+
+    async def _deliver(self) -> None:
+        """Remet toutes les alertes en attente, quel que soit leur mois ; un échec est retenté après `pause_s`."""
+        try:
             with Session(self.engine) as s:
-                for threshold in THRESHOLDS:
-                    if spent >= self.monthly_budget * threshold / 100 and s.get(LLMBudgetAlertRow, (month, threshold)) is None:
-                        s.add(LLMBudgetAlertRow(month=month, threshold=threshold, spent=spent, budget=self.monthly_budget))
-                        log_event("llm.budget.alert", logging.WARNING, threshold=threshold, spent=round(spent, 6),
-                                  budget=self.monthly_budget)
-                        self._retry_at = 0.0
-                s.commit()
-                if self.notify is None or self.clock() < self._retry_at:
-                    return
-                pending = s.exec(select(LLMBudgetAlertRow).where(LLMBudgetAlertRow.month == month,
-                                                                 LLMBudgetAlertRow.delivered == False)  # noqa: E712
-                                 .order_by(LLMBudgetAlertRow.threshold)).all()
+                pending = s.exec(select(LLMBudgetAlertRow).where(LLMBudgetAlertRow.delivered == False)  # noqa: E712
+                                 .order_by(LLMBudgetAlertRow.month, LLMBudgetAlertRow.threshold)).all()
                 for row in pending:
                     await self.notify({"month": row.month, "threshold": row.threshold, "spent": row.spent,
                                        "budget": row.budget, "currency": self.currency})
@@ -119,6 +141,11 @@ class ClaudeGuard:
         except Exception as error:  # noqa: BLE001 - alerte gardée en base, retentée plus tard
             self._retry_at = self.clock() + self.pause_s
             log_event("llm.budget.alert_failed", logging.WARNING, error_type=type(error).__name__)
+
+    async def drain(self) -> None:
+        """Attend la remise en cours (fin d'un lancement, tests)."""
+        if self._delivery is not None:
+            await asyncio.shield(self._delivery)
 
 
 class PaperclipNotifier:
@@ -146,7 +173,8 @@ class PaperclipNotifier:
         else:
             async with httpx.AsyncClient(timeout=10.0) as http:
                 r = await http.post(self._url, json=body, headers=headers)
-        r.raise_for_status()
+        if r.status_code != 409:  # 409 : carte déjà posée pour cette clé d'idempotence
+            r.raise_for_status()
 
     def __repr__(self) -> str:
         return "PaperclipNotifier()"

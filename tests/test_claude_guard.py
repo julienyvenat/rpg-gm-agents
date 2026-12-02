@@ -49,6 +49,15 @@ def say(llm, text="Je regarde autour de moi."):
     return run(llm.complete("narrator", [Message("system", "Tu es le narrateur."), Message("user", text)], turn()))
 
 
+def talk(llm, times=1):
+    """Appels puis remise des alertes en tâche de fond, dans la même boucle."""
+    async def go():
+        for _ in range(times):
+            await llm.complete("narrator", [Message("system", "Tu es le narrateur."), Message("user", "u")], turn())
+        await llm.guard.drain()
+    run(go())
+
+
 def seed(engine, cost, *, run_label="autre-lancement", when=None, provider_name="anthropic"):
     with Session(engine) as s:
         s.add(LLMCostRow(run=run_label, provider=provider_name, model=MODEL, role="narrator", cost=cost,
@@ -82,6 +91,20 @@ def test_the_run_cap_stops_real_calls_for_the_rest_of_the_launch():
     assert say(llm).model == "fake-reactive"
     assert len(wire.requests) == 1
     assert [r for _, _, r in fallbacks(engine)] == ["run_cap", "run_cap"]
+
+
+def test_the_daily_cap_is_lifted_the_next_day():
+    engine = make_engine("sqlite://")
+    seed(engine, 20.0)
+    llm = client(Wire(ok()), engine, daily=20.0, monthly=1000.0)
+    assert say(llm).model == "fake-reactive"
+    with Session(engine) as s:  # le lendemain : la dépense d'hier ne compte plus pour le jour
+        for row in s.exec(select(LLMCostRow)).all():
+            row.created_at = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0) \
+                if datetime.now(timezone.utc).day > 1 else datetime(2026, 1, 1, tzinfo=timezone.utc)
+            s.add(row)
+        s.commit()
+    assert say(llm).content == "réponse Claude"
 
 
 def test_structured_calls_fall_back_with_a_valid_answer():
@@ -230,10 +253,10 @@ def test_alerts_fire_once_at_50_and_80_percent_of_a_reduced_budget():
     inbox = Inbox()
     wire = Wire(*[ok(ONE_CENT) for _ in range(5)])
     llm = client(wire, engine, monthly=0.1, notify=inbox)  # budget de test : 0,10 $
-    say(llm)  # 0,055 $ : 55 %
+    talk(llm)  # 0,055 $ : 55 %
     assert [a["threshold"] for a in inbox.alerts] == [50]
-    say(llm), say(llm), say(llm)  # 0,065 $, 0,075 $ puis 0,085 $ : 85 %
-    say(llm)  # déjà alerté pour 80 % : pas de doublon
+    talk(llm, 3)  # 0,065 $, 0,075 $ puis 0,085 $ : 85 %
+    talk(llm)  # déjà alerté pour 80 % : pas de doublon
     assert [a["threshold"] for a in inbox.alerts] == [50, 80]
     a = inbox.alerts[1]
     assert a["month"] == current_month() and a["budget"] == 0.1 and a["spent"] == pytest.approx(0.085)
@@ -254,12 +277,41 @@ def test_an_alert_is_kept_and_retried_when_delivery_fails():
     llm = client(wire, engine, monthly=0.1, notify=down)
     now = [10_000.0]
     llm.guard.clock = lambda: now[0]
-    say(llm)  # l'échec de l'alerte ne casse jamais l'appel
+    talk(llm)  # l'échec de l'alerte ne casse jamais l'appel
     now[0] += llm.guard.pause_s + 1
     inbox = Inbox()
     llm.guard.notify = inbox
-    say(llm)
+    talk(llm)
     assert calls == [50] and [a["threshold"] for a in inbox.alerts] == [50]
+
+
+def test_a_call_never_waits_for_paperclip():
+    engine = make_engine("sqlite://")
+    seed(engine, 0.055)
+    started = []
+
+    async def slow(alert):
+        started.append(alert["threshold"])
+        await asyncio.sleep(30)
+    llm = client(Wire(ok()), engine, monthly=0.1, notify=slow)
+    budget = turn()
+
+    async def go():
+        resp = await asyncio.wait_for(llm.complete("narrator", [Message("user", "u")], budget), 5)
+        await asyncio.sleep(0)
+        return resp
+    assert run(go()).content == "réponse Claude"
+    assert started == [50] and budget.session.reserved_eur == 0 and budget.session.spent_eur > 0
+
+
+def test_an_undelivered_alert_of_last_month_is_still_delivered():
+    engine = make_engine("sqlite://")
+    with Session(engine) as s:
+        s.add(LLMBudgetAlertRow(month="2026-01", threshold=80, spent=85.0, budget=100.0))
+        s.commit()
+    inbox = Inbox()
+    talk(client(Wire(ok()), engine, notify=inbox))
+    assert [(a["month"], a["threshold"]) for a in inbox.alerts] == [("2026-01", 80)]
 
 
 def test_alerts_without_notifier_stay_pending_in_the_report():
@@ -286,6 +338,12 @@ def test_paperclip_notifier_posts_a_human_only_confirmation_card():
     assert body["kind"] == "request_confirmation" and body["resolverPolicy"] == "human_only"
     assert body["idempotencyKey"] == "llm-budget-alert:2026-12:80"
     assert "80 %" in body["title"] and "81.50" in body["payload"]["prompt"]
+
+
+def test_paperclip_notifier_treats_an_existing_card_as_delivered():
+    notify = PaperclipNotifier("https://paperclip.test", "k", "YVE-1",
+                               http=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(409))))
+    run(notify({"month": "2026-12", "threshold": 50, "spent": 50.0, "budget": 100.0, "currency": "USD"}))
 
 
 def test_paperclip_notifier_is_configured_from_the_environment():

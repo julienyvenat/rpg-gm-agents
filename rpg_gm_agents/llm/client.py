@@ -154,7 +154,7 @@ class LLMClient:
                                         failed=True))
                 if guard is not None:
                     guard.settle(res.held_eur, billed)
-                    await guard.check_alerts()
+                    guard.check_alerts()
                 budget.record(res, usage)
             else:
                 budget.cancel(res)
@@ -176,7 +176,7 @@ class LLMClient:
             self._notify(CallRecord(role, model, usage, billed, duration, provider.name))
         if guard is not None:
             guard.settle(res.held_eur, billed)
-            await guard.check_alerts()
+            guard.check_alerts()  # sans attente : la remise à Paperclip part en tâche de fond
         cost = budget.record(res, usage)
         resp.usage = usage
         self.calls.append(CallRecord(role, model, resp.usage, cost, duration, provider.name, fallback=fallback))
