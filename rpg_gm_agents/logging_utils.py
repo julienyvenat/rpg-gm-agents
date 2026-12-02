@@ -35,6 +35,7 @@ MESSAGES = {
     "architect.finalize_failed": "Architect finalization failed",
     "translator.rule": "Rule translation processed",
     "preparer.owner": "Scene preparation processed",
+    "identity.task": "NPC identity task processed",
     "campaign_memory.pass": "Campaign memory pass processed",
     "campaign_memory.next_session": "Next session suggestions step failed",
     "db.migrate": "Data migration applied",
