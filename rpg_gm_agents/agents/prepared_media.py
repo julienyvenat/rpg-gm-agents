@@ -48,13 +48,30 @@ def npc_voice(npc_id: str, voices: tuple[str, ...]) -> str | None:
     return voices[int(hashlib.sha256(npc_id.encode()).hexdigest(), 16) % len(voices)]
 
 
-def request_for(element: dict[str, Any], universe_ref: str, lang: str, settings) -> tuple[str, dict[str, Any]] | None:
-    """(outil, corps) de la demande de média d'un élément, ou None s'il n'en a pas (ou pas encore de texte)."""
+def confirmed_voice(identity: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Voix que la table utilisera pour un PNJ (CDC Identité des PNJ) : la sienne confirmée, sinon celle de son type."""
+    voice = ((identity or {}).get("effective") or {}).get("voice") or {}
+    if isinstance(voice.get("asset_ref"), str) and isinstance(voice.get("transcript"), str) and voice["transcript"]:
+        return voice
+    return None
+
+
+def request_for(element: dict[str, Any], universe_ref: str, lang: str, settings,
+                identities: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]] | None:
+    """(outil, corps) de la demande de média d'un élément, ou None s'il n'en a pas (ou pas encore de texte).
+    `identities` : blocs identité des PNJ de la scène ; une réplique d'un PNJ à la voix confirmée est enregistrée par
+    clonage de cette voix (CDC Identité des PNJ, lot 3), sinon avec une voix de l'opérateur."""
     kind, data = element["kind"], element.get("data") or {}
     if kind in ("narration", "npc_line"):
         found = _text(element, lang)
         if found is None:
             return None
+        voice = confirmed_voice((identities or {}).get(element.get("npc_id") or "")) if kind == "npc_line" else None
+        if voice is not None:
+            speech = {"text": found[0], "lang": found[1], "format": settings.preparer_speech_format,
+                      "reference_asset_id": voice["asset_ref"].removeprefix("media:"), "reference_text": voice["transcript"]}
+            return "prepare_speech", {"speech": speech, "provider": settings.identity_speech_provider,
+                                      "universe_ref": universe_ref}
         voice = (settings.preparer_narrator_voice if kind == "narration"
                  else npc_voice(element.get("npc_id") or "", settings.preparer_npc_voices) or settings.preparer_narrator_voice)
         speech = {"text": found[0], "lang": found[1], "format": settings.preparer_speech_format}

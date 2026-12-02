@@ -138,6 +138,11 @@ class Settings:
     preparer_sound_provider: str = "default"  # banques de sons de media (catalogue, puis Freesound)
     preparer_narrator_voice: str | None = None  # None : voix par défaut de media
     preparer_npc_voices: tuple[str, ...] = ()  # voix réparties de façon stable entre les PNJ ; () : celle du narrateur
+    # Identité des PNJ (CDC Identité des PNJ, lot 3) : candidats proposés par volet ; « default » = serveur GPU local de
+    # media, puis son repli gratuit (images) ou générique (voix clonée).
+    identity_candidates: int = 3
+    identity_image_provider: str = "default"
+    identity_speech_provider: str = "default"
     memory_max_tokens: int = 60_000  # plafond d'un passage de l'IA de mémoire de campagne (un lot de transcription)
     memory_max_eur: float = 0.30
     memory_batch_chars: int = 6_000  # relevé pendant la partie dès que ce volume de transcription attend (0 : fin de scène/séance seulement)
@@ -274,6 +279,12 @@ class Settings:
                               reason="bad_preparer_media")
         npc_voices = tuple(v.strip() for v in e.get("GM_AGENTS_PREPARER_NPC_VOICES", "").split(",") if v.strip())
         prep_lang = e.get("GM_AGENTS_PREPARER_LANG", "fr").strip().lower()
+        try:
+            candidates = int(e.get("GM_AGENTS_IDENTITY_CANDIDATES", "3"))
+        except ValueError:
+            raise ConfigError("Invalid identity candidates", reason="bad_identity_candidates") from None
+        if not 1 <= candidates <= 5:
+            raise ConfigError("GM_AGENTS_IDENTITY_CANDIDATES must be 1 to 5", reason="bad_identity_candidates")
         if prep_lang not in ("fr", "en"):
             raise ConfigError("GM_AGENTS_PREPARER_LANG must be fr or en", reason="bad_preparer_lang")
         try:
@@ -340,6 +351,9 @@ class Settings:
             preparer_speech_provider=e.get("GM_AGENTS_PREPARER_SPEECH_PROVIDER", "default"),
             preparer_sound_provider=e.get("GM_AGENTS_PREPARER_SOUND_PROVIDER", "default"),
             preparer_narrator_voice=e.get("GM_AGENTS_PREPARER_NARRATOR_VOICE") or None,
+            identity_candidates=candidates,
+            identity_image_provider=e.get("GM_AGENTS_IDENTITY_IMAGE_PROVIDER", "default"),
+            identity_speech_provider=e.get("GM_AGENTS_IDENTITY_SPEECH_PROVIDER", "default"),
             memory_max_tokens=mem[0], memory_max_eur=mem[1], memory_batch_chars=mem[2], memory_sweep_s=mem[3],
             media_watch_delays=watch,
             media_mode=media, media_min_turns=media_min, media_max_per_session=media_max,

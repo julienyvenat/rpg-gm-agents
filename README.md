@@ -87,6 +87,13 @@ musicale, répliques des PNJ présents et textes d'attente, plus le stock de tex
 (`MODEL_PREPARER`, sinon `MODEL_ARCHITECT`). Il ne reprépare que les éléments touchés et ne regénère jamais un
 élément corrigé à la main. Voir [docs/preparation.md](docs/preparation.md).
 
+## Identité des PNJ (architecte d'univers)
+
+`rpg-gm-agents identities [--watch | --until-done] [--universe universe/<slug>] [--limit 20]` vide, hors partie, la file
+des tâches d'identité du codex : portraits et voix candidates de chaque PNJ créé, cri d'une créature muette, puis,
+une fois la voix confirmée par le créateur dans le Studio, ses répliques fétiches enregistrées avec cette voix.
+`--until-done` sert au lot nocturne. Voir [docs/npc-identity.md](docs/npc-identity.md).
+
 ## Harnais de partie scriptée
 
 ```sh

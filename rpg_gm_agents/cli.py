@@ -34,6 +34,15 @@ def main(argv: list[str] | None = None) -> int:
     prepare.add_argument("--limit", type=int, default=10, help="scènes par passage (1 à 50)")
     prepare.add_argument("--watch", action="store_true", help="vider la file en continu (préparation automatique)")
     prepare.add_argument("--interval", type=float, default=30.0, help="pause entre deux passages quand la file est vide (s)")
+    ident = sub.add_parser("identities", help="architecte d'univers : portraits, voix, cris et répliques des PNJ (hors partie)")
+    ident.add_argument("--lang", choices=("fr", "en"), default=None, help="langue des textes (par défaut celle de la préparation)")
+    ident.add_argument("--universe", metavar="universe/<slug>", help="seulement les tâches de cet univers")
+    ident.add_argument("--limit", type=int, default=20, help="tâches par passage (1 à 50)")
+    mode = ident.add_mutually_exclusive_group()
+    mode.add_argument("--watch", action="store_true", help="vider la file en continu (génération automatique)")
+    mode.add_argument("--until-done", action="store_true",
+                      help="lot (nocturne) : passages jusqu'à ce que plus rien n'avance, puis fin")
+    ident.add_argument("--interval", type=float, default=30.0, help="pause quand la file est vide (s)")
     costs = sub.add_parser("costs", help="suivi des coûts des modèles : par test et par agent, reste du budget du mois")
     costs.add_argument("--month", help="mois AAAA-MM (défaut : le mois en cours, UTC)")
     costs.add_argument("--run", help="un seul test (libellé LLM_COST_RUN)")
@@ -147,6 +156,30 @@ def main(argv: list[str] | None = None) -> int:
                                           on_report=lambda report: print(json.dumps(report, ensure_ascii=False), flush=True)))
                 return 0
             report = asyncio.run(service.run(lang=args.lang, owners=owners or None, limit=args.limit))
+        except GMError as exc:
+            print(f"rpg-gm-agents: {exc.message} ({exc.reason})", file=sys.stderr)
+            return 2
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if not report["counts"].get("failed") else 1
+    elif args.cmd == "identities":
+        import asyncio
+        import json
+        from rpg_gm_agents.errors import GMError
+        from rpg_gm_agents.identity_service import IdentityService
+        from rpg_gm_agents.services import build_services
+        if args.universe is not None and not args.universe.startswith("universe/") or args.interval < 1:
+            print("rpg-gm-agents: --universe attend universe/<slug>, intervalle d'au moins 1 s", file=sys.stderr)
+            return 2
+        universe = args.universe
+        try:
+            service = IdentityService(build_services())
+            lang = args.lang or service.s.settings.preparer_lang
+            if args.watch or args.until_done:
+                asyncio.run(service.watch(lang=lang, limit=args.limit, universe=universe, interval=args.interval,
+                                          until_done=args.until_done,
+                                          on_report=lambda report: print(json.dumps(report, ensure_ascii=False), flush=True)))
+                return 0
+            report = asyncio.run(service.run(lang=lang, limit=args.limit, universe=universe))
         except GMError as exc:
             print(f"rpg-gm-agents: {exc.message} ({exc.reason})", file=sys.stderr)
             return 2

@@ -249,3 +249,32 @@ def test_media_failures_on_different_passes_never_call_the_model_again():
     codex.edit("scene/dock", body="La brume se déchire.")
     run(svc, owners=[(U, "scene/dock")])
     assert len(provider.requests) == calls + 1
+
+
+def test_scenario_lines_of_an_npc_with_a_confirmed_voice_are_cloned_from_it():
+    """CDC Identité des PNJ (lot 3) : les répliques de scénario s'enregistrent avec la voix confirmée du PNJ ; une voix
+    générique de repli (GPU local arrêté) n'est pas gardée, la réplique attend le retour de la voix du PNJ."""
+    codex, media = FakeCodex(), FakeMedia()
+    voice = {"asset_ref": "media:asset/0000aaaa-0000-4000-8000-000000000000", "transcript": "Je suis Mara.", "lang": "fr"}
+    material = codex.material
+    codex.material = lambda owner: {**material(owner), "identities": {"npc/mara": {"effective": {"voice": voice}},
+                                                                      "npc/ivo": {"effective": {"voice": None}}}}
+    svc, _ = services(codex, media, preparer_npc_voices=("fr_FR-a",))
+    run(svc, owners=[(U, "scene/dock")])
+    speeches = {body["speech"]["text"]: body for tool, body, _ in media.submitted if tool == "generate_speech"}
+    elements = scene(codex)
+    mara = speeches[elements[("npc_line", "npc/mara#1")]["text"]["fr"]]
+    assert mara["speech"]["reference_asset_id"] == "asset/0000aaaa-0000-4000-8000-000000000000"
+    assert mara["speech"]["reference_text"] == "Je suis Mara." and "voice_id" not in mara["speech"]
+    ivo = speeches[elements[("npc_line", "npc/ivo#1")]["text"]["fr"]]
+    assert ivo["speech"]["voice_id"] == "fr_FR-a" and "reference_asset_id" not in ivo["speech"]
+    # repli de media : voix générique au lieu du clone
+    for job in media.jobs.values():
+        if job["kind"] == "speech":
+            job["provider"] = "openrouter-speech"
+    media.finish()
+    run(svc, owners=[(U, "scene/dock")])
+    elements = scene(codex)
+    assert elements[("npc_line", "npc/mara#1")]["status"] == "in_progress"
+    assert "assets" not in elements[("npc_line", "npc/mara#1")]["media"]
+    assert elements[("npc_line", "npc/ivo#1")]["status"] == "ready" and "scene/dock" in codex.pending()
