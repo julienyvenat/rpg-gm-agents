@@ -3,6 +3,7 @@ from __future__ import annotations
 import httpx
 
 from rpg_gm_agents.config import Settings
+from rpg_gm_agents.llm.claude_api import ClaudeProvider
 from rpg_gm_agents.llm.client import LLMClient
 from rpg_gm_agents.llm.gemini import GeminiProvider
 from rpg_gm_agents.llm.openai_compat import OpenAICompatProvider
@@ -10,13 +11,17 @@ from rpg_gm_agents.llm.reactive import ReactiveFakeProvider
 from rpg_gm_agents.llm.types import LLMProvider
 
 
-def make_provider(settings: Settings, *, http: httpx.AsyncClient | None = None) -> LLMProvider:
+def make_provider(settings: Settings, *, http: httpx.AsyncClient | None = None, allow_batch: bool = False) -> LLMProvider:
+    """`allow_batch` : seul le banc d'évaluation accepte des réponses différées (ANTHROPIC_BATCH=on)."""
     settings.validate_free_only()
     p = settings.provider
     if p == "fake":
         return ReactiveFakeProvider()  # répond seul, sans réseau ; le banc garde le FakeProvider scripté
     key = settings.api_key()
     url = settings.base_urls.get(p)
+    if p == "anthropic":
+        return ClaudeProvider(key, base_url=url, timeout=settings.timeout_s, effort=settings.anthropic_effort,
+                              thinking=settings.anthropic_thinking, batch=allow_batch and settings.anthropic_batch)
     if p == "gemini":
         return GeminiProvider(key, base_url=url, timeout=settings.timeout_s, client=http)
     return OpenAICompatProvider(p, key, base_url=url, timeout=settings.timeout_s, client=http, free_only=settings.free_only)

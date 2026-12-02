@@ -34,6 +34,10 @@ def main(argv: list[str] | None = None) -> int:
     prepare.add_argument("--limit", type=int, default=10, help="scènes par passage (1 à 50)")
     prepare.add_argument("--watch", action="store_true", help="vider la file en continu (préparation automatique)")
     prepare.add_argument("--interval", type=float, default=30.0, help="pause entre deux passages quand la file est vide (s)")
+    costs = sub.add_parser("costs", help="suivi des coûts des modèles : par test et par agent, reste du budget du mois")
+    costs.add_argument("--month", help="mois AAAA-MM (défaut : le mois en cours, UTC)")
+    costs.add_argument("--run", help="un seul test (libellé LLM_COST_RUN)")
+    costs.add_argument("--json", action="store_true", help="sortie JSON")
     args = parser.parse_args(argv)
 
     if args.cmd == "serve":
@@ -51,6 +55,20 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "mcp":
         from rpg_gm_agents.mcp.server import create_mcp
         create_mcp(transport="stdio").run("stdio")
+    elif args.cmd == "costs":
+        import json
+        from rpg_gm_agents.config import Settings
+        from rpg_gm_agents.costs import current_month, month_report, render_report
+        from rpg_gm_agents.db import make_engine
+        from rpg_gm_agents.errors import GMError
+        try:
+            settings = Settings.from_env()
+            rep = month_report(make_engine(), args.month or current_month(), budget=settings.monthly_budget, run=args.run)
+        except (GMError, ValueError) as exc:
+            print(f"costs: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(rep, ensure_ascii=False, indent=2, default=str) if args.json
+              else render_report(rep, currency=settings.cost_currency))
     elif args.cmd == "bench":
         import json
         import pathlib

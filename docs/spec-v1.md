@@ -300,7 +300,8 @@ au MJ, jamais appliquée automatiquement en v1.
 
 ## 10. Budget et configuration
 
-Variables : `LLM_PROVIDER` (`openrouter|openai|gemini|fake`),
+Variables : `LLM_PROVIDER` (`openrouter|openai|gemini|anthropic|fake` ; `anthropic` = Claude API direct, tests et
+préprod seulement, voir `docs/claude-api.md`),
 `<PROVIDER>_API_KEY`, `MODEL_ROUTER`, `MODEL_ARBITER`, `MODEL_NARRATOR`,
 `MODEL_DIRECTOR`, `MODEL_ARCHITECT`, `MAX_TOKENS_PER_TURN` (défaut 60000),
 `MAX_TOKENS_PER_SESSION` (1500000, voir `docs/budget.md`), `MAX_COST_EUR_PER_TURN` (0,10),
@@ -314,6 +315,9 @@ répond seul et de façon déterministe à chaque agent d'un tour (routeur → `
 texte du joueur contient « ? » ; arbitre non mécanique ; monteur de scène → `ignore` ; narration FR en rotation ; architecte d'univers → brouillon
 d'exemple complet du banc, titre du lore repris de la consigne ; tout autre schéma → instance minimale valide), jamais d'appel d'outil, modèle `fake-reactive`, coût nul. Les tests unitaires et le banc
 gardent le `FakeProvider` scriptable ; le harnais l'utilise si le script fournit `llm`, le réactif sinon.
+
+Suivi des coûts : chaque appel facturé d'un vrai fournisseur est consigné dans `llm_cost` (test, agent, modèle, jetons
+dont cache, coût) ; `rpg-gm-agents costs` affiche le tableau du mois et le reste du budget (`docs/claude-api.md`).
 Prix par modèle : table de tarifs configurable ; coût inconnu → refus
 (cohérent avec media).
 

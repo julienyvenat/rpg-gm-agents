@@ -14,9 +14,14 @@ ROLES = ("router", "arbiter", "narrator", "director", "architect", "translator",
 # Rôles sans modèle propre : reprennent celui d'un autre rôle (MODEL_TRANSLATOR / MODEL_PREPARER facultatifs, sinon
 # MODEL_ARCHITECT ; MODEL_MEMORY facultatif, sinon MODEL_NARRATOR).
 FALLBACK_ROLES = {"translator": "architect", "preparer": "architect", "memory": "narrator"}
-PROVIDERS = ("openrouter", "openai", "gemini", "fake")
+PROVIDERS = ("openrouter", "openai", "gemini", "anthropic", "fake")
+KEYED_PROVIDERS = ("openrouter", "openai", "gemini", "anthropic")
 KEY_URLS = {"openrouter": "https://openrouter.ai/keys", "openai": "https://platform.openai.com/api-keys",
-            "gemini": "https://aistudio.google.com/apikey"}
+            "gemini": "https://aistudio.google.com/apikey", "anthropic": "https://platform.claude.com/settings/keys"}
+ANTHROPIC_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# default : paramètre absent (réflexion adaptative des modèles 5.5) ; between_tools : réflexion seulement entre deux outils
+# (Sonnet 5.5) ; disabled : modèles qui l'acceptent encore.
+ANTHROPIC_THINKING = ("default", "adaptive", "between_tools", "disabled")
 
 
 def key_missing_message(provider: str) -> str:
@@ -38,10 +43,37 @@ def key_rejected_message(provider: str, status: int) -> str:
 
 @dataclass(frozen=True)
 class Price:
-    """Tarif en EUR par million de jetons."""
+    """Tarif par million de jetons, dans l'unité de LLM_PRICES (EUR par défaut, voir LLM_COST_CURRENCY).
+
+    Cache des prompts : sans tarif propre, lecture et écriture valent l'entrée. Le fournisseur Claude applique à défaut
+    les multiplicateurs standard de Claude API (`with_claude_cache_defaults`) ; un tarif fixé dans LLM_PRICES l'emporte.
+    """
 
     input: float
     output: float
+    cache_read: float | None = None
+    cache_write: float | None = None
+
+    @property
+    def read(self) -> float:
+        return self.cache_read if self.cache_read is not None else self.input
+
+    @property
+    def write(self) -> float:
+        return self.cache_write if self.cache_write is not None else self.input
+
+    def with_claude_cache_defaults(self) -> "Price":
+        """Lecture 0,1 fois et écriture (5 min) 1,25 fois l'entrée, sauf tarif fixé dans LLM_PRICES."""
+        return Price(self.input, self.output, self.input * 0.1 if self.cache_read is None else self.cache_read,
+                     self.input * 1.25 if self.cache_write is None else self.cache_write)
+
+    @property
+    def free(self) -> bool:
+        return self.input == self.output == self.read == self.write == 0
+
+    @property
+    def worst_input(self) -> float:
+        return max(self.input, self.read, self.write)
 
 
 @dataclass(frozen=True)
@@ -77,7 +109,7 @@ class Settings:
         for model, label in self.model_choices:
             if (not isinstance(model, str) or not re.fullmatch(r'[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+:free', model) or len(model) > 160
                     or not isinstance(label, str) or not label.strip() or len(label) > 100
-                    or model in seen or self.prices.get(model) != Price(0.0, 0.0)):
+                    or model in seen or not getattr(self.prices.get(model), 'free', False)):
                 raise ConfigError('Choices require distinct free models with explicit zero prices', reason='bad_model_choices')
             seen.add(model)
     media_mode: str = "off"  # off | images | images+speech : la génération de médias coûte, elle est désactivée par défaut
@@ -110,6 +142,14 @@ class Settings:
     memory_max_eur: float = 0.30
     memory_batch_chars: int = 6_000  # relevé pendant la partie dès que ce volume de transcription attend (0 : fin de scène/séance seulement)
     memory_sweep_s: float = 120.0  # boucle du service : fins de séance du hub et rattrapages (0 : désactivée)
+    # Fournisseur Claude direct (CDC Claude API) : effort, réflexion, traitement par lots (banc d'évaluation seulement).
+    anthropic_effort: str = "low"
+    anthropic_thinking: str = "default"
+    anthropic_batch: bool = False
+    # Suivi des coûts (CDC Claude API, lot 2) : libellé du test en cours, budget mensuel du crédit Claude API, unité.
+    cost_run: str = "service"
+    monthly_budget: float = 100.0
+    cost_currency: str = "EUR"
     auth_sheet_ttl_s: float = 0.0  # cache opt-in des champs d'autorité de la fiche PJ (0 = désactivé, défaut : chaque garde relit la fiche)
 
     def model_for(self, role: str) -> str:
@@ -133,7 +173,7 @@ class Settings:
             model = self.model_for(role)
             if not (model.endswith(':free') or model == 'openrouter/free'):
                 raise ConfigError('Free-only mode refuses a paid model', reason='free_only_model')
-            if self.prices.get(model) != Price(0.0, 0.0):
+            if not getattr(self.prices.get(model), 'free', False):
                 raise ConfigError('Free-only mode requires explicit zero prices', reason='free_only_price')
 
     def api_key(self) -> str:
@@ -158,11 +198,13 @@ class Settings:
         if raw:
             try:
                 for model, p in json.loads(raw).items():
-                    prices[model] = Price(float(p["input"]), float(p["output"]))
-                    if any(not math.isfinite(v) or v < 0 for v in (prices[model].input, prices[model].output)):
+                    cache = {k: float(p[k]) for k in ("cache_read", "cache_write") if p.get(k) is not None}
+                    prices[model] = Price(float(p["input"]), float(p["output"]), **cache)
+                    if any(not math.isfinite(v) or v < 0 for v in (prices[model].input, prices[model].output, *cache.values())):
                         raise ValueError()
             except (ValueError, KeyError, TypeError, AttributeError):
-                raise ConfigError("LLM_PRICES must be JSON {model: {input, output}}", reason="bad_prices") from None
+                raise ConfigError("LLM_PRICES must be JSON {model: {input, output, cache_read?, cache_write?}}",
+                                  reason="bad_prices") from None
         try:
             limits = Limits(
                 max_tokens_per_turn=int(e.get("MAX_TOKENS_PER_TURN", Limits.max_tokens_per_turn)),
@@ -246,7 +288,23 @@ class Settings:
                 choices.append((item['id'], item['label']))
         except (ValueError, TypeError, KeyError):
             raise ConfigError('GM_AGENTS_MODEL_CHOICES must be a list of {id,label}', reason='bad_model_choices') from None
+        effort = e.get("ANTHROPIC_EFFORT", "low").strip().lower()
+        thinking = e.get("ANTHROPIC_THINKING", "default").strip().lower()
+        batch = e.get("ANTHROPIC_BATCH", "off").strip().lower()
+        if effort not in ANTHROPIC_EFFORTS or thinking not in ANTHROPIC_THINKING or batch not in ("on", "off"):
+            raise ConfigError(f"ANTHROPIC_EFFORT must be one of {', '.join(ANTHROPIC_EFFORTS)}, ANTHROPIC_THINKING one of "
+                              f"{', '.join(ANTHROPIC_THINKING)}, ANTHROPIC_BATCH on or off", reason="bad_anthropic_options")
+        cost_run = e.get("LLM_COST_RUN", "service").strip()[:120] or "service"
+        currency = e.get("LLM_COST_CURRENCY", "").strip()[:8] or ("USD" if provider == "anthropic" else "EUR")
+        try:
+            budget = float(e.get("LLM_MONTHLY_BUDGET", "100"))
+        except ValueError:
+            raise ConfigError("Invalid monthly budget", reason="bad_limits") from None
+        if not math.isfinite(budget) or budget <= 0:
+            raise ConfigError("Invalid monthly budget", reason="bad_limits")
         settings = cls(
+            anthropic_effort=effort, anthropic_thinking=thinking, anthropic_batch=batch == "on",
+            cost_run=cost_run, monthly_budget=budget, cost_currency=currency,
             model_choices=tuple(choices),
             free_only=free == 'true',
             auth_sheet_ttl_s=sheet_ttl, architect_max_tokens=arch[0], architect_max_eur=arch[1],
@@ -266,12 +324,10 @@ class Settings:
             media_voice_id=e.get("MEDIA_VOICE_ID", "alloy"),
             provider=provider,
             models={r: e[f"MODEL_{r.upper()}"].strip() for r in ROLES if e.get(f"MODEL_{r.upper()}", "").strip()},
-            api_keys={p: e[f"{p.upper()}_API_KEY"] for p in ("openrouter", "openai", "gemini")
-                      if e.get(f"{p.upper()}_API_KEY")},
+            api_keys={p: e[f"{p.upper()}_API_KEY"] for p in KEYED_PROVIDERS if e.get(f"{p.upper()}_API_KEY")},
             prices=prices, limits=limits, env=env,
             timeout_s=float(e.get("LLM_TIMEOUT_S", "60")),
-            base_urls={p: e[f"{p.upper()}_BASE_URL"] for p in ("openrouter", "openai", "gemini")
-                       if e.get(f"{p.upper()}_BASE_URL")},
+            base_urls={p: e[f"{p.upper()}_BASE_URL"] for p in KEYED_PROVIDERS if e.get(f"{p.upper()}_BASE_URL")},
         )
         settings.validate_free_only()
         settings.validate_model_choices()
