@@ -10,10 +10,11 @@ from typing import Mapping
 
 from rpg_gm_agents.errors import ConfigError
 
-ROLES = ("router", "arbiter", "narrator", "director", "architect", "translator", "preparer", "memory")
+ROLES = ("router", "arbiter", "narrator", "director", "architect", "translator", "preparer", "memory", "safety")
 # Rôles sans modèle propre : reprennent celui d'un autre rôle (MODEL_TRANSLATOR / MODEL_PREPARER facultatifs, sinon
-# MODEL_ARCHITECT ; MODEL_MEMORY facultatif, sinon MODEL_NARRATOR).
-FALLBACK_ROLES = {"translator": "architect", "preparer": "architect", "memory": "narrator"}
+# MODEL_ARCHITECT ; MODEL_MEMORY facultatif, sinon MODEL_NARRATOR ; MODEL_SAFETY facultatif, sinon MODEL_ROUTER :
+# petit modèle oui/non des garde-fous de table).
+FALLBACK_ROLES = {"translator": "architect", "preparer": "architect", "memory": "narrator", "safety": "router"}
 PROVIDERS = ("openrouter", "openai", "gemini", "anthropic", "fake")
 KEYED_PROVIDERS = ("openrouter", "openai", "gemini", "anthropic")
 KEY_URLS = {"openrouter": "https://openrouter.ai/keys", "openai": "https://platform.openai.com/api-keys",

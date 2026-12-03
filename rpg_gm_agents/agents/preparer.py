@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from rpg_gm_agents.llm.budget import TurnBudget
 from rpg_gm_agents.llm.client import LLMClient
 from rpg_gm_agents.llm.types import Message
+from rpg_gm_agents.safety import THEMES
 
 ROLE = "preparer"
 VERSION = "1"  # changer la consigne ou le découpage : incrémenter (toutes les parties non corrigées seront repréparées)
@@ -49,6 +50,8 @@ Fill ONLY the parts listed in <requested>; leave the others null or empty.
   may say in this scene, in character, consistent with the NPC description; no secret revealed unprompted.
 - waiting_texts: exactly the requested number of short atmospheric sentences (at most 20 words each, in {lang_name})
   played while the game master thinks; they never advance the plot, never reveal anything and can be reused.
+- sensitive_themes: only when <requested> lists theme ids: the ids, among those listed, of the sensitive themes that this
+  scenario or scene clearly features (shown or central to the plot, not merely conceivable); an empty list when none.
 The content is reviewed by the creator; it stays hidden from players until played."""
 
 UNIVERSE_SYSTEM = """You prepare, before any game, a stock of short atmospheric waiting texts for a tabletop RPG world.
@@ -70,6 +73,7 @@ class ScenePreparation(BaseModel):
     music_query: str | None = Field(default=None, max_length=200)
     npc_lines: list[NpcLines] = Field(default_factory=list, max_length=20)
     waiting_texts: list[str] = Field(default_factory=list, max_length=20)
+    sensitive_themes: list[str] = Field(default_factory=list, max_length=20)
 
 
 @dataclass
@@ -180,6 +184,12 @@ def requested(todo: list[Part]) -> dict[str, Any]:
     return out
 
 
+def wants_themes(material: dict[str, Any]) -> bool:
+    """Garde-fous (GF-5) : thèmes sensibles à proposer tant que le scénario de la scène n'en déclare aucun."""
+    scenario = material.get("scenario") if material.get("scene") is not None else None
+    return isinstance(scenario, dict) and "sensitive_themes" not in (scenario.get("data") or {})
+
+
 def material_prompt(material: dict[str, Any], todo: list[Part]) -> str:
     """Données de la scène pour le modèle : balisées, sans les éléments déjà préparés, et seulement les entrées des
     parties demandées (celles de leurs empreintes) : un texte qui n'est pas dans l'empreinte n'est jamais lu."""
@@ -191,12 +201,17 @@ def material_prompt(material: dict[str, Any], todo: list[Part]) -> str:
         if "narration" in names:
             blocks += [_block("scenario", _text(material.get("scenario"), *FIELDS["scenario"])),
                        _block("act", _text(material.get("act"), *FIELDS["act"]))]
+        elif wants_themes(material):  # thèmes sensibles à proposer (GF-5) : le scénario seul, sans l'acte
+            blocks.append(_block("scenario", _text(material.get("scenario"), *FIELDS["scenario"])))
         blocks += [_block("scene", _text(material["scene"], *FIELDS["scene"])),
                    _block("location", _text(material.get("location"), *FIELDS["location"]))]
         if wanted_npcs:
             blocks.append(_block("npcs", [_text(npc, *FIELDS["npc"]) for npc in material.get("npcs") or []
                                           if npc.get("id") in wanted_npcs]))
-    return "Material (data):\n" + "\n".join(blocks) + "\n" + _block("requested", requested(todo))
+    wanted = requested(todo)
+    if wants_themes(material):
+        wanted["sensitive_themes"] = list(THEMES)
+    return "Material (data):\n" + "\n".join(blocks) + "\n" + _block("requested", wanted)
 
 
 def _clean(value: Any) -> str | None:
@@ -253,9 +268,13 @@ async def prepare_material(llm: LLMClient, material: dict[str, Any], budget: Tur
     enregistrer. Aucun appel au modèle si rien n'est touché."""
     existing = material.get("elements") or []
     todo, retire = touched(plan(material, lang), existing)
-    if not todo:
-        return {"todo": [], "retire": retire, "elements": []}
+    if not todo:  # rien à refaire : aucun appel au modèle, même pour les thèmes (PS-3)
+        return {"todo": [], "retire": retire, "elements": [], "sensitive_themes": None}
+    themes = wants_themes(material)
     system = (SYSTEM if material.get("scene") is not None else UNIVERSE_SYSTEM).format(lang_name=LANG_NAME.get(lang, "French"))
     messages = [Message("system", system), Message("user", material_prompt(material, todo))]
     output = await llm.structured(ROLE, messages, ScenePreparation, budget, max_tokens=max_tokens, retries=1)
-    return {"todo": todo, "retire": retire, "elements": elements_from(output, todo, lang, existing)}
+    # Proposition seulement si le modèle en trouve : une scène sans thème n'empêche pas une autre scène d'en proposer.
+    proposed = [theme for theme in THEMES if theme in output.sensitive_themes] if themes else []
+    return {"todo": todo, "retire": retire, "elements": elements_from(output, todo, lang, existing),
+            "sensitive_themes": proposed or None}

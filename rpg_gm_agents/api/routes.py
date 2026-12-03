@@ -63,6 +63,11 @@ class CampaignModelPut(Strict):
     expected_version: StrictInt = Field(ge=0)
 
 
+class LaunchCheckIn(Strict):
+    scenario_ref: str = Field(pattern=r"^(codex:)?scenario/[a-z0-9]+(?:[_-][a-z0-9]+)*$", max_length=120)
+    lang: Literal["en", "fr"] = "fr"
+
+
 class SessionOut(Strict):
     roster_revision: Optional[int] = None
     table_session_id: Optional[str] = None
@@ -215,6 +220,19 @@ def build_router(svc: Services) -> APIRouter:
         from rpg_gm_agents.model_selection import set_choice
         ref = await model_campaign(campaign_id, p, 'gm-agents:write')
         return set_choice(svc.engine, svc.settings, ref, body.model_id, body.expected_version)
+
+    @r.post('/campaigns/{campaign_id}/launch-check')
+    async def launch_check(campaign_id: uuid.UUID, body: LaunchCheckIn, p: P):
+        """Garde-fous GF-6/GF-7 : avant de lancer un scénario, le MJ de la campagne (l'hôte, via le hub) apprend quels
+        thèmes sensibles heurtent la ligne d'un joueur, sans savoir de qui. Jamais bloquant : `unavailable` en panne."""
+        ref = await model_campaign(campaign_id, p, 'gm-agents:read')
+        ctx = CallContext(view='gm', campaign_ref=ref, lang=body.lang)
+        campaign = await svc.registry.call(ENGINE, 'get_campaign', {}, ctx)
+        if not campaign.ok or not isinstance(campaign.data, dict) or not campaign.data.get('universe_ref'):
+            log_event('safety.launch_check', reason='campaign_unavailable', ok=False)
+            return {'status': 'unavailable', 'warnings': [], 'free_text': 'unchecked'}
+        ctx.universe_ref, ctx.edition_id = campaign.data['universe_ref'], campaign.data.get('edition_id')
+        return await svc.turns.safety.launch_check(ctx, body.scenario_ref.removeprefix('codex:'))
 
     def load(session_id: str) -> GameSession:
         with Session(svc.engine) as s:

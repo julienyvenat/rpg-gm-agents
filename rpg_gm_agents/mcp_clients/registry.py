@@ -364,6 +364,14 @@ CATALOG: tuple[ToolDef, ...] = (
     ToolDef("read_log", "hub", "hub:read", "Read a hub session log in order (narrations, messages, rolls).",
             _obj({"ident": _S, "limit": {"type": "integer", "minimum": 1, "maximum": 200}, "offset": _PAGE["offset"]},
                  ["ident"]), (ENGINE,)),
+    # Garde-fous de table (GF-3 à GF-7) : limites de la table regroupées sans nom, campagne et thèmes sensibles du
+    # scénario. Lus par le code seulement (bloc du narrateur, contrôle au lancement), jamais appelés par le modèle.
+    ToolDef("get_table_limits", "hub", "hub:read", "Read the table limits (lines and veils), grouped without names.",
+            _obj({}), (ENGINE,), {**_HUB_INJECT, "lang": "lang"}),
+    ToolDef("get_campaign", "hub", "hub:read", "Read a hub campaign (universe, edition).",
+            _obj({}), (ENGINE,), {**_HUB_INJECT, "lang": "lang"}),
+    ToolDef("read_scenario", "codex", "codex:read", "Read a scenario (GM view) with its sensitive themes.",
+            _obj({"entity_id": _S}, ["entity_id"]), (ENGINE,), _CODEX_INJECT, remote="get_entity"),
     ToolDef("list_scenes", "codex", "codex:read", "List the scenes of a scenario in act/scene order (GM view).",
             _obj({"scenario_id": _S, **_PAGE}, ["scenario_id"]), (ENGINE,), _CODEX_INJECT),
     # Écriture codex : toujours au nom de l'UTILISATEUR (spec §8.1), jamais avec les droits du service.

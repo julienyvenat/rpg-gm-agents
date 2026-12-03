@@ -22,7 +22,7 @@ PLAYER_TEXT = re.compile(r"<player_text>(.*?)</player_text>", re.S)
 ACTOR = re.compile(r"^PLAYER (.{1,60}) \(data\):$", re.M)
 INSTRUCTION = re.compile(r"<instruction>(.*?)</instruction>", re.S)
 RULE_BLOCK = re.compile(r"<(target|current_recipe|unparsed|examples)>(.*?)</\1>", re.S)
-PREP_BLOCK = re.compile(r"<(world|scene|location|npcs|requested)>(.*?)</\1>", re.S)
+PREP_BLOCK = re.compile(r"<(world|scenario|scene|location|npcs|requested)>(.*?)</\1>", re.S)
 
 NARRATIONS = (
     "{name} s'avance ; la scène retient son souffle un instant avant de reprendre son cours.",
@@ -218,7 +218,20 @@ def scene_preparation(request: LLMRequest) -> dict[str, Any]:
             f"{name} ({index + 1}) : « {_words(npc.get('body'), 12) or 'Bienvenue'}. »" for index in range(int(item.get("count", 0)))]})
     count = wanted.get("waiting_texts") or 0
     out["waiting_texts"] = [f"{where} : un instant passe ({index + 1})." for index in range(int(count))]
+    # Garde-fous (GF-5) : un thème est proposé quand son identifiant figure dans le texte du scénario ou de la scène.
+    told = json.dumps([blocks.get("scenario"), scene], ensure_ascii=False).lower()
+    out["sensitive_themes"] = [theme for theme in wanted.get("sensitive_themes") or [] if isinstance(theme, str)
+                               and theme.replace("-", " ") in told.replace("-", " ")]
     return out
+
+
+def covered_themes(request: LLMRequest) -> dict[str, Any]:
+    """Contrôle au lancement (garde-fous GF-7) : un thème est couvert quand son identifiant figure dans une limite."""
+    text = _last_user(request)
+    found = re.search(r"<themes>(.*?)</themes>", text, re.S)
+    themes = [t.strip() for t in (found.group(1) if found else "").split(",") if t.strip()]
+    limits = " ".join(re.findall(r"<limit>(.*?)</limit>", text, re.S)).lower().replace("-", " ")
+    return {"themes": [theme for theme in themes if theme.replace("-", " ") in limits]}
 
 
 IDENTITY_BLOCK = re.compile(r"<(character|creator_description|requested)>\n?(.*?)\n?</\1>", re.S)
@@ -382,6 +395,7 @@ class ReactiveFakeProvider:
     - monteur de scène (`SceneDecision`) : `ignore` ; narrateur avec outils : narration FR en rotation ;
     - traducteur de règles (`RuleTranslation`) : recette en vigueur ou premier exemple, voir `rule_translation` ;
     - agent de préparation (`ScenePreparation`) : seulement les parties demandées, voir `scene_preparation` ;
+    - contrôle des limites au lancement (`CoveredThemes`) : identifiant du thème cité dans une limite, voir `covered_themes` ;
     - architecte, identité des PNJ (`PortraitDesign`, `VoiceDesign`, `SignatureLines`) : voir `npc_identity` ;
     - IA de mémoire de campagne (`MemoryObservations`) : lieux, PNJ, pistes et promesses, voir `memory_observations` ;
       résumés de fin de séance (`GMSessionSummary`, `PlayerRecap`) : reprise de la transcription reçue, voir `session_recap` ;
@@ -433,6 +447,8 @@ class ReactiveFakeProvider:
             return rule_translation(request)
         if title == "ScenePreparation":
             return scene_preparation(request)
+        if title == "CoveredThemes":
+            return covered_themes(request)
         if title in ("PortraitDesign", "VoiceDesign", "SignatureLines"):
             return npc_identity(request, title)
         if title == "MemoryObservations":
