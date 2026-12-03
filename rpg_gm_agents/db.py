@@ -57,6 +57,26 @@ class Turn(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class TurnReview(SQLModel, table=True):
+    """Relecture d'un tour du MJ IA (garde-fous GF-16 à GF-20) : identifiants et thèmes rendus, étage, verdict, durée.
+
+    Jamais de nom de joueur ni de limite : des ids du codex, des ids de thèmes et des codes de refus. `correction` :
+    raisons d'un refus tardif de l'étage 2, à corriger au tour suivant (`corrected_by`)."""
+    __tablename__ = "turn_review"
+    turn_id: str = Field(foreign_key="turn.id", primary_key=True)
+    session_id: str = Field(foreign_key="game_session.id", index=True)
+    cites: Optional[dict[str, Any]] = Field(default=None, sa_column=Column(JSON))
+    stage: int = 1  # 0 : rien à relire ; 1 : code ; 2 : petit modèle
+    verdict: str = "pass"  # pass | rewritten | stripped | late | unavailable
+    duration_ms: int = 0
+    reasons: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    attempts: int = 1
+    late_verdict: Optional[str] = None  # verdict de l'étage 2 arrivé après le départ du tour
+    correction: Optional[list[str]] = Field(default=None, sa_column=Column(JSON))
+    corrected_by: Optional[str] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class SessionSuspension(SQLModel, table=True):
     """MJ IA suspendu par l'hôte depuis la console de la table (H-5) : aucun nouveau tour tant qu'il n'est pas repris."""
     __tablename__ = "session_suspension"

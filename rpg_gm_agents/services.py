@@ -143,6 +143,10 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     from rpg_gm_agents.campaign_memory import CampaignMemoryService
     campaign_memory = CampaignMemoryService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
                                             membership=membership)
+    from rpg_gm_agents.turn_review import TurnReviewer
+    # Relecture de chaque tour du MJ IA avant envoi (garde-fous GF-16 à GF-20).
+    turns.reviewer = TurnReviewer(engine=engine, registry=registry, llm=llm, safety=turns.safety, scenes=scenes,
+                                  combat=turns.combat, campaign_memory=campaign_memory)
     turns.campaign_memory = campaign_memory  # relevé par lots après les tours, jamais attendu par le tour
     narrator.recaps = lambda campaign_ref, session_id: getattr(
         campaign_memory.recap_for(campaign_ref, before=session_id), "text", None)  # « Précédemment… » (lot 2)

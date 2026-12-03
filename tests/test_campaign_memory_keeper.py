@@ -285,7 +285,8 @@ def test_memory_routes_are_gm_only(tmp_path):
     # Sans session du hub (aucune table liée), rien n'est écrit : le relevé attend.
     report = e.client.portal.call(lambda: e.services.campaign_memory.run(sid))
     assert report["outcome"] == "skipped" and report["error"] == "no_hub_session"
-    assert not [tool for tool, _ in e.hub.calls if tool != "get_table_limits"]  # seules les limites, lues par la narration
+    # Seules des lectures : les limites (narration) et la mémoire (relecture du tour, garde-fous GF-17).
+    assert not [tool for tool, _ in e.hub.calls if tool not in ("get_table_limits", "search_memory")]
 
 
 # ---------- règles du code (clés stables, références du scénario seulement, lieux ratés) ----------
