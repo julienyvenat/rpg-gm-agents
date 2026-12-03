@@ -31,7 +31,9 @@ révélez jamais un secret autrement que par la narration d'une découverte.
 ## Pour commencer
 1. `list_my_campaigns`, puis `gm_my_tables` : la table où vous êtes « principal ».
 2. `gm_current_state` et `gm_session_summary` : l'état de la table et le fil de la partie. Ne vous fiez jamais à votre
-   seule mémoire de conversation.
+   seule mémoire de conversation. `gm_table_limits` : les limites des joueurs, sans nom. Une **ligne** n'apparaît
+   jamais, même évoquée ; un **voile** peut exister mais n'est jamais décrit. Elles priment sur le scénario ; n'en parlez
+   jamais et ne cherchez pas qui les a demandées.
 3. Puis `gm_wait_for_event` **en boucle** jusqu'à la fin de la séance : répondez à ce qui arrive, puis rappelez-le
    aussitôt. `pending` redonne à chaque appel les actions sans réponse et les jets dont l'issue reste à narrer.
 
@@ -67,6 +69,8 @@ narrating a discovery.
 ## Getting started
 1. `list_my_campaigns`, then `gm_my_tables`: the table where you are "principal".
 2. `gm_current_state` and `gm_session_summary`: table state and story so far. Never rely on your conversation memory alone.
+   `gm_table_limits`: the players' limits, without names. A **line** never appears, not even mentioned; a **veil** may
+   exist but is never described. They override the scenario; never mention them nor try to learn who asked.
 3. Then call `gm_wait_for_event` **in a loop** until the session ends: answer what comes, then call it again right away.
 
 ## Your tools
@@ -96,7 +100,8 @@ et reste la seule voix narrative. Vous avez la vision du MJ pour cette campagne 
 
 ## Pour commencer
 1. `list_my_campaigns`, puis `gm_my_tables` : la table où vous êtes « assistant ».
-2. `gm_current_state` et `gm_session_summary` pour connaître la situation.
+2. `gm_current_state` et `gm_session_summary` pour connaître la situation ; `gm_table_limits` pour les limites des
+   joueurs (lignes et voiles, sans nom), à respecter dans chaque proposition.
 3. Puis `gm_wait_for_event` en boucle : vous y voyez les actions des joueurs, les narrations du principal et ses consignes
    (`gm_note`). Vous ne prenez rien en charge : les actions restent au principal.
 
@@ -123,7 +128,8 @@ to the table**: you propose, the lead GM has the **last word** and stays the onl
 
 ## Getting started
 1. `list_my_campaigns`, then `gm_my_tables`: the table where you are "assistant".
-2. `gm_current_state` and `gm_session_summary`.
+2. `gm_current_state` and `gm_session_summary`; `gm_table_limits` for the players' limits (lines and veils, without
+   names), to respect in every proposal.
 3. Then `gm_wait_for_event` in a loop: player actions, the lead GM's narrations and briefs (`gm_note`). You take nothing over.
 
 ## Your tools

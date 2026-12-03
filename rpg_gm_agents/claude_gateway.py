@@ -207,6 +207,10 @@ def _lore(prefix: str, profile: str, who: str) -> list[GatewayTool]:
         tools.append(GatewayTool(prefix+"get_scene", profile, f"{who} Lire une scène du scénario (scene/<slug>), {view}. "
                                  "Ne jamais lire à voix haute un secret : il ne se révèle que par les outils de révélation.",
                                  {"scene_id": _S}, ("scene_id",), "get_scene"))
+        tools.append(GatewayTool(prefix+"table_limits", profile, f"{who} Limites des joueurs de la campagne (garde-fous) : "
+                                 "lignes (thème jamais présent, même évoqué) et voiles (présent, jamais décrit), thèmes et "
+                                 "textes libres regroupés sans nom. Elles priment sur le scénario ; n'en parlez jamais à la "
+                                 "table et ne cherchez pas qui les a demandées.", {}, (), "get_table_limits"))
     return tools
 
 

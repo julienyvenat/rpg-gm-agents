@@ -367,7 +367,7 @@ CATALOG: tuple[ToolDef, ...] = (
     # Garde-fous de table (GF-3 à GF-7) : limites de la table regroupées sans nom, campagne et thèmes sensibles du
     # scénario. Lus par le code seulement (bloc du narrateur, contrôle au lancement), jamais appelés par le modèle.
     ToolDef("get_table_limits", "hub", "hub:read", "Read the table limits (lines and veils), grouped without names.",
-            _obj({}), (ENGINE,), {**_HUB_INJECT, "lang": "lang"}),
+            _obj({}), (ENGINE, "claude_gm"), {**_HUB_INJECT, "lang": "lang"}),
     ToolDef("get_campaign", "hub", "hub:read", "Read a hub campaign (universe, edition).",
             _obj({}), (ENGINE,), {**_HUB_INJECT, "lang": "lang"}),
     ToolDef("read_scenario", "codex", "codex:read", "Read a scenario (GM view) with its sensitive themes.",
