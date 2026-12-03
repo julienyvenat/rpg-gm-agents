@@ -352,12 +352,14 @@ TOOLS: tuple[GatewayTool, ...] = (
                 "chaque personnage, journal des attributions.", {}, (), "get_campaign_progression"),
     GatewayTool("gm_propose_milestone", "gm", f"{GM} Campagne en jalons : proposer un jalon atteint (fin de chapitre, objectif "
                 "du scénario ; milestone_ref = codex:scenario/<slug>#<id> lu dans le scénario). Le MJ humain le valide ; une "
-                "campagne sans MJ humain le valide aussitôt. Une même proposition renvoyée n'est comptée qu'une fois.",
+                "campagne sans MJ humain le valide aussitôt. Une même proposition renvoyée le même jour n'est comptée qu'une fois.",
                 {"title": {"type": "string", "minLength": 1, "maxLength": 200},
                  "reason": {"type": "string", "maxLength": 300},
                  "milestone_ref": {"type": "string", "pattern": r"^codex:scenario/[a-z0-9]+(?:[-_][a-z0-9]+)*(?:#[a-z0-9]+(?:[-_][a-z0-9]+)*)?$",
                                    "maxLength": 200}}, ("title",), "award_milestone",
-                lambda a: a | {"operation_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "claude-milestone:" + json.dumps(a, sort_keys=True)))}),
+                # Même proposition le même jour (UTC) = un seul jalon (réponse perdue puis renvoyée) ; un autre jour, une nouvelle.
+                lambda a: a | {"operation_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "claude-milestone:" + time.strftime("%Y-%m-%d", time.gmtime())
+                                                              + json.dumps(a, sort_keys=True)))}),
     GatewayTool("gm_get_character", "gm", f"{GM} Lire la fiche d'un personnage joueur de la campagne (characters:character/<id> "
                 "rendu par list_my_campaigns).", {"character_ref": _S}, ("character_ref",), "get_character",
                 lambda a: {"ident": _character_id(a.pop("character_ref"))} | a),
