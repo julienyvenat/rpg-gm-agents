@@ -23,10 +23,24 @@ from rpg_gm_agents.llm.types import Message
 from rpg_gm_agents.table_dice import TableLink
 
 HUB_SRC = Path(os.environ.get("GM_AGENTS_HUB_SRC") or Path(__file__).resolve().parents[2] / "rpg-hub")
-if (HUB_SRC / "rpg_hub").is_dir():
-    sys.path[:0] = [str(HUB_SRC), str(HUB_SRC / "tests")]
-pytest.importorskip("rpg_hub.core.providers", reason="dépôt rpg-hub voisin absent")
-from fastapi.testclient import TestClient  # noqa: E402
+pytestmark = pytest.mark.skipif(not (HUB_SRC / "rpg_hub").is_dir(), reason="dépôt rpg-hub voisin absent")
+
+
+@pytest.fixture
+def hub_code():
+    """Le code du hub, chargé le temps du test : ses tables sortent ensuite des métadonnées SQLModel partagées (sinon
+    les bases de gm-agents des tests suivants recevraient des tables du hub aux clés étrangères introuvables)."""
+    from sqlmodel import SQLModel
+    before, paths = set(SQLModel.metadata.tables), [str(HUB_SRC), str(HUB_SRC / "tests")]
+    sys.path[:0] = paths
+    try:
+        pytest.importorskip("rpg_hub.core.providers", reason="dépendances du hub absentes")
+        yield
+    finally:
+        for name in set(SQLModel.metadata.tables) - before:
+            SQLModel.metadata.remove(SQLModel.metadata.tables[name])
+        for path in paths:
+            sys.path.remove(path)
 
 KEY = "sk-or-v1-SECRET-real-hub-key-Ab12"
 MODEL = "anthropic/claude-haiku-5.5"
@@ -40,7 +54,8 @@ class Tokens:
         return self.app.state.issuer.service_token("gm-agents", self.secret, audience, list(scopes))["access_token"]
 
 
-def test_a_game_runs_on_the_members_openrouter_key_under_her_caps_with_the_real_hub(tmp_path, capfd):
+def test_a_game_runs_on_the_members_openrouter_key_under_her_caps_with_the_real_hub(tmp_path, capfd, hub_code):
+    from fastapi.testclient import TestClient
     from rpg_hub.api.app import create_app
     from rpg_hub.config import Settings as HubSettings
     from test_games import Dependencies, FakePlatform, ORIGIN, PASSWORD, UNIVERSE, login

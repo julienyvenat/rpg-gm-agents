@@ -23,8 +23,10 @@ Une séance de gm-agents liée à une table (`table_link`) correspond à la séa
    le coût calculé ; le hub remplace l'estimation et pose l'alerte à 80 % pour le seul membre qui paie. Un échec est
    journalisé (`llm.member.settle_failed`) sans casser le tour : l'estimation reste comptée, en faveur du membre.
 
-Les appels d'un membre entrent au suivi des coûts local (`llm_cost`) sous `member-anthropic` ou `member-openrouter` :
-jamais dans le crédit Claude API de la plateforme (`llm/guard.py`), et **jamais de bascule sur le faux fournisseur**.
+Les appels d'un membre entrent au suivi des coûts local (`llm_cost`) sous `member-anthropic` ou `member-openrouter`, **en
+dollars** : jamais dans le crédit Claude API de la plateforme (`llm/guard.py`), et **jamais de bascule sur le faux
+fournisseur**. Les plafonds en euros du serveur (`MAX_COST_EUR_PER_TURN`, `MAX_COST_EUR_PER_SESSION`) ne s'appliquent pas
+à ces appels : l'argent est celui du membre, protégé par ses plafonds au hub ; les plafonds de jetons, eux, restent.
 
 ## Refus (raison de `LLMUnavailable`, reprise par la relève du lot 4)
 
@@ -36,7 +38,7 @@ jamais dans le crédit Claude API de la plateforme (`llm/guard.py`), et **jamais
 | `ai_provider_subscription` | façon « abonnement Claude » : la partie se joue par la passerelle MCP, pas par le MJ IA interne |
 | `no_ai_provider` | production hors préprod sans fournisseur choisi et accepté (FIP-3), ou `LLM_PROVIDER=none` |
 | `provider_keys_disabled` | pas de clé maître, ou clé maître différente de celle du hub |
-| `ai_provider_hub_unavailable` | hub injoignable |
+| `ai_provider_hub_unavailable` | hub injoignable : même une partie sans choix de l'hôte est alors refusée, plutôt que de risquer le fournisseur du serveur pour une partie qui a choisi la clé d'un membre |
 
 Modèle hors `MEMBER_PRICES` : refus `budget_exceeded` (`unknown_price`) avant toute réservation.
 
@@ -52,9 +54,9 @@ plateforme.
 | Variable | Rôle |
 |---|---|
 | `GM_AGENTS_HUB_URL` | active la sélection par partie (toujours présent en production) |
-| `GM_AGENTS_PROVIDER_KEY_FILE` | clé maître Fernet, fichier privé 0600 ; illisible = démarrage refusé (`provider_key_file`) ; absente = aucune clé de membre utilisable |
+| `GM_AGENTS_PROVIDER_KEY_FILE` | clé maître Fernet, fichier privé 0600 ; refusée (droits, lien) ou mal formée = démarrage refusé (`provider_key_file`) ; fichier absent = démarrage, journal `llm.member.keys_disabled`, aucune clé de membre utilisable |
 | `LLM_PROVIDER=none` | aucun fournisseur du serveur : seule une partie d'un membre appelle un modèle |
-| `GM_AGENTS_ENV=production` sans `GM_AGENTS_DEPLOYMENT=preprod` | aucune partie n'utilise le fournisseur du serveur (FIP-3) ; `LLM_PROVIDER=fake` refusé au démarrage (FIP-4) |
+| `GM_AGENTS_ENV=production` sans `GM_AGENTS_DEPLOYMENT=preprod` | `LLM_PROVIDER=none` **obligatoire** (sinon démarrage refusé, `server_provider_in_production`) et aucune partie sans fournisseur choisi n'appelle un modèle (FIP-3) ; `LLM_PROVIDER=fake` refusé (FIP-4) |
 
 En préprod, une partie sans choix de l'hôte garde le fournisseur du serveur (crédit de test) ; une partie avec un choix
 n'utilise **que** la clé du membre.
@@ -67,4 +69,7 @@ partie et gardent le fournisseur du serveur ; avec `LLM_PROVIDER=none` ils sont 
 `tests/test_member_providers.py` : clé du membre déchiffrée et utilisée pour le modèle de l'hôte, coût rapproché, aucune
 clé dans les journaux ni les requêtes ; jamais sans accord, retrait à l'appel suivant ; plafond refusé avant l'appel ;
 rapprochement manqué sans casser le tour ; jamais de faux fournisseur ; aucun fournisseur par défaut en production ;
-passerelle réservée au membre de l'abonnement ; câblage des services. Le hub est simulé ; aucune vraie clé.
+passerelle réservée au membre de l'abonnement ; plafonds en euros du serveur sans effet sur une partie de membre ;
+câblage des services (clé maître absente ou illisible). Le hub est simulé ; aucune vraie clé.
+`tests/test_member_providers_real.py` rejoue le parcours contre le vrai hub chargé en mémoire (dépôt voisin `../rpg-hub`
+ou `GM_AGENTS_HUB_SRC` ; ignoré sans lui).

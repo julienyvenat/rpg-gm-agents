@@ -168,11 +168,13 @@ def test_the_game_runs_with_the_designated_members_key_and_its_cost_is_reconcile
     assert member.closed == 0  # OpenRouter : client HTTP partagé du routeur, jamais fermé par un appel
     (path, ask), (_, reserve), (_, settle) = hub.requests
     assert (path, ask) == ("selection", {"session_id": HUB_SESSION})
-    # Plafonds vérifiés AVANT l'appel : l'estimation (pire cas, marge comprise) est réservée au hub.
-    held = budget.eur  # coût réel imputé au tour
-    assert reserve["model"] == MODEL and reserve["kind"] == "openrouter" and reserve["estimate_usd"] > held
     price = MEMBER_PRICES[MODEL]
     cost = (4000 * price.input + 300 * price.output) / 1_000_000
+    # Plafonds vérifiés AVANT l'appel : l'estimation (pire cas de sortie, marge comprise) est réservée au hub.
+    assert reserve["model"] == MODEL and reserve["kind"] == "openrouter"
+    assert reserve["estimate_usd"] >= MARGIN * member.requests[0].max_tokens * price.output / 1_000_000 > 0
+    # Le budget en euros de la plateforme n'est pas touché : l'argent est celui du membre ; les jetons restent comptés.
+    assert budget.eur == 0 and budget.tokens == 4300
     assert settle == {"reservation": reserve and settle["reservation"], "input_tokens": 4000, "output_tokens": 300,
                       "cache_read_tokens": 0, "cache_write_tokens": 0, "cost_usd": round(cost, 6)}
     assert hub.reserved == {} and list(hub.settled.values()) == [round(cost, 6)]
@@ -248,6 +250,20 @@ def test_a_claude_api_key_gets_a_client_of_its_own_closed_after_the_call():
     say(llm, turn())
     assert member.keys == [("claude_api", CLAUDE_KEY)] and member.requests[0].model == "claude-sonnet-5-5"
     assert member.closed == 1 and llm.calls[-1].provider == "member-anthropic"
+
+
+def test_platform_money_limits_never_stop_a_members_game_but_token_limits_do():
+    cipher = Fernet(Fernet.generate_key())
+    big = answer(usage=Usage(40_000, 5_000))  # Sonnet : 0,13 $, au-delà des 0,10 par tour du serveur
+    engine, llm, hub, member, server, turn, sid = setup(FakeHub(cipher, mode="claude_api", model="claude-sonnet-5-5",
+                                                                key=CLAUDE_KEY), Member(big))
+    budget = SessionBudgets().get(sid, Limits(), 0, 0).open_turn()  # plafonds par défaut du serveur
+    assert say(llm, budget).content == "La porte grince."
+    assert budget.session.spent_eur == 0 and list(hub.settled.values()) == [0.13]
+    assert llm.calls[-1].cost_eur == pytest.approx(0.13)
+    tight = SessionBudgets().get(sid, Limits(max_tokens_per_turn=10), 0, 0).open_turn()
+    with pytest.raises(BudgetExceeded):
+        say(llm, tight)
 
 
 def test_the_member_route_never_falls_back_to_the_fake_provider():
@@ -333,6 +349,12 @@ def test_production_has_no_default_provider_and_forbids_the_fake_one():
     with pytest.raises(ConfigError) as fake:
         Settings.from_env({**base, "LLM_PROVIDER": "fake"})
     assert fake.value.reason == "fake_in_production"
+    # FIP-3 : aucun fournisseur payé par la plateforme en production ; la préprod garde ses clés de test.
+    for provider in ("openrouter", "openai", "gemini"):
+        with pytest.raises(ConfigError) as server:
+            Settings.from_env({**base, "LLM_PROVIDER": provider, f"{provider.upper()}_API_KEY": "k"})
+        assert server.value.reason == "server_provider_in_production"
+    assert Settings.from_env({**base, "LLM_PROVIDER": "openrouter", "GM_AGENTS_DEPLOYMENT": "preprod"}).provider == "openrouter"
     settings = Settings.from_env({**base, "LLM_PROVIDER": "none"})
     llm = LLMClient(make_provider(settings), settings)
     budget = SessionBudgets().get("s", Limits(), 0, 0).open_turn()
@@ -356,6 +378,9 @@ def test_services_wire_the_router_and_production_is_members_only(tmp_path, monke
                              tokens=StaticTokenProvider({}, env="production"), engine=make_engine("sqlite://"))
         assert svc.llm.router.members_only is members_only and svc.llm.router.cipher is not None
         assert "hub.test" not in repr(svc.llm.router)
+    missing = build_services(env={**env, "GM_AGENTS_ENV": "dev", "GM_AGENTS_PROVIDER_KEY_FILE": str(folder / "absent.key")},
+                             tokens=StaticTokenProvider({}, env="dev"), engine=make_engine("sqlite://"))
+    assert missing.llm.router.cipher is None  # démarre ; les parties des membres sont refusées (provider_keys_disabled)
     bad = folder / "bad.key"
     bad.write_text("short")
     bad.chmod(0o600)

@@ -48,13 +48,20 @@ RELIEF = ("ai_provider_not_accepted", "ai_provider_key_missing", "provider_sessi
 
 
 def load_master_key(path: str | None):
-    """Clé maître Fernet (fichier privé 0600) ; None : les clés des membres ne peuvent pas servir ici."""
+    """Clé maître Fernet (fichier privé 0600). Absente : None, gm-agents démarre mais aucune clé de membre ne sert
+    (`provider_keys_disabled`), comme le hub sans clé maître ; présente mais refusée ou mal formée : démarrage refusé."""
     if not path:
         return None
     from cryptography.fernet import Fernet
-    from rpg_kit.secrets import read_private_file
+    from rpg_kit.secrets import PrivateFileError, read_private_file
     try:
         key = read_private_file(path, 129).strip()
+    except PrivateFileError as error:
+        if error.reason == "missing":
+            log_event("llm.member.keys_disabled", logging.WARNING, reason="missing")
+            return None
+        raise ConfigError(f"GM_AGENTS_PROVIDER_KEY_FILE is refused ({error.reason})", reason="provider_key_file") from None
+    try:
         if len(key) != 44:
             raise ValueError("invalid length")
         return Fernet(key)
@@ -109,7 +116,7 @@ class HubProviders:
     async def credential(self, route: Route, estimate_usd: float) -> tuple[str, str]:
         status, data = await self._post("credential", {
             "user_id": route.user_id, "kind": route.kind, "purpose": "game", "session_id": route.hub_session,
-            "model": route.model, "estimate_usd": round(max(estimate_usd, 0.000001), 6)})
+            "model": route.model, "estimate_usd": round(min(max(estimate_usd, 0.000001), 100.0), 6)})
         if status == 200 and isinstance(data, dict) and data.get("ciphertext") and data.get("reservation"):
             return data["ciphertext"], data["reservation"]
         if status == 409:
@@ -249,8 +256,9 @@ class MemberRouter:
     async def gateway_allowed(self, table_session_id: str, operator_sub: str) -> bool:
         """Passerelle MCP (façon « abonnement Claude ») : si l'hôte a choisi un fournisseur pour cette partie, seul le
         membre désigné pour son abonnement, et qui a accepté, la mène depuis son application Claude. Sans choix de
-        l'hôte (partie d'avant), la désignation de la table suffit : l'abonnement du membre ne coûte rien à la plateforme."""
-        data = await self.selection("session/" + str(table_session_id))
+        l'hôte (partie d'avant), la désignation de la table suffit : l'abonnement du membre ne coûte rien à la plateforme.
+        Sélection relue au hub sans cache : un retrait vaut dès la relecture de la table confiée (10 s au plus)."""
+        data = await self.hub.selection("session/" + str(table_session_id))
         if not data.get("configured"):
             return True
         first = (data.get("chain") or [{}])[0]

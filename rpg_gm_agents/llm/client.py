@@ -113,7 +113,10 @@ class LLMClient:
         route = None if fallback or self.router is None else await self.router.route(budget.session.session_id)
         if route is not None:
             # Partie d'un membre : le modèle choisi par l'hôte pour tous les rôles (FIP-5), jamais de faux fournisseur.
-            model, provider, guard, price = route.model, None, None, route.price
+            # Son argent est protégé par ses plafonds au hub (en dollars) : le budget du tour ne garde que les jetons.
+            if route.price is None:
+                raise BudgetExceeded("Unknown model price: call refused", reason="unknown_price")
+            model, provider, guard, price = route.model, None, None, FREE
         else:
             model = budget.models[role] if budget.models is not None else self.settings.model_for(role)
             if budget.models is not None and model != self.settings.model_for(role):
@@ -128,8 +131,9 @@ class LLMClient:
         res = budget.reserve(price, est_input, max_tokens)
         lease = None
         if route is not None:
+            held = (res.est_input * route.price.worst_input + res.max_tokens * route.price.output) / 1_000_000
             try:
-                lease = await self.router.lease(route, res.held_eur)  # plafonds du membre vérifiés avant l'appel
+                lease = await self.router.lease(route, held)  # plafonds du membre vérifiés avant l'appel
             except BaseException:
                 budget.cancel(res)
                 raise
@@ -145,6 +149,7 @@ class LLMClient:
     async def _call(self, role, model, provider, guard, lease, res, messages, budget, *, tools, response_model, schema,
                     max_tokens, temperature, fallback) -> LLMResponse:
         label = lease.label if lease is not None else provider.name
+        bill = lease.route.price if lease is not None else res.price  # clé d'un membre : son tarif, en dollars
         if guard is not None:
             reason = guard.admit(res.held_eur)
             if reason:
@@ -159,7 +164,7 @@ class LLMClient:
         except asyncio.CancelledError:
             budget.record_cancelled(res)  # la requête est partie : le fournisseur a pu facturer l'entrée
             estimate = Usage(res.est_input, 0)
-            billed = cost_eur(res.price, estimate)
+            billed = cost_eur(bill, estimate)
             self._notify(CallRecord(role, model, estimate, billed, int((time.monotonic() - t0) * 1000), label,
                                     failed=True))
             self.failures.append((role, int((time.monotonic() - t0) * 1000)))
@@ -177,7 +182,7 @@ class LLMClient:
                 log_event('llm.response.failed', role=role, model=model,
                           reason=getattr(error, 'response_stage', 'unknown'),
                           tokens_in=usage.input_tokens, tokens_out=usage.output_tokens)
-                billed = cost_eur(res.price, usage)
+                billed = cost_eur(bill, usage)
                 self._notify(CallRecord(role, model, usage, billed, int((time.monotonic() - t0) * 1000), label,
                                         failed=True))
                 if guard is not None:
@@ -203,7 +208,7 @@ class LLMClient:
             # Fournisseur muet sur la consommation : on impute le pire cas réservé (jamais zéro).
             usage = Usage(res.est_input, res.max_tokens)
         duration = int((time.monotonic() - t0) * 1000)
-        billed = cost_eur(res.price, usage)
+        billed = cost_eur(bill, usage)
         if not fallback:  # le faux fournisseur de repli ne coûte rien : seule sa ligne de bascule entre au suivi
             self._notify(CallRecord(role, model, usage, billed, duration, label))
         if guard is not None:
@@ -213,7 +218,8 @@ class LLMClient:
             await lease.settle(usage, billed)  # rapprochement : le coût réel remplace l'estimation au hub
         cost = budget.record(res, usage)
         resp.usage = usage
-        self.calls.append(CallRecord(role, model, resp.usage, cost, duration, label, fallback=fallback))
+        self.calls.append(CallRecord(role, model, resp.usage, billed if lease is not None else cost, duration, label,
+                                     fallback=fallback))
         if budget.authorize:
             await budget.authorize()
         return resp

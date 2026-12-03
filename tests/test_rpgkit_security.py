@@ -132,7 +132,7 @@ def test_empty_jwks_file_is_refused(tmp_path):
 
 
 # ---------- JWKS : fichier hors dev, lecture bornée (anciens services.py:76-78, auth.py:88) ----------
-PRODUCTION = {"GM_AGENTS_ENV": "production", "LLM_PROVIDER": "openai", "OPENAI_API_KEY": "k", "MODEL_ROUTER": "m",
+PRODUCTION = {"GM_AGENTS_ENV": "production", "LLM_PROVIDER": "none", "MODEL_ROUTER": "m",
               "GM_AGENTS_HUB_URL": HUB}
 
 
