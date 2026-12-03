@@ -70,10 +70,15 @@ _SECRET = re.compile(
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
     r"|(?P<scheme>://)[^/\s:@\"]+:[^/\s@\"]+@"
     r"|(?P<sig>[?&](?i:sig|signature|x-amz-signature)=)[^&\s\"]+", re.S)
+# Mots dont l'absence garantit qu'aucun motif ne peut correspondre : la plupart des lignes évitent l'expression.
+_TRIGGERS = ("passw", "secret", "token", "api_key", "api-key", "apikey", "bearer", "eyj", "sk-", "aiza", "private key", "://", "sig=", "signature=")
 
 
 def redact(text: str) -> str:
     """Filet de sécurité : remplace les formes connues de secrets (clés, jetons, mots de passe, URL signées)."""
+    lowered = text.lower()
+    if not any(word in lowered for word in _TRIGGERS):
+        return text
     def mask(match):
         prefix = match.group("pair") or match.group("scheme") or match.group("sig") or ""
         return prefix + "[redacted]" + ("@" if match.group("scheme") else "")
