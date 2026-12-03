@@ -130,6 +130,9 @@ for line in sys.stdin:
     elif cmd['op']=='revoke_table':
         issuer.revoke_service(admin.id,cookies['admin'],'table')
         out={'ok':True}
+    elif cmd['op']=='set_limits':  # garde-fous : « Mes limites » d'Alice pour la campagne (lignes et voiles privés)
+        app.state.limits.save(player, cmd['items'], campaign.id)
+        out={'ok':True}
     elif cmd["op"] == "exclude_alice":
         campaigns.remove(gm, campaign.id, alice.id)
         out = {"ok":True}
