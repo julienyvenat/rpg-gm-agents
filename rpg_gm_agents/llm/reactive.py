@@ -221,7 +221,7 @@ def scene_preparation(request: LLMRequest) -> dict[str, Any]:
     return out
 
 
-IDENTITY_BLOCK = re.compile(r"<(character|creator_description|requested)>\n?(.*?)\n?</\1>", re.S)
+IDENTITY_BLOCK = re.compile(r"<(character|place|creator_description|requested)>\n?(.*?)\n?</\1>", re.S)
 
 
 def npc_identity(request: LLMRequest, title: str) -> dict[str, Any]:
@@ -233,10 +233,12 @@ def npc_identity(request: LLMRequest, title: str) -> dict[str, Any]:
             blocks[name] = json.loads(raw)
         except ValueError:
             blocks[name] = None
-    character = blocks.get("character") if isinstance(blocks.get("character"), dict) else {}
+    character = next((blocks[k] for k in ("character", "place") if isinstance(blocks.get(k), dict)), {})
     name = _label(character.get("name")) or "Le PNJ"
     hint = blocks.get("creator_description") if isinstance(blocks.get("creator_description"), str) else None
     about = hint or _words(character.get("body"), 12) or name
+    if title == "PlaceDesign":
+        return {"description": f"{name} : {about}.", "prompt": f"Wide establishing view of {name}, {about}, no text"}
     if title == "PortraitDesign":
         return {"description": f"{name} : {about}.", "prompt": f"Head and shoulders portrait of {name}, {about}, neutral background"}
     if title == "VoiceDesign":
@@ -433,7 +435,7 @@ class ReactiveFakeProvider:
             return rule_translation(request)
         if title == "ScenePreparation":
             return scene_preparation(request)
-        if title in ("PortraitDesign", "VoiceDesign", "SignatureLines"):
+        if title in ("PortraitDesign", "VoiceDesign", "SignatureLines", "PlaceDesign"):
             return npc_identity(request, title)
         if title == "MemoryObservations":
             return memory_observations(request)
