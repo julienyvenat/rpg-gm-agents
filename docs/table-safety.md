@@ -21,7 +21,9 @@ et textes libres de tous les membres actifs, **regroupés sans nom ni compte**. 
   démarrage du MJ principal et de l'assistant. Il ne rend **que les thèmes** (lignes et voiles de la liste) : le
   Claude MJ tourne dans le compte d'un membre, souvent l'hôte, qui lit ses résultats d'outils, et une limite écrite
   par un joueur ne doit jamais lui parvenir. Limite connue : les lignes en texte libre ne sont donc respectées que
-  par le MJ IA intégré.
+  par le MJ IA intégré. Autre limite connue : les thèmes rendus sont ceux de la table au moment de
+  l'appel ; un hôte qui relit l'outil avant et après l'arrivée d'un joueur peut en déduire les thèmes de ce joueur
+  (arbitrage demandé à Julien sur YVE-177 : figer les limites par séance ou garder cette limite).
 - Contenu préparé en amont (narrations, images, musique, répliques, textes d'attente) : il suit les traitements du
   créateur (thème du scénario voilé ou retiré, bloc `treatments` du prompt de préparation). Ces traitements entrent
   dans l'empreinte de chaque partie de la scène, seulement quand un thème est voilé ou retiré : l'adaptation faite
@@ -41,7 +43,7 @@ transmise, et aucun appel au modèle n'est fait pour les seuls thèmes (une scè
 
 ## Contrôle au lancement (GF-6, GF-7)
 
-`POST /api/v1/campaigns/{campaign_id}/launch-check` (jeton utilisateur `gm-agents:read`, MJ de la campagne ; le hub
+`POST /api/v1/campaigns/{campaign_id}/launch-check` (jeton utilisateur `gm-agents:launch_check`, signé par le seul hub et jamais émis par `/auth/token`, MJ de la campagne ; le hub
 l'appelle pour l'hôte depuis le salon « Lancer une partie »), corps `{"scenario_ref": "codex:scenario/<slug>", "lang"}`.
 
 1. Lit la campagne (`get_campaign`), les limites de la table (`get_table_limits`, sans cache) et le scénario

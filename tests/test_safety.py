@@ -132,17 +132,22 @@ def test_ai_gm_narration_receives_the_table_limits_without_names(tmp_path, caplo
 
 
 def test_launch_check_route_is_for_the_campaign_gm_only(tmp_path):
+    """Scope `gm-agents:launch_check`, signé par le seul hub : un jeton de lecture que l'hôte obtient lui-même est
+    refusé (relancé après chaque arrivée, le contrôle désignerait le dernier arrivé)."""
     env, _ = hub_env(tmp_path)
     env.provider.push({"themes": ["slavery"]})
     path = f"/api/v1/campaigns/{CAMPAIGN.split('/')[1]}/launch-check"
-    gm = {"Authorization": "Bearer " + env.token("mj", scope=("gm-agents:read",), campaigns={CAMPAIGN: "gm"})}
+    reader = {"Authorization": "Bearer " + env.token("mj", scope=("gm-agents:read", "gm-agents:write", "gm-agents:run"),
+                                                     campaigns={CAMPAIGN: "gm"})}
+    assert env.client.post(path, json={"scenario_ref": "scenario/phare"}, headers=reader).status_code == 403
+    gm = {"Authorization": "Bearer " + env.token("mj", scope=("gm-agents:launch_check",), campaigns={CAMPAIGN: "gm"})}
     ok = env.client.post(path, json={"scenario_ref": "codex:scenario/phare", "lang": "fr"}, headers=gm)
     assert ok.status_code == 200, ok.text
     assert ok.json() == {"status": "checked", "warnings": [{"theme": "torture"}, {"theme": "slavery"}], "free_text": "checked"}
     assert "noyades" not in ok.text and "user/" not in ok.text
-    player = {"Authorization": "Bearer " + env.token("ana", scope=("gm-agents:read",), campaigns={CAMPAIGN: "player"})}
+    player = {"Authorization": "Bearer " + env.token("ana", scope=("gm-agents:launch_check",), campaigns={CAMPAIGN: "player"})}
     assert env.client.post(path, json={"scenario_ref": "scenario/phare"}, headers=player).status_code == 403
-    stranger = {"Authorization": "Bearer " + env.token("bob", scope=("gm-agents:read",), campaigns={})}
+    stranger = {"Authorization": "Bearer " + env.token("bob", scope=("gm-agents:launch_check",), campaigns={})}
     assert env.client.post(path, json={"scenario_ref": "scenario/phare"}, headers=stranger).status_code == 404
     assert env.client.post(path, json={"scenario_ref": "../etc"}, headers=gm).status_code == 422
 
@@ -196,6 +201,6 @@ def test_turn_reads_are_cached_per_campaign_and_survive_a_hub_outage():
 def test_launch_check_route_answers_unavailable_when_the_hub_is_down(tmp_path):
     env, _ = hub_env(tmp_path, limits=RuntimeError("hub down"))
     path = f"/api/v1/campaigns/{CAMPAIGN.split('/')[1]}/launch-check"
-    gm = {"Authorization": "Bearer " + env.token("mj", scope=("gm-agents:read",), campaigns={CAMPAIGN: "gm"})}
+    gm = {"Authorization": "Bearer " + env.token("mj", scope=("gm-agents:launch_check",), campaigns={CAMPAIGN: "gm"})}
     response = env.client.post(path, json={"scenario_ref": "scenario/phare"}, headers=gm)
     assert response.status_code == 200 and response.json() == {"status": "unavailable", "warnings": [], "free_text": "unchecked"}

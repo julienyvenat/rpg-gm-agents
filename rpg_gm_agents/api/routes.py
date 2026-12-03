@@ -224,8 +224,10 @@ def build_router(svc: Services) -> APIRouter:
     @r.post('/campaigns/{campaign_id}/launch-check')
     async def launch_check(campaign_id: uuid.UUID, body: LaunchCheckIn, p: P):
         """Garde-fous GF-6/GF-7 : avant de lancer un scénario, le MJ de la campagne (l'hôte, via le hub) apprend quels
-        thèmes sensibles heurtent la ligne d'un joueur, sans savoir de qui. Jamais bloquant : `unavailable` en panne."""
-        ref = await model_campaign(campaign_id, p, 'gm-agents:read')
+        thèmes sensibles heurtent la ligne d'un joueur, sans savoir de qui. Jamais bloquant : `unavailable` en panne.
+        Scope `gm-agents:launch_check`, signé par le seul hub (jamais par /auth/token) : appelé directement par l'hôte
+        après chaque arrivée, le contrôle désignerait le joueur qui vient d'arriver."""
+        ref = await model_campaign(campaign_id, p, 'gm-agents:launch_check')
         ctx = CallContext(view='gm', campaign_ref=ref, lang=body.lang)
         try:
             campaign = await svc.registry.call(ENGINE, 'get_campaign', {}, ctx)
