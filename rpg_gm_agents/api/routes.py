@@ -227,8 +227,11 @@ def build_router(svc: Services) -> APIRouter:
         thèmes sensibles heurtent la ligne d'un joueur, sans savoir de qui. Jamais bloquant : `unavailable` en panne."""
         ref = await model_campaign(campaign_id, p, 'gm-agents:read')
         ctx = CallContext(view='gm', campaign_ref=ref, lang=body.lang)
-        campaign = await svc.registry.call(ENGINE, 'get_campaign', {}, ctx)
-        if not campaign.ok or not isinstance(campaign.data, dict) or not campaign.data.get('universe_ref'):
+        try:
+            campaign = await svc.registry.call(ENGINE, 'get_campaign', {}, ctx)
+        except Exception:  # noqa: BLE001
+            campaign = None  # hub injoignable : « indisponible », jamais une erreur qui bloquerait le lancement
+        if campaign is None or not campaign.ok or not isinstance(campaign.data, dict) or not campaign.data.get('universe_ref'):
             log_event('safety.launch_check', reason='campaign_unavailable', ok=False)
             return {'status': 'unavailable', 'warnings': [], 'free_text': 'unchecked'}
         ctx.universe_ref, ctx.edition_id = campaign.data['universe_ref'], campaign.data.get('edition_id')

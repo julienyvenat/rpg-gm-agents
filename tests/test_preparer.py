@@ -133,11 +133,12 @@ class FakeCodex:
                 continue
             del self.elements[ident]
             report["retired"].append(ident)
-        if submit.get("sensitive_themes") is not None:  # garde-fous GF-5 : écrit au scénario s'il n'en déclare aucun
+        if submit.get("sensitive_themes") is not None:  # garde-fous GF-5 : proposition réunie tant que rien n'est déclaré
             scenario = self.material(owner_id)["scenario"]
             declared = "sensitive_themes" in scenario["data"]
             if not declared:
-                scenario["data"]["sensitive_themes"] = [{"theme": t, "treatment": "normal"} for t in submit["sensitive_themes"]]
+                known = set(scenario["data"].get("proposed_sensitive_themes") or []) | set(submit["sensitive_themes"])
+                scenario["data"]["proposed_sensitive_themes"] = sorted(known)
             report["sensitive_themes"] = "kept" if declared else "proposed"
         request = self.requests.get((U, owner_id))
         if request is not None:
@@ -336,7 +337,7 @@ def test_preparation_proposes_the_scenario_sensitive_themes_until_the_scenario_d
     scene_request = next(r for r in provider.requests if "<scene>" in r.messages[-1].content)
     requested = json.loads(scene_request.messages[-1].content.split("<requested>")[1].split("</requested>")[0])
     assert requested["sensitive_themes"][:3] == ["sexual-content", "sexual-violence", "torture"]
-    assert codex.entities["scenario/light"]["data"]["sensitive_themes"] == [{"theme": "torture", "treatment": "normal"}]
+    assert codex.entities["scenario/light"]["data"]["proposed_sensitive_themes"] == ["torture"]
     # Le stock de l'univers n'a pas de scénario : aucun thème demandé.
     universe_request = next(r for r in provider.requests if "<scene>" not in r.messages[-1].content)
     assert "sensitive_themes" not in universe_request.messages[-1].content.split("<requested>")[1]
