@@ -126,7 +126,8 @@ class JsonFormatter(logging.Formatter):
         if own:
             fields = getattr(record, "fields", None)
             if isinstance(fields, dict):
-                out.update({k: v for k, v in fields.items() if k in ALLOWED})
+                # Un champ de contexte vide passé par l'appelant n'efface pas celui de l'action.
+                out.update({k: v for k, v in fields.items() if k in ALLOWED and (v or k not in CONTEXT_FIELDS)})
         return redact(json.dumps(out, ensure_ascii=False, default=lambda _: None))
 
 

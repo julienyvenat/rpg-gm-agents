@@ -61,7 +61,7 @@ def test_every_line_carries_action_context_and_is_filtered(logs):
     token = begin(RID)
     try:
         bind(user_id="service/table", session_id="session-1", ignored="x")
-        log_event("tool.call", tool="get_entity", ok=True, tokens_in=12)
+        log_event("tool.call", tool="get_entity", ok=True, tokens_in=12, session_id="")  # vide : le contexte reste
         logging.getLogger("httpx").warning("raw %s", SENTINELS["jwt"])
         log_event("turn.failed", code="internal_error", reason="Bearer " + SENTINELS["jwt"])
     finally:
