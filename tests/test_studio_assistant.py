@@ -170,3 +170,36 @@ def test_unknown_tool_is_never_run(setup):
     assert out["reply"] == "ok" and not codex.calls[1:]  # seule la lecture du guide a touché le codex
     sent = [json.loads(m.content) for m in providers[0][2].requests[-1].messages if m.role == "tool"]
     assert {s["error"]["code"] for s in sent} == {"tool_not_allowed"}
+
+
+def test_overall_deadline_stops_with_the_writes_already_done(setup):
+    """Le codex attend 300 s au plus : passé l'échéance (240 s par défaut), l'IA s'arrête et rend ce qu'elle a écrit."""
+    env, codex, providers, factory = setup
+    assistant = env.services.studio_assistant
+    clock = iter([0.0, 0.0, 500.0, 500.0])
+    assistant.clock = lambda: next(clock)
+    factory([calls(("creator_create_universe", {"name": {"fr": "Brumes"}, "edition_id": "dnd5e-srd-5.2.1"})), "jamais"])
+    out = ask(env).json()
+    assert out["stopped"] == "deadline" and out["writes"] == [{"tool": "creator_create_universe", "ok": True}]
+    assert len(providers[0][2].requests) == 1
+
+
+def test_one_request_at_a_time_per_member(setup):
+    env, codex, providers, factory = setup
+    assistant = env.services.studio_assistant
+    assistant.busy.add("user/celia")
+    factory(["jamais"])
+    response = ask(env)
+    assert response.status_code == 429 and response.json()["error"]["details"] == [{"code": "assistant_busy"}]
+    assistant.busy.clear()
+    factory(["Bonjour."])
+    assert ask(env).json()["reply"] == "Bonjour." and not assistant.busy
+
+
+def test_codex_unreachable_for_the_guide_is_a_503(setup):
+    env, codex, providers, factory = setup
+    factory(["jamais"])
+    env.services.registry._backends["codex"] = CallableBackend(
+        lambda tool, args, token: codex.error("service_unavailable"))
+    response = ask(env)
+    assert response.status_code == 503 and not providers

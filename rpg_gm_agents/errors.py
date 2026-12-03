@@ -91,5 +91,9 @@ class Unauthorized(GMError):
     status, code = 401, "unauthorized"
 
 
+class TooManyRequests(GMError):
+    status, code = 429, "rate_limited"
+
+
 class ValidationFailed(GMError):
     status, code = 422, "validation_error"

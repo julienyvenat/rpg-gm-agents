@@ -84,10 +84,17 @@ unique `/claude/mcp` (`claude_gateway.py`). Ce profil n'ajoute aucune variable d
   imposés à chaque appel : l'IA écrit seulement dans l'univers ouvert dans le Studio, avec la
   provenance « ai » de cette conversation.
 - **Réponse.** `{reply, writes: [{tool, ok, error?}], stopped, request_id}`. Au plus 16 appels de
-  modèle par message. Au-delà, `stopped: "max_rounds"` et le membre dit « continue ». Si le
+  modèle par message et 240 s en tout (le codex attend 300 s). Au-delà, `stopped: "max_rounds"`
+  ou `"deadline"`, avec les écritures déjà faites, et le membre dit « continue ». Si le
   fournisseur échoue après des écritures, la réponse les liste avec `stopped` (raison).
+- **Une requête à la fois par membre** : une seconde requête pendant la première reçoit 429
+  `assistant_busy`.
+- **Portée du jeton.** C'est celui de la session Studio : il vaut pour tous les univers du membre,
+  contrairement au jeton limité à un univers de la voie Claude. Le codex revérifie le rôle à chaque
+  écriture (créateur ou co-créateur), et l'univers est imposé ici. Piste ultérieure : un jeton
+  limité à l'univers émis pour le relais, et l'identité de service du codex exigée sur cette route.
 - **Erreurs.** Clé ou modèle refusés par le fournisseur : 422 `member_key_rejected`. Fournisseur
-  saturé ou en panne : 503.
+  saturé (quota, crédit) : 503 `llm_rate_limited` ; en panne : 503. Codex injoignable : 503.
 
 ## Tests
 

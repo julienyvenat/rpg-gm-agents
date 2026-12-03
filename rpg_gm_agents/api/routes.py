@@ -753,8 +753,8 @@ def build_router(svc: Services) -> APIRouter:
 
     @r.post("/studio/assistant")
     async def studio_assistant(body: AssistantBody, request: Request):
-        token = await codex_user(svc.auth, request)
-        return await studio.reply(token, body, request_id_var.get() or str(uuid.uuid4()))
+        token, sub = await codex_user(svc.auth, request)
+        return await studio.reply(token, sub, body, request_id_var.get() or str(uuid.uuid4()))
 
     async def gm_of(campaign_ref: str, p: Principal) -> None:
         p.require_scope("gm-agents:generate")
