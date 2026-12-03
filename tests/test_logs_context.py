@@ -216,3 +216,12 @@ def test_no_sentinel_reaches_the_logs_of_a_turn(tmp_path, logs, monkeypatch):
     assert "api_key=[redacted]" in out
     leaked = [name for name, value in {**SENTINELS, "player": PLAYER_SECRET, "gm": GM_SECRET}.items() if value in out]
     assert not leaked, leaked
+
+
+def test_an_upstream_error_code_outside_the_common_format_is_replaced():
+    from types import SimpleNamespace
+    from rpg_gm_agents.mcp_clients.backend import parse_call_result
+    def failed(code):
+        return SimpleNamespace(is_error=True, content=[], structured_content={"error": {"code": code}})
+    assert parse_call_result(failed("not_found")).error_code == "not_found"
+    assert parse_call_result(failed("Bearer " + SENTINELS["jwt"])).error_code == "internal_error"
