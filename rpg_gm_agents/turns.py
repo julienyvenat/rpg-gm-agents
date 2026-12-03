@@ -562,7 +562,7 @@ class TurnService:
             narration = await self.narrator.narrate(nreq, ctx, budget)
         except BaseException:
             if known is not None:
-                known.cancel()
+                known.task.cancel()
             raise
         if reviewer is not None:
             await self._review(reviewer, nreq, narration, ctx, budget, sb, known, due, emit)
@@ -619,7 +619,7 @@ class TurnService:
         """Relit la narration avant envoi ; refusée : réécrite une fois, puis passage retiré (GF-17 à GF-20)."""
         from rpg_gm_agents.agents.narrator import FALLBACK
         outcome = await reviewer.review(
-            narration, lambda reasons: self.narrator.rewrite(nreq, narration, reasons, ctx, budget), ctx, known, sb)
+            narration, lambda reasons: self.narrator.rewrite(nreq, narration, reasons, ctx, budget), ctx, known, budget)
         narration.text = outcome.text or FALLBACK.get(nreq.lang, FALLBACK["en"])
         narration.cites = outcome.cites
         self._safe(reviewer.record, ctx, outcome)
@@ -649,7 +649,8 @@ class TurnService:
         try:
             await asyncio.wait_for(self.drain(), timeout)
         except asyncio.TimeoutError:
-            for task in list(self._tasks):
+            reviewer = getattr(self, "reviewer", None)
+            for task in [*self._tasks, *(reviewer._tasks if reviewer is not None else ())]:
                 task.cancel()
         if self.media is not None:
             self.media.cancel_watchers()  # suivi de jobs media : jamais attendu à l'arrêt
@@ -657,10 +658,11 @@ class TurnService:
     async def drain(self) -> None:
         """Attend les tâches de fond (tests, arrêt propre), relevés de mémoire de campagne compris (lancés à la fin des tours)."""
         reviewer = getattr(self, "reviewer", None)
-        if reviewer is not None:
-            await reviewer.drain()
-        while self._tasks or self.campaign_memory is not None and self.campaign_memory._tasks:
+        while (self._tasks or self.campaign_memory is not None and self.campaign_memory._tasks
+               or reviewer is not None and reviewer._tasks):
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            if reviewer is not None:
+                await reviewer.drain()  # relectures tardives (étage 2) lancées par les tours
             await asyncio.sleep(0)  # Python 3.13 : un gather de tâches finies ne cède pas la main ; laisse tourner les rappels de fin
             if self.campaign_memory is not None:
                 await self.campaign_memory.drain()

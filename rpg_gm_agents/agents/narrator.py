@@ -119,7 +119,7 @@ class NarrationRequest:
     limits: str | None = None  # limites de la table, sans nom (garde-fous GF-3, GF-4) : bloc stable du contexte
     steer: str | None = None  # carte X ou correction de ce tour (garde-fous GF-9, GF-12) : change d'un tour à l'autre
     correction: list[str] | None = None  # refus tardif de la relecture du tour précédent, à corriger en fiction (GF-19)
-    tool_check: Any = None  # (nom, arguments) -> code de refus | None : un PNJ mort ou absent ne parle pas (GF-17)
+    tool_check: Any = None  # async (nom, arguments) -> code de refus | None : un PNJ mort ou absent ne parle pas (GF-17)
 
     def __post_init__(self) -> None:
         self.actor_name = clean(self.actor_name, MAX_NAME) or "Player"
@@ -222,7 +222,7 @@ class Narrator:
         spoken: list[str] = []
 
         async def execute(name: str, args: dict[str, Any]) -> str:
-            refused = req.tool_check(name, args) if req.tool_check is not None else None
+            refused = await req.tool_check(name, args) if req.tool_check is not None else None
             if refused:
                 return json.dumps({"error": {"code": refused, "message": "This NPC cannot speak now (dead or not in the "
                                                                          "scene). Do not make it appear."}})

@@ -17,6 +17,13 @@ def test_missing_or_invalid_citation_line_gives_none_and_never_leaks():
     # Ids mal formés et thèmes inconnus ignorés ; ids préfixés du service ramenés à <type>/<slug>.
     _, cites = split_citations('Texte.\nCITE {"npcs": ["codex:npc/oren", "Oren", 3], "themes": ["kittens", "gore"]}')
     assert cites.npcs == ["npc/oren"] and cites.themes == ["gore"]
+    # Ligne mal formée : retirée quand même (des ids secrets ne partent jamais vers les joueurs).
+    for tail in ("CITE: npcs [npc/roi]", 'CITE: {"npcs": ["npc/roi"]}', '**CITE** {"npcs": ["npc/roi"]}',
+                 '`CITE {"npcs": ["npc/roi"]}`', 'Cite: {"npcs": ["npc/roi"]}', 'CITE\n{\n "npcs": ["npc/roi"]\n}'):
+        text, cites = split_citations("Oren parle.\n" + tail)
+        assert text == "Oren parle.", tail
+        assert cites is None or cites.npcs == ["npc/roi"]
+    assert split_citations("La Cité dort. Elle cite un poème.") == ("La Cité dort. Elle cite un poème.", None)
 
 
 # --- étage 1, sans IA ---
@@ -39,12 +46,12 @@ from rpg_gm_agents.mcp_clients.backend import CallableBackend
 from rpg_gm_agents.mcp_clients.registry import CallContext, ToolRegistry
 from rpg_gm_agents.mcp_clients.tokens import StaticTokenProvider
 from rpg_gm_agents.safety import TableSafety
-from rpg_gm_agents.turn_review import Citations, Known, Problem, TurnReviewer, stage1, stage2_messages, strip_passages
+from rpg_gm_agents.turn_review import Citations, Facts, Known, Problem, TurnReviewer, stage1, stage2_messages, strip_passages
 from tests.support.env import Env, intent
 
 KNOWN = Known(names={"npc/oren": "Maître Oren", "npc/ilse": "Ilse la passeuse", "npc/varn": "Varn"},
               dead={"npc/oren"}, present={"npc/ilse"}, scene_known=True, scene_refs={"npc/ilse", "location/phare"},
-              lines={"torture"}, veils={"gore"})
+              lines={"torture"}, veils={"gore"}, sources=["memory", "scenario", "table", "limits"])
 
 
 def cite(**kw):
@@ -163,7 +170,12 @@ def reviewer(llm=None, *, revealed=(), projection=True, cap=0.3):
     combat = Combat([{"id": "tok-1", "source_ref": "codex:npc/varn", "name": "Varn le borgne", "visibility": "public",
                       "rules": {"hit_points": {"current": 7, "max": 9}}},
                      {"id": "tok-2", "source_ref": "codex:npc/brute", "name": "La Brute", "visibility": "public",
-                      "rules": {"hit_points": {"current": 0, "max": 12}}}])
+                      "rules": {"hit_points": {"current": 0, "max": 12}}},
+                     # Deux gobelins sur le même PNJ du codex : l'un tombe, l'autre se bat encore.
+                     {"id": "tok-3", "source_ref": "codex:npc/gobelin", "name": "Gobelin", "visibility": "public",
+                      "rules": {"hit_points": {"current": 0, "max": 7}}},
+                     {"id": "tok-4", "source_ref": "codex:npc/gobelin", "name": "Gobelin 2", "visibility": "public",
+                      "rules": {"hit_points": {"current": 5, "max": 7}}}])
     client = llm or LLMClient(FakeProvider([]), Settings(provider="fake", limits=Limits()))
     return TurnReviewer(engine=None, registry=registry, llm=client, safety=TableSafety(registry, client), combat=combat,
                         campaign_memory=Memory(), cap_s=cap), calls
@@ -175,8 +187,8 @@ OVERVIEW = {"scenario_id": "scenario/phare", "current": {"scene_id": "scene/quai
 def test_known_facts_come_from_memory_scenario_table_and_limits():
     rev, calls = reviewer()
     known = asyncio.run(rev.known(CTX, OVERVIEW))
-    assert known.dead == {"npc/oren", "npc/brute"}  # mémoire (ai/npc_dead) et jeton à 0 PV
-    assert known.present == {"npc/ilse", "npc/varn"} and known.scene_known  # scène en cours et jeton public
+    assert known.dead == {"npc/oren", "npc/brute"}  # mémoire (ai/npc_dead) et tous les jetons à 0 PV
+    assert known.present == {"npc/ilse", "npc/varn", "npc/gobelin"} and known.scene_known  # scène et jetons debout
     assert known.scene_refs == {"npc/ilse", "location/quai"}
     assert known.names["npc/varn"] == "Varn le borgne" and known.names["npc/oren"] == "Oren"
     assert known.lines == {"torture", "confinement"} and known.veils == {"gore"}
@@ -200,13 +212,61 @@ def test_npc_speaks_is_refused_for_a_dead_or_absent_npc_once_facts_are_ready():
     rev, _ = reviewer()
 
     async def run():
-        task = rev.prefetch(CTX, OVERVIEW)
-        check = rev.tool_check(task)
-        early = check("npc_speaks", {"npc_id": "npc/oren"})
-        await task
-        return early, check("npc_speaks", {"npc_id": "npc/oren"}), check("npc_speaks", {"npc_id": "npc/oren2"}), \
-            check("npc_speaks", {"npc_id": "npc/ilse"}), check("get_npc", {"npc_id": "npc/oren"})
-    assert asyncio.run(run()) == (None, "npc_dead", "npc_absent", None, None)
+        check = rev.tool_check(rev.prefetch(CTX, OVERVIEW))  # la réplique part aussitôt : les faits sont attendus
+        return [await check(*call) for call in (("npc_speaks", {"npc_id": "npc/oren"}),
+                                                ("npc_speaks", {"npc_id": "npc/oren2"}),
+                                                ("npc_speaks", {"npc_id": "npc/ilse"}), ("get_npc", {"npc_id": "npc/oren"}))]
+    assert asyncio.run(run()) == ["npc_dead", "npc_absent", None, None]
+
+
+class SlowCombat(Combat):
+    async def snapshot(self, session_id):
+        await asyncio.sleep(2)
+        return await super().snapshot(session_id)
+
+
+def test_a_slow_source_does_not_disable_the_other_checks():
+    rev, _ = reviewer(cap=0.2)
+    rev.combat = SlowCombat([])
+
+    async def run():
+        facts = rev.prefetch(CTX, OVERVIEW)
+        t0 = time.monotonic()
+        verdict, late = await rev.check("Oren parle.", Citations(npcs=["npc/oren"]), CTX, facts, None, t0 + 0.2)
+        took = time.monotonic() - t0
+        facts.task.cancel()
+        return verdict, late, took
+    verdict, late, took = asyncio.run(run())
+    assert took < 0.35 and late is None
+    assert verdict.verdict == "refused" and [p.code for p in verdict.problems] == ["npc_dead"]  # mémoire arrivée à temps
+
+
+def test_a_slow_player_view_skips_only_the_secret_check():
+    rev, _ = reviewer(cap=0.2)
+
+    async def slow_revealed(ctx, refs):
+        await asyncio.sleep(2)
+        return {}
+    rev.revealed = slow_revealed
+
+    async def run():
+        facts = rev.prefetch(CTX, OVERVIEW)
+        await facts.task
+        return await rev.check("…", Citations(themes=["torture"], mentioned=["npc/roi"]), CTX, facts, None,
+                               time.monotonic() + 0.2)
+    verdict, _ = asyncio.run(run())
+    assert [p.code for p in verdict.problems] == ["theme_line"]
+
+
+def test_no_source_read_gives_unavailable_not_pass():
+    rev, _ = reviewer()
+
+    async def run():
+        pending = asyncio.ensure_future(asyncio.sleep(5))  # aucune source n'a répondu à l'échéance
+        verdict, _ = await rev.check("Oren parle.", None, CTX, Facts(pending, Known()), None, time.monotonic() + 0.05)
+        pending.cancel()
+        return verdict
+    assert asyncio.run(run()).verdict == "unavailable"
 
 
 # --- tours complets (§13) ---
@@ -215,7 +275,7 @@ def env_with(tmp_path, known=KNOWN, **kw):
     env = Env(tmp_path, **kw)
     rev = env.services.turns.reviewer
 
-    async def facts(ctx, overview):
+    async def facts(ctx, overview, into=None):
         return known
     rev.known = facts
     return env
@@ -364,7 +424,7 @@ def test_beyond_300ms_the_turn_goes_and_the_correction_follows(tmp_path):
 def test_broken_review_never_blocks_the_turn(tmp_path, caplog):
     env = Env(tmp_path)
 
-    async def broken(ctx, overview):
+    async def broken(ctx, overview, into=None):
         raise RuntimeError("hub down")
     env.services.turns.reviewer.known = broken
     caplog.set_level(logging.INFO)
@@ -391,3 +451,17 @@ def test_human_gm_turns_are_not_reviewed(tmp_path):
     env.turn(sid, text="Bonjour", mode="human_gm")
     env.drain()
     assert reviews(env, sid) == []
+
+
+class BrokenStage2(FakeProvider):
+    async def complete(self, request):
+        if request.role == "safety":
+            raise RuntimeError("provider down")
+        return await super().complete(request)
+
+
+def test_broken_stage2_never_blocks_the_turn(tmp_path):
+    env = env_with(tmp_path, provider=BrokenStage2([]))
+    sid = play(env, ["Maître Oren lève la main.\n" + CITE % "[]"])
+    assert narration_of(events(env, sid)[0]) == ["Maître Oren lève la main."]
+    assert reviews(env, sid)[0].verdict == "unavailable"

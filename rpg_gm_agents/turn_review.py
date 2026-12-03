@@ -32,18 +32,20 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session
 
 from rpg_gm_agents.errors import GMError
-from rpg_gm_agents.llm.budget import SessionBudget
+from rpg_gm_agents.llm.budget import SessionBudget, TurnBudget
 from rpg_gm_agents.llm.types import Message
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.safety import THEMES, _themes
 
-CITE_LINE = re.compile(r"(?:\n|^)[ \t`]*CITE[ \t]*(\{.*)\Z", re.S)
+# Début de la ligne de citations, même mal formée (« CITE: … », « **CITE** {…} ») : tout ce qui suit est retiré.
+CITE_LINE = re.compile(r"^[^\S\n]*[`*_>#-]*[^\S\n]*(?:CITE\b|[Cc]ite[^\S\n]*[:{])", re.M)
 REF = re.compile(r"(?:[a-z-]+:)?((?:npc|location|item)/[a-z0-9]+(?:[_-][a-z0-9]+)*)\Z")
 MAX_CITES = 30
 CAP_S = 0.3  # GF-19 : plafond de la relecture (étages 1 et 2), hors réécriture
 MEMORY_TTL_S = 30
 MEMORY_PAGES = 4  # search_memory : 50 par page ; au plus 200 PNJ et 200 faits par lecture
+MEMORY_SESSIONS = 256  # sessions gardées en cache
 REVIEW_ROLE = "safety"
 REFUSE = ("npc_dead", "npc_absent", "secret_unrevealed", "theme_line", "theme_veil_described")
 
@@ -79,14 +81,15 @@ def _refs(values, kind: str) -> list[str]:
 
 
 def split_citations(text: str) -> tuple[str, Citations | None]:
-    """Sépare la narration de sa ligne de citations ; ligne absente ou illisible : None (l'étage 1 n'a que le texte)."""
+    """Sépare la narration de sa ligne de citations, retirée même illisible (jamais montrée aux joueurs) ; ligne
+    absente ou illisible : None (l'étage 1 n'a que le texte)."""
     match = CITE_LINE.search(text or "")
     if match is None:
         return text, None
-    narration = text[: match.start()].rstrip()
-    raw = match.group(1).strip().rstrip("`").strip()
+    narration, rest = text[: match.start()].rstrip(), text[match.end():]
+    start, end = rest.find("{"), rest.rfind("}")
     try:
-        data = json.loads(raw)
+        data = json.loads(rest[start:end + 1]) if 0 <= start < end else None
     except ValueError:
         return narration, None
     if not isinstance(data, dict):
@@ -125,6 +128,19 @@ class Known:
 
 
 @dataclass
+class Facts:
+    """Faits en cours de lecture : à l'échéance, l'étage 1 se contente des sources déjà arrivées (`partial`)."""
+    task: asyncio.Task
+    partial: Known
+
+    async def get(self, timeout: float) -> Known:
+        try:
+            return await asyncio.wait_for(asyncio.shield(self.task), max(0.0, timeout))
+        except asyncio.TimeoutError:
+            return self.partial
+
+
+@dataclass
 class Problem:
     code: str  # REFUSE ou, pour l'étage 2, la question posée (npc_dead, npc_absent)
     ref: str = ""
@@ -143,7 +159,7 @@ class Problem:
 
 @dataclass
 class Verdict:
-    verdict: Literal["pass", "refused", "unsure"]
+    verdict: Literal["pass", "refused", "unsure", "unavailable"]
     stage: int = 1
     problems: list[Problem] = field(default_factory=list)
     unsure: list[Problem] = field(default_factory=list)
@@ -243,16 +259,18 @@ class TurnReviewer:
                            universe_ref=ctx.universe_ref, edition_id=ctx.edition_id, lang=ctx.lang,
                            request_id=ctx.request_id)
 
-    def prefetch(self, ctx: CallContext, overview: dict | None) -> asyncio.Task:
-        task = asyncio.create_task(self.known(ctx, overview))
+    def prefetch(self, ctx: CallContext, overview: dict | None) -> Facts:
+        partial = Known()
+        task = asyncio.create_task(self.known(ctx, overview, partial))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        return task
+        return Facts(task, partial)
 
-    async def known(self, ctx: CallContext, overview: dict | None) -> Known:
-        known, gm = Known(), self._gm(ctx)
+    async def known(self, ctx: CallContext, overview: dict | None, into: Known | None = None) -> Known:
+        """Chaque source complète `known` d'un bloc, sans attente au milieu : une source lente ne retient pas les autres."""
+        known, gm = into if into is not None else Known(), self._gm(ctx)
         await asyncio.gather(self._from_memory(gm, known), self._from_scene(gm, overview, known),
-                             self._from_table(ctx.session_id, known), self._from_limits(gm, overview, known),
+                             self._from_table(ctx.session_id, ctx.lang, known), self._from_limits(gm, overview, known),
                              return_exceptions=True)
         return known
 
@@ -264,17 +282,20 @@ class TurnReviewer:
         if hit is None or time.monotonic() - hit[0] > MEMORY_TTL_S:
             names: dict[str, str] = {}
             dead: set[str] = set()
-            for kind in ("npc", "fact"):
+
+            async def read(kind: str) -> list:
                 items: list = []
                 for offset in range(0, MEMORY_PAGES * 50, 50):
                     res = await self.registry.call(ENGINE, "search_memory", {"kind": kind, "limit": 50, "offset": offset},
                                                    gm)
                     if not res.ok or not isinstance(res.data, dict):
-                        return
+                        raise GMError("Campaign memory unavailable", reason="memory_unavailable")
                     page = res.data.get("items") or []
                     items += page
                     if len(page) < 50:
-                        break
+                        return items
+                return items
+            for kind, items in zip(("npc", "fact"), await asyncio.gather(read("npc"), read("fact"))):
                 for item in items:
                     ref = str(item.get("subject_ref") or "") if isinstance(item, dict) else ""
                     if not ref.startswith("codex:npc/") or item.get("removed"):
@@ -285,6 +306,9 @@ class TurnReviewer:
                     if kind == "fact" and str(item.get("key") or "").startswith("ai/npc_dead/"):
                         dead.add(ref)
             hit = (time.monotonic(), names, dead)
+            self._memory.pop(gm.session_id, None)
+            if len(self._memory) >= MEMORY_SESSIONS:
+                self._memory.pop(next(iter(self._memory)))
             self._memory[gm.session_id] = hit
         known.names.update({k: v for k, v in hit[1].items() if k not in known.names})
         known.dead |= hit[2]
@@ -306,25 +330,31 @@ class TurnReviewer:
             known.scene_refs |= set(scene.get("npc_ids") or []) | ({scene["location_id"]} if scene.get("location_id") else set())
         known.sources.append("scenario")
 
-    async def _from_table(self, session_id: str, known: Known) -> None:
-        """Jetons de PNJ sur la carte : publics = présents ; à 0 PV = morts (un PNJ n'a pas de jets contre la mort)."""
+    async def _from_table(self, session_id: str, lang: str, known: Known) -> None:
+        """Jetons de PNJ sur la carte : publics et debout = présents ; morts quand tous leurs jetons sont à 0 PV (plusieurs
+        jetons partagent l'id d'un même PNJ, ex. trois gobelins ; un PNJ n'a pas de jets contre la mort)."""
         if self.combat is None:
             return
         snapshot = await self.combat.snapshot(session_id)
         if snapshot is None:
             return
         from rpg_gm_agents.table_combat import display_name
+        up: set[str] = set()
+        down: set[str] = set()
         for token in snapshot.get("tokens") or []:
             ref = str(token.get("source_ref") or "") if isinstance(token, dict) else ""
             if not ref.startswith("codex:npc/"):
                 continue
             ref = ref.removeprefix("codex:")
-            known.names.setdefault(ref, display_name(token.get("name"), "fr") or ref)
+            known.names.setdefault(ref, display_name(token.get("name"), lang) or ref)
             hp = (token.get("rules") or {}).get("hit_points") if isinstance(token.get("rules"), dict) else None
             if isinstance(hp, dict) and hp.get("current") == 0:
-                known.dead.add(ref)
-            elif token.get("visibility") == "public":
+                down.add(ref)
+                continue
+            up.add(ref)
+            if token.get("visibility") == "public":
                 known.present.add(ref)
+        known.dead |= down - up
         known.sources.append("table")
 
     async def _from_limits(self, gm: CallContext, overview: dict | None, known: Known) -> None:
@@ -359,33 +389,44 @@ class TurnReviewer:
         found = await asyncio.gather(*(one(ref) for ref in refs[:MAX_CITES]))
         return {ref: value for ref, value in found if value is not None}
 
-    def tool_check(self, known: asyncio.Task | None):
-        """Avant `npc_speaks` : un PNJ mort ou absent ne parle pas (faits prêts seulement, jamais d'attente)."""
-        def check(name: str, args: dict[str, Any]) -> str | None:
-            if name != "npc_speaks" or known is None or not known.done() or known.cancelled() or known.exception():
+    def tool_check(self, facts: Facts | None):
+        """Avant `npc_speaks` (la réplique part aussitôt à la table) : un PNJ mort ou absent ne parle pas. Attend les faits
+        au plus le plafond de la relecture ; en panne : non vérifié."""
+        async def check(name: str, args: dict[str, Any]) -> str | None:
+            if name != "npc_speaks" or facts is None:
                 return None
-            facts, ref = known.result(), str(args.get("npc_id") or "").removeprefix("codex:")
-            if ref in facts.dead:
+            try:
+                known = await facts.get(self.cap_s)
+            except Exception:  # noqa: BLE001 - faits en panne : non vérifié, jamais bloquant
+                return None
+            ref = str(args.get("npc_id") or "").removeprefix("codex:")
+            if ref in known.dead:
                 return "npc_dead"
-            if ref.startswith("npc/") and facts.scene_known and ref not in facts.present:
+            if ref.startswith("npc/") and known.scene_known and ref not in known.present:
                 return "npc_absent"
             return None
         return check
 
     # --- la relecture ---
-    async def check(self, text: str, cites: Citations | None, ctx: CallContext, known_task: asyncio.Task | None,
-                    sb: SessionBudget, deadline: float) -> tuple[Verdict, asyncio.Task | None]:
-        """Étages 1 puis 2 avant `deadline` ; l'étage 2 qui dépasse est rendu en tâche (verdict `unsure`)."""
-        if known_task is None:
+    async def check(self, text: str, cites: Citations | None, ctx: CallContext, facts: Facts | None,
+                    budget: TurnBudget, deadline: float) -> tuple[Verdict, asyncio.Task | None]:
+        """Étages 1 puis 2 avant `deadline`, avec les faits arrivés à temps ; l'étage 2 qui dépasse est rendu en tâche
+        (verdict `unsure`). Aucune source lue : `unavailable`."""
+        if facts is None:
             return Verdict("pass", 0), None
-        known = await asyncio.wait_for(asyncio.shield(known_task), max(0.0, deadline - time.monotonic()))
+        known = await facts.get(deadline - time.monotonic())
+        if not known.sources:
+            return Verdict("unavailable", 0), None
         c = cites or Citations()
         refs = [r for r in dict.fromkeys((*c.npcs, *c.mentioned, *c.locations)) if r not in known.scene_refs]
-        revealed = await asyncio.wait_for(self.revealed(ctx, refs), max(0.0, deadline - time.monotonic()))
+        try:
+            revealed = await asyncio.wait_for(self.revealed(ctx, refs), max(0.0, deadline - time.monotonic()))
+        except asyncio.TimeoutError:  # vue joueur trop lente : secrets non vérifiés, le reste l'est
+            revealed = {}
         verdict = stage1(text, cites, known, revealed)
         if verdict.verdict != "unsure":
             return verdict, None
-        task = asyncio.create_task(self.stage2(text, verdict.unsure, sb))
+        task = asyncio.create_task(self.stage2(text, verdict.unsure, budget))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         try:
@@ -393,17 +434,17 @@ class TurnReviewer:
         except asyncio.TimeoutError:
             return verdict, task
 
-    async def stage2(self, text: str, unsure: list[Problem], sb: SessionBudget) -> Verdict:
-        """Petit modèle oui/non ; coût compté dans la session (même client, même fournisseur que le narrateur)."""
-        budget = sb.open_turn()
+    async def stage2(self, text: str, unsure: list[Problem], budget: TurnBudget) -> Verdict:
+        """Petit modèle oui/non ; budget du tour : modèles choisis pour la partie, autorisation et plafonds du tour et de la
+        session (même client, même fournisseur que le narrateur)."""
         out = await self.llm.structured(REVIEW_ROLE, stage2_messages(text, unsure[:20]), ReviewAnswers, budget,
                                         max_tokens=200, retries=0)
         yes = {a.question for a in out.answers if a.yes}
         problems = [p for i, p in enumerate(unsure[:20], 1) if i in yes]
         return Verdict("refused" if problems else "pass", 2, problems)
 
-    async def review(self, narration, rewrite, ctx: CallContext, known_task: asyncio.Task | None,
-                     sb: SessionBudget) -> Outcome:
+    async def review(self, narration, rewrite, ctx: CallContext, facts: Facts | None,
+                     budget: TurnBudget) -> Outcome:
         """GF-17 à GF-20 sur une narration prête à partir. `rewrite(reasons)` → Narration réécrite (une fois)."""
         t0 = time.monotonic()
         text, cites, attempts, total_ms = narration.text, narration.cites, 1, 0
@@ -411,14 +452,17 @@ class TurnReviewer:
         try:
             for attempt in (1, 2):
                 start = time.monotonic()
-                verdict, late = await self.check(text, cites, ctx, known_task, sb, start + self.cap_s)
+                verdict, late = await self.check(text, cites, ctx, facts, budget, start + self.cap_s)
                 total_ms += int((time.monotonic() - start) * 1000)
+                if verdict.verdict == "unavailable":
+                    return Outcome(text, cites, 0, "unavailable", total_ms, [], attempts)
                 stage, last = max(stage, verdict.stage), verdict
+                earlier = [p.code for p in first.problems] if attempt == 2 else []
                 if late is not None:
-                    return Outcome(text, cites, 2, "late", total_ms, [p.code for p in verdict.unsure], attempts, late)
+                    return Outcome(text, cites, 2, "late", total_ms, earlier + [p.code for p in verdict.unsure], attempts,
+                                   late)
                 if verdict.verdict != "refused":  # réécrit : les codes du premier refus restent au registre
-                    return Outcome(text, cites, stage, "pass" if attempt == 1 else "rewritten", total_ms,
-                                   [p.code for p in first.problems] if attempt == 2 else [], attempts)
+                    return Outcome(text, cites, stage, "pass" if attempt == 1 else "rewritten", total_ms, earlier, attempts)
                 first = verdict
                 if attempt == 2:
                     break
