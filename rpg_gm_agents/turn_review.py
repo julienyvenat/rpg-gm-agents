@@ -339,9 +339,11 @@ class TurnReviewer:
     async def _from_table(self, session_id: str, lang: str, known: Known) -> None:
         """Jetons de PNJ sur la carte : publics et debout = présents ; morts quand tous leurs jetons sont à 0 PV (plusieurs
         jetons partagent l'id d'un même PNJ, ex. trois gobelins ; un PNJ n'a pas de jets contre la mort)."""
-        snapshot = await self.combat.snapshot(session_id) if self.combat is not None else None
-        if snapshot is None:  # pas de carte : aucun jeton à attendre
+        if self.combat is None or not self.combat.linked(session_id):  # pas de carte : aucun jeton à attendre
             known.sources.append("table")
+            return
+        snapshot = await self.combat.snapshot(session_id)
+        if snapshot is None:  # table liée mais illisible : carte inconnue, présence non vérifiée
             return
         from rpg_gm_agents.table_combat import display_name
         up: set[str] = set()

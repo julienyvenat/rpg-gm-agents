@@ -129,8 +129,16 @@ class Combat:
     def __init__(self, tokens):
         self.tokens = tokens
 
+    def linked(self, session_id):
+        return True
+
     async def snapshot(self, session_id):
         return {"tokens": self.tokens, "version": 1}
+
+
+class DownCombat(Combat):
+    async def snapshot(self, session_id):  # table liée mais en erreur : TableCombat rend None
+        return None
 
 
 class Memory:
@@ -254,6 +262,14 @@ def test_a_late_table_never_makes_a_npc_on_the_map_absent():
         return verdict, speaks
     verdict, speaks = asyncio.run(run())
     assert verdict.verdict == "pass" and speaks is None  # scène connue, carte pas encore lue : absence non vérifiée
+
+
+def test_a_table_in_error_is_not_an_empty_map():
+    rev, _ = reviewer()
+    rev.combat = DownCombat([])
+    known = asyncio.run(rev.known(CTX, OVERVIEW))
+    assert "table" not in known.sources and not known.presence_checked
+    assert stage1("Varn surgit.", Citations(npcs=["npc/varn"]), known, {}).verdict == "pass"
 
 
 def test_a_slow_player_view_skips_only_the_secret_check():
