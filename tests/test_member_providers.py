@@ -24,6 +24,7 @@ from rpg_gm_agents.llm.factory import make_provider
 from rpg_gm_agents.llm.fake import FakeProvider
 from rpg_gm_agents.llm.members import MARGIN, MEMBER_PRICES, HubProviders, MemberRouter, member_provider
 from rpg_gm_agents.llm.types import LLMResponse, Message, Usage
+from rpg_gm_agents.logging_utils import LOGGER_NAME
 from rpg_gm_agents.table_dice import TableLink
 
 KEY = "sk-or-v1-SECRET-member-key-Ab12"
@@ -32,6 +33,23 @@ TABLE = "11111111-1111-4111-8111-111111111111"
 HUB_SESSION = "session/" + TABLE
 ALICE = "user/22222222-2222-4222-8222-222222222222"
 MODEL = "anthropic/claude-haiku-5.5"
+
+
+@pytest.fixture
+def logs():
+    """Tous les enregistrements du journal de gm-agents, champs compris (le flux stderr dépend de l'ordre des tests)."""
+    records = []
+
+    class Recorder(logging.Handler):
+        def emit(self, record):
+            records.append(json.dumps(record.__dict__, default=str, ensure_ascii=False))
+    handler, logger = Recorder(logging.DEBUG), logging.getLogger(LOGGER_NAME)
+    level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
+    yield records
+    logger.removeHandler(handler)
+    logger.setLevel(level)
 
 
 class Tokens:
@@ -138,7 +156,7 @@ def say(llm, budget, text="J'ouvre la porte."):
     return asyncio.run(llm.complete("narrator", [Message("system", "Tu es le narrateur."), Message("user", text)], budget))
 
 
-def test_the_game_runs_with_the_designated_members_key_and_its_cost_is_reconciled(caplog, capfd):
+def test_the_game_runs_with_the_designated_members_key_and_its_cost_is_reconciled(caplog, capfd, logs):
     caplog.set_level(logging.DEBUG)
     engine, llm, hub, member, server, turn, _ = setup()
     llm.on_call = CostLedger(engine, "service")
@@ -163,7 +181,7 @@ def test_the_game_runs_with_the_designated_members_key_and_its_cost_is_reconcile
     # Ligne de suivi propre aux clés des membres : jamais comptée dans le crédit Claude API de la plateforme.
     assert row.provider == "member-openrouter" and row.model == MODEL
     out = capfd.readouterr()
-    assert all(KEY not in text and KEY[-12:] not in text for text in (caplog.text, out.out, out.err))
+    assert all(KEY not in text and KEY[-12:] not in text for text in (caplog.text, out.out, out.err, *logs))
     assert KEY not in json.dumps([body for _, body in hub.requests])
 
 
@@ -194,7 +212,7 @@ def test_cap_reached_is_refused_before_the_call():
     assert member.keys == [] and member.requests == [] and hub.reserved == {}
 
 
-def test_a_failed_reconciliation_never_breaks_the_turn_and_the_estimate_stays_counted(caplog, capfd):
+def test_a_failed_reconciliation_never_breaks_the_turn_and_the_estimate_stays_counted(caplog, logs):
     cipher = Fernet(Fernet.generate_key())
     hub = FakeHub(cipher)
 
@@ -206,8 +224,8 @@ def test_a_failed_reconciliation_never_breaks_the_turn_and_the_estimate_stays_co
     engine, llm, hub, member, server, turn, _ = setup(hub, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
     assert say(llm, turn()).content == "La porte grince."
     assert len(hub.reserved) == 1 and hub.settled == {}
-    err = capfd.readouterr().err
-    assert "llm.member.settle_failed" in err and KEY not in err and KEY not in caplog.text
+    assert any("llm.member.settle_failed" in r for r in logs)
+    assert all(KEY not in r for r in logs) and KEY not in caplog.text
 
 
 def test_a_provider_refusal_after_a_response_settles_its_billed_cost():
