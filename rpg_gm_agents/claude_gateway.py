@@ -284,6 +284,11 @@ def _play() -> list[GatewayTool]:
 
 
 _TOKEN = {"type": "string", "minLength": 1, "maxLength": 200}
+_DEFEATED = {"type": "array", "minItems": 1, "maxItems": 100, "items": {
+    "type": "object", "additionalProperties": False,
+    "properties": {"monster": {"type": "string", "pattern": r"^monster/[a-z0-9]+(?:-[a-z0-9]+)*$", "maxLength": 120},
+                   "cr": {"type": "string", "pattern": r"^(0|1/8|1/4|1/2|[1-9]|[12][0-9]|30)$"},
+                   "count": {"type": "integer", "minimum": 1, "maximum": 100}}}}
 _ZONE = {"type": "string", "minLength": 1, "maxLength": 64}
 
 
@@ -331,13 +336,28 @@ def _fight() -> list[GatewayTool]:
         GatewayTool("gm_combat", "gm", f"{LEAD} Mener le combat : action start (token_ids = pions qui y prennent part ; la table "
                     "tire l'initiative), next (from_token_id = pion dont le tour se termine, combat.active_token_id de "
                     "gm_current_state) ou end. Passez d'abord la table en mode combat (gm_set_mode). applied=false : rien à "
-                    "faire (combat déjà lancé ou fini, tour déjà passé), la table est inchangée.",
+                    "faire (combat déjà lancé ou fini, tour déjà passé), la table est inchangée. À la fin (end), defeated = "
+                    "créatures vaincues ou neutralisées ({monster: 'monster/<slug>' de rpg-rules, ou cr, count}) : leur XP est "
+                    "calculée par le moteur de règles et partagée par le groupe (campagne en XP), réponse xp.",
                     {"action": {"type": "string", "enum": ["start", "next", "end"]},
                      "token_ids": {"type": "array", "items": _TOKEN, "minItems": 1, "maxItems": 200},
-                     "from_token_id": _TOKEN}, ("action",)),
+                     "from_token_id": _TOKEN, "defeated": _DEFEATED,
+                     "reason": {"type": "string", "minLength": 1, "maxLength": 300}}, ("action",)),
     ]
 TOOLS: tuple[GatewayTool, ...] = (
     *_lore("gm_", "gm", GM), *_rules("gm_", "gm", GM),
+    # XP et montée de niveau (XP-4, XP-7) : le Claude MJ lit la progression et propose les jalons atteints du scénario ;
+    # le MJ humain de la campagne les valide dans rpg-characters. L'XP des combats part avec gm_combat end.
+    GatewayTool("gm_progression", "gm", f"{GM} Progression du groupe : mode XP ou jalons, XP et montée de niveau en attente de "
+                "chaque personnage, journal des attributions.", {}, (), "get_campaign_progression"),
+    GatewayTool("gm_propose_milestone", "gm", f"{GM} Campagne en jalons : proposer un jalon atteint (fin de chapitre, objectif "
+                "du scénario ; milestone_ref = codex:scenario/<slug>#<id> lu dans le scénario). Le MJ humain le valide ; une "
+                "campagne sans MJ humain le valide aussitôt. Une même proposition renvoyée n'est comptée qu'une fois.",
+                {"title": {"type": "string", "minLength": 1, "maxLength": 200},
+                 "reason": {"type": "string", "maxLength": 300},
+                 "milestone_ref": {"type": "string", "pattern": r"^codex:scenario/[a-z0-9]+(?:[-_][a-z0-9]+)*(?:#[a-z0-9]+(?:[-_][a-z0-9]+)*)?$",
+                                   "maxLength": 200}}, ("title",), "award_milestone",
+                lambda a: a | {"operation_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "claude-milestone:" + json.dumps(a, sort_keys=True)))}),
     GatewayTool("gm_get_character", "gm", f"{GM} Lire la fiche d'un personnage joueur de la campagne (characters:character/<id> "
                 "rendu par list_my_campaigns).", {"character_ref": _S}, ("character_ref",), "get_character",
                 lambda a: {"ident": _character_id(a.pop("character_ref"))} | a),
@@ -584,11 +604,38 @@ class ClaudeGateway:
             jsonschema.validate(arguments, schema)
         except jsonschema.ValidationError:
             return "validation_error", refusal_payload("validation_error", rid)
+        defeated = arguments.pop("defeated", None) if tool.name == "gm_combat" else None
+        reason = arguments.pop("reason", None) if tool.name == "gm_combat" else None
+        if defeated is not None and arguments["action"] != "end":
+            return "validation_error", refusal_payload("validation_error", rid)
         try:
             data = await PLAY[tool.name](self.play, ctx, arguments)
         except PlayRefused as refusal:
             return refusal.reason, refusal_payload(refusal.reason, rid)
+        if defeated and data.get("applied"):
+            data = data | {"xp": await self.combat_xp(ctx, defeated, reason, data, rid)}
         return "ok", data | {"request_id": rid}
+
+    async def combat_xp(self, ctx: PlayContext, defeated: list[dict[str, Any]], reason: str | None, ended: dict[str, Any],
+                        rid: str) -> dict[str, Any]:
+        """XP-4 : à la fin d'un combat mené par le Claude principal, l'XP des créatures vaincues est attribuée aussitôt.
+
+        rpg-rules la calcule, rpg-characters la partage (absents selon la campagne) et la note au journal. L'opération dérive
+        de la fin de combat appliquée (version de table) : une réponse perdue puis rejouée ne paie pas deux fois. Un refus
+        (campagne en jalons, service indisponible) est rendu à Claude sans annuler la fin du combat."""
+        session = await self.play.session(ctx)
+        body = {"operation_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"claude-combat-xp:{ctx.campaign_ref}:{session}:"
+                                                                   f"{ended.get('version')}:{ended.get('operation_id')}")),
+                "source": "encounter", "reason": reason or ("Combat remporté" if ctx.lang == "fr" else "Combat won"),
+                "creatures": [{"count": 1} | creature for creature in defeated]}
+        if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", session or ""):
+            body["session_ref"] = "session/" + session
+        context = CallContext(view="gm", campaign_ref=ctx.campaign_ref, lang=ctx.lang, request_id=rid)
+        res = await self.registry.call(REGISTRY_ROLE["gm"], "award_xp", body, context)
+        if not res.ok:
+            return {"awarded": False, "code": res.error_code or "upstream_error"}
+        return {"awarded": True, "total": res.data.get("total"), "share": res.data.get("share"),
+                "recipients": len(res.data.get("recipients") or [])}
 
 
 def create_gateway(env: Mapping[str, str], services) -> ClaudeGateway | None:

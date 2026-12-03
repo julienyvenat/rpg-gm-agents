@@ -20,6 +20,8 @@ dans `rpg-table/docs/claude-gm.md`.
 | `gm_pose_condition`, `gm_remove_condition` | `get_table_state` + `pose_condition` / `remove_condition` | États sur les pions ; la table tire la sauvegarde (CM-4, YVE-73) |
 | `gm_place_zone`, `gm_apply_zone`, `gm_end_zone`, `gm_reveal_zone` | `place_zone`, `apply_zone` (versionné), `end_zone`, `reveal_zone` | Zones d'effet et pièges cachés (CM-4, YVE-73) |
 | `gm_combat` | `get_table_state` + `start_combat` / `next_turn` / `end_combat` | Combat : initiative tirée par la table, fin du tour de `from_token_id`, fin (CM-4, YVE-73) |
+| `gm_progression` | characters `get_campaign_progression` | XP, montée en attente et journal des attributions du groupe (XP-7) |
+| `gm_propose_milestone` | characters `award_milestone` | Jalon atteint proposé au MJ humain (validé aussitôt sans MJ humain) ; opération dérivée de la proposition (XP-4) |
 
 Les outils d'états, de zones et de combat manquaient au CM-4 : la recette du lot 7 l'a relevé (YVE-73). Ce sont les
 outils MJ de la table, ceux du MJ IA interne, au MJ principal seul. Claude ne fournit jamais de dés (ni `dice`, ni
@@ -120,3 +122,17 @@ lue. Deux tours de suite sont donc deux commandes, et un tour rejoué après une
   rafale ; il lance aussitôt une table confiée ; sa configuration est privée ; il refuse de tourner sans jeton ni HTTPS.
 - La chaîne réelle (passerelle → table → hub) est testée dans `rpg-table/tests/test_claude_gm_gateway_real.py`, et pour
   YVE-72 dans `rpg-table/tests/test_claude_relief_gateway_real.py`.
+
+## XP et montée de niveau (CDC XP, lot 1, XP-4)
+
+`gm_combat` avec `action: end` accepte `defeated` (créatures vaincues : `monster` = `monster/<slug>` de rpg-rules,
+ou `cr`, et `count`) et `reason`. Quand la fin du combat est appliquée, la passerelle appelle aussitôt l'outil
+`award_xp` de rpg-characters avec le jeton de service (`source: encounter`, campagne injectée, `session_ref` de la
+table confiée). rpg-rules calcule l'XP, rpg-characters la partage entre les personnages de la campagne (absents
+compris sauf réglage contraire) et la note au journal. L'`operation_id` dérive de la fin de combat appliquée : une
+fin rejouée (`applied: false`) n'attribue rien. La réponse porte `xp` (`awarded`, `total`, `share`, `recipients`) ou
+le refus (`progression_mode` pour une campagne en jalons) sans annuler la fin du combat.
+
+Le pipeline arbitre/narrateur du MJ IA intégré ne termine pas encore les combats (voir `table-combat.md`) ;
+les outils `award_xp`, `award_milestone` et `get_campaign_progression` sont au catalogue (`ENGINE`, `claude_gm`)
+pour qu'il les appelle quand cette fin de combat sera spécifiée.
