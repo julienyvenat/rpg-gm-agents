@@ -241,6 +241,21 @@ def test_a_slow_source_does_not_disable_the_other_checks():
     assert verdict.verdict == "refused" and [p.code for p in verdict.problems] == ["npc_dead"]  # mémoire arrivée à temps
 
 
+def test_a_late_table_never_makes_a_npc_on_the_map_absent():
+    rev, _ = reviewer(cap=0.2)
+    rev.combat = SlowCombat([])
+
+    async def run():
+        facts = rev.prefetch(CTX, OVERVIEW)
+        verdict, _ = await rev.check("Varn surgit.", Citations(npcs=["npc/varn"]), CTX, facts, None,
+                                     time.monotonic() + 0.2)
+        speaks = await rev.tool_check(facts)("npc_speaks", {"npc_id": "npc/varn"})
+        facts.task.cancel()
+        return verdict, speaks
+    verdict, speaks = asyncio.run(run())
+    assert verdict.verdict == "pass" and speaks is None  # scène connue, carte pas encore lue : absence non vérifiée
+
+
 def test_a_slow_player_view_skips_only_the_secret_check():
     rev, _ = reviewer(cap=0.2)
 

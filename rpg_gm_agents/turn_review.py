@@ -126,6 +126,12 @@ class Known:
     veils: set[str] = field(default_factory=set)
     sources: list[str] = field(default_factory=list)  # sources lisibles : memory, scenario, table, limits
 
+    @property
+    def presence_checked(self) -> bool:
+        """Absence vérifiable : scène en cours connue et jetons de la table lus (sinon un PNJ posé sur la carte
+        paraîtrait absent quand la table répond en retard)."""
+        return self.scene_known and "table" in self.sources
+
 
 @dataclass
 class Facts:
@@ -173,7 +179,7 @@ def stage1(text: str, cites: Citations | None, known: Known, revealed: dict[str,
         name = known.names.get(ref, "")
         if ref in known.dead:
             problems.append(Problem("npc_dead", ref, name))
-        elif known.scene_known and ref not in known.present:
+        elif known.presence_checked and ref not in known.present:
             problems.append(Problem("npc_absent", ref, name))
     for ref in (*c.npcs, *c.mentioned, *c.locations):
         if revealed.get(ref) is False and ref not in known.scene_refs:
@@ -190,7 +196,7 @@ def stage1(text: str, cites: Citations | None, known: Known, revealed: dict[str,
             continue
         if ref in known.dead:
             unsure.append(Problem("npc_dead", ref, name))
-        elif known.scene_known and ref not in known.present:
+        elif known.presence_checked and ref not in known.present:
             unsure.append(Problem("npc_absent", ref, name))
     return Verdict("unsure", 1, [], unsure) if unsure else Verdict("pass", 1)
 
@@ -333,10 +339,9 @@ class TurnReviewer:
     async def _from_table(self, session_id: str, lang: str, known: Known) -> None:
         """Jetons de PNJ sur la carte : publics et debout = présents ; morts quand tous leurs jetons sont à 0 PV (plusieurs
         jetons partagent l'id d'un même PNJ, ex. trois gobelins ; un PNJ n'a pas de jets contre la mort)."""
-        if self.combat is None:
-            return
-        snapshot = await self.combat.snapshot(session_id)
-        if snapshot is None:
+        snapshot = await self.combat.snapshot(session_id) if self.combat is not None else None
+        if snapshot is None:  # pas de carte : aucun jeton à attendre
+            known.sources.append("table")
             return
         from rpg_gm_agents.table_combat import display_name
         up: set[str] = set()
@@ -402,7 +407,7 @@ class TurnReviewer:
             ref = str(args.get("npc_id") or "").removeprefix("codex:")
             if ref in known.dead:
                 return "npc_dead"
-            if ref.startswith("npc/") and known.scene_known and ref not in known.present:
+            if ref.startswith("npc/") and known.presence_checked and ref not in known.present:
                 return "npc_absent"
             return None
         return check
