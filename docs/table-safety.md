@@ -22,8 +22,13 @@ et textes libres de tous les membres actifs, **regroupés sans nom ni compte**. 
   Claude MJ tourne dans le compte d'un membre, souvent l'hôte, qui lit ses résultats d'outils, et une limite écrite
   par un joueur ne doit jamais lui parvenir. Limite connue : les lignes en texte libre ne sont donc respectées que
   par le MJ IA intégré.
-- Limite connue : le contenu préparé en amont (narrations, répliques, textes d'attente) est rédigé avant la partie
-  sans les limites de la table ; le narrateur, lui, les applique à chaque tour.
+- Contenu préparé en amont (narrations, images, musique, répliques, textes d'attente) : il suit les traitements du
+  créateur (thème du scénario voilé ou retiré, bloc `treatments` du prompt de préparation). Ces traitements entrent
+  dans l'empreinte de chaque partie de la scène, seulement quand un thème est voilé ou retiré : l'adaptation faite
+  après un avertissement au lancement reprépare tout le contenu non corrigé à la main de la scène. Il est rédigé avant
+  la partie sans les limites des joueurs : les outils `launch_prepared_scene` et `play_prepared_content` rappellent au
+  narrateur que les limites de la table l'emportent (lire le contenu préparé, ne pas jouer ce qui heurte une ligne ou
+  décrit un voile, raconter soi-même).
 
 ## Thèmes sensibles proposés par la préparation (GF-5)
 

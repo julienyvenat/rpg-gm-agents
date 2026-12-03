@@ -148,10 +148,13 @@ def register_scene_tools(registry, scenes):
          _obj({'scene_id': {'type': 'string', 'description': 'scene/<slug>; default: the current scene'}}, []), listing),
         ('launch_prepared_scene', 'local:prepared_launch',
          "The players reach a planned scene: the table plays its prepared narration, image and music at once (no "
-         "generation). Then narrate briefly what is new, without repeating the prepared narration.",
+         "generation). Then narrate briefly what is new, without repeating the prepared narration. TABLE LIMITS win over "
+         "prepared content: when the table has limits, read the scene with list_prepared_content first; if its "
+         "narration shows a line or describes a veiled theme, do not launch it and narrate the scene yourself.",
          _obj({'scene_id': {'type': 'string'}}, ['scene_id']), launch),
         ('play_prepared_content', 'local:prepared_play',
-         "Play one prepared element (an NPC line, a narration, an image or the music) of the current scene; never rewrite it.",
+         "Play one prepared element (an NPC line, a narration, an image or the music) of the current scene; never rewrite it. TABLE "
+         "LIMITS win: never play an element that shows a line or describes a veiled theme.",
          _obj({'element_id': {'type': 'string', 'description': 'prepared/<slug> from list_prepared_content'}}, ['element_id']), play),
         ('add_live_content', 'local:prepared_live',
          "Add live a short narration or a line of an NPC present when nothing prepared fits; it is kept in the universe.",

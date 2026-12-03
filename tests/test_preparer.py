@@ -350,3 +350,27 @@ def test_preparation_proposes_the_scenario_sensitive_themes_until_the_scenario_d
     assert provider.requests and all("sensitive_themes" not in r.messages[-1].content.split("<requested>")[1]
                                      for r in provider.requests)
     assert codex.entities["scenario/light"]["data"]["sensitive_themes"] == [{"theme": "torture", "treatment": "veil"}]
+
+
+def test_creator_treatments_reprepare_every_part_of_the_scene_and_reach_the_model():
+    """Garde-fous GF-5/GF-6 : le créateur voile ou retire un thème après un avertissement au lancement ; tout le contenu
+    déjà préparé de la scène est repréparé avec ces traitements. Sans voile ni retrait, rien ne change."""
+    def material(themes=None):
+        scenario = entity("scenario/light", "Le phare", "Le gardien torture.")
+        if themes is not None:
+            scenario["data"]["sensitive_themes"] = themes
+        return {"universe": {"name": "Côte", "description": "Brumes"}, "scenario": scenario,
+                "act": entity("act/one", "Acte", "x"), "scene": entity("scene/dock", "Quai", "x", objective={"fr": "y"}),
+                "location": None, "npcs": [entity("npc/mara", "Mara", "x")], "elements": []}
+
+    base = {part.name: part.source_hash for part in plan(material(), "fr")}
+    assert base == {part.name: part.source_hash for part in plan(material([{"theme": "torture", "treatment": "normal"}]), "fr")}
+    veiled = {part.name: part.source_hash for part in plan(material([{"theme": "torture", "treatment": "veil"}]), "fr")}
+    assert set(veiled) == set(base) and all(veiled[name] != base[name] for name in base)
+    prepared = [{"kind": part.kind, "key": key[0], "source_hash": part.source_hash, "status": "ready"}
+                for part in plan(material(), "fr") for key in part.keys]
+    todo, _ = touched(plan(material([{"theme": "torture", "treatment": "removed"}]), "fr"), prepared)
+    assert {part.name for part in todo} == set(base)
+    prompt = material_prompt(material([{"theme": "torture", "treatment": "removed"}]), todo)
+    assert '<treatments>[{"theme": "torture", "treatment": "removed"}]</treatments>' in prompt
+    assert "<treatments>" not in material_prompt(material(), todo)

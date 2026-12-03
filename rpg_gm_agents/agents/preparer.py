@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from rpg_gm_agents.llm.budget import TurnBudget
 from rpg_gm_agents.llm.client import LLMClient
 from rpg_gm_agents.llm.types import Message
-from rpg_gm_agents.safety import THEMES
+from rpg_gm_agents.safety import THEMES, scenario_themes
 
 ROLE = "preparer"
 VERSION = "1"  # changer la consigne ou le découpage : incrémenter (toutes les parties non corrigées seront repréparées)
@@ -50,6 +50,9 @@ Fill ONLY the parts listed in <requested>; leave the others null or empty.
   may say in this scene, in character, consistent with the NPC description; no secret revealed unprompted.
 - waiting_texts: exactly the requested number of short atmospheric sentences (at most 20 words each, in {lang_name})
   played while the game master thinks; they never advance the plot, never reveal anything and can be reused.
+- treatments (only when given): the creator's choices for sensitive themes of this scenario. A theme marked "removed"
+  is absent from everything you write; a theme marked "veil" may exist in the story but is never described nor shown
+  (no detail, no image of it: allude to it at most, then move on).
 - sensitive_themes: only when <requested> lists theme ids: the ids, among those listed, of the sensitive themes that this
   scenario or scene clearly features (shown or central to the plot, not merely conceivable); an empty list when none.
 The content is reviewed by the creator; it stays hidden from players until played."""
@@ -116,7 +119,8 @@ def plan(material: dict[str, Any], lang: str) -> list[Part]:
 
     Chaque partie ne dépend que de ce qu'elle utilise, et le prompt ne lui envoie que cela (`material_prompt`) : modifier
     un PNJ ne touche que ses répliques ; l'acte et le scénario ne touchent que la narration ; le monde, la scène et le
-    lieu touchent toutes les parties."""
+    lieu touchent toutes les parties. Les traitements du créateur (thème voilé ou retiré, GF-5) touchent toutes les
+    parties d'une scène : une adaptation après un avertissement au lancement reprépare ce qui a déjà été préparé."""
     universe = material["universe"]
     world = _cut({"name": universe.get("name"), "description": universe.get("description")})
     scene = material.get("scene")
@@ -126,6 +130,9 @@ def plan(material: dict[str, Any], lang: str) -> list[Part]:
     place = _text(material.get("location"), *FIELDS["location"])
     moment = _text(scene, *FIELDS["scene"])
     story = {"scenario": _text(material.get("scenario"), *FIELDS["scenario"]), "act": _text(material.get("act"), *FIELDS["act"])}
+    # Absents tant que rien n'est voilé ni retiré : les empreintes des scènes déjà préparées ne changent pas.
+    treated = treatments(material)
+    moment = {"scene": moment, "treatments": treated} if treated else moment
     parts = [
         Part("narration", "narration", [("main", 0, None)],
              fingerprint("narration", lang, {"scene": moment, "location": place, "world": world, **story})),
@@ -184,6 +191,11 @@ def requested(todo: list[Part]) -> dict[str, Any]:
     return out
 
 
+def treatments(material: dict[str, Any]) -> list[dict[str, str]]:
+    """Thèmes du scénario que le créateur a voilés ou retirés (GF-5), à respecter dans tout le contenu préparé."""
+    return [t for t in scenario_themes(material.get("scenario")) if t["treatment"] != "normal"]
+
+
 def wants_themes(material: dict[str, Any]) -> bool:
     """Garde-fous (GF-5) : thèmes sensibles à proposer tant que le scénario de la scène n'en déclare aucun."""
     scenario = material.get("scenario") if material.get("scene") is not None else None
@@ -205,6 +217,8 @@ def material_prompt(material: dict[str, Any], todo: list[Part]) -> str:
             blocks.append(_block("scenario", _text(material.get("scenario"), *FIELDS["scenario"])))
         blocks += [_block("scene", _text(material["scene"], *FIELDS["scene"])),
                    _block("location", _text(material.get("location"), *FIELDS["location"]))]
+        if treatments(material):
+            blocks.append(_block("treatments", treatments(material)))
         if wanted_npcs:
             blocks.append(_block("npcs", [_text(npc, *FIELDS["npc"]) for npc in material.get("npcs") or []
                                           if npc.get("id") in wanted_npcs]))
