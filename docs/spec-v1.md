@@ -300,8 +300,8 @@ au MJ, jamais appliquée automatiquement en v1.
 
 ## 10. Budget et configuration
 
-Variables : `LLM_PROVIDER` (`openrouter|openai|gemini|anthropic|fake` ; `anthropic` = Claude API direct, tests et
-préprod seulement, voir `docs/claude-api.md`),
+Variables : `LLM_PROVIDER` (`openrouter|openai|gemini|anthropic|fake|none` ; `anthropic` = Claude API direct, tests et
+préprod seulement, voir `docs/claude-api.md` ; `none` = aucun fournisseur du serveur, voir `docs/member-providers.md`),
 `<PROVIDER>_API_KEY`, `MODEL_ROUTER`, `MODEL_ARBITER`, `MODEL_NARRATOR`,
 `MODEL_DIRECTOR`, `MODEL_ARCHITECT`, `MAX_TOKENS_PER_TURN` (défaut 60000),
 `MAX_TOKENS_PER_SESSION` (1500000, voir `docs/budget.md`), `MAX_COST_EUR_PER_TURN` (0,10),
@@ -320,6 +320,9 @@ Suivi des coûts : chaque appel facturé d'un vrai fournisseur est consigné dan
 dont cache, coût) ; `rpg-gm-agents costs` affiche le tableau du mois et le reste du budget (`docs/claude-api.md`).
 Prix par modèle : table de tarifs configurable ; coût inconnu → refus
 (cohérent avec media).
+
+Partie dont l'hôte a choisi le fournisseur au hub : le MJ IA appelle le modèle avec la clé du membre désigné et accepté,
+après réservation sous ses plafonds au hub (`docs/member-providers.md`, `GM_AGENTS_PROVIDER_KEY_FILE`).
 
 ## 11. Phases (tâches)
 

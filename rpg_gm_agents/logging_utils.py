@@ -46,6 +46,7 @@ MESSAGES = {
     "llm.guard.failed": "Claude API caps could not be checked; the reactive fake provider answers",
     "llm.budget.alert": "Claude API monthly budget alert threshold reached",
     "llm.budget.alert_failed": "Claude API budget alert could not be recorded or delivered; retried later",
+    "llm.member.settle_failed": "Member provider usage could not be reported to the hub; its estimate stays counted",
 }
 LIBRARY_EVENT, LIBRARY_MESSAGE = "library_event", "Library event"
 
