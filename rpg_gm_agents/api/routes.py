@@ -18,6 +18,7 @@ from rpg_gm_agents.agents.architect import WorldDraft
 from rpg_gm_agents.architect_service import ArchitectService
 from rpg_gm_agents.consult import ConsultService
 from rpg_gm_agents.db import GameSession, MediaRequest, Turn, utcnow
+from rpg_gm_agents.demo import remember as remember_demo
 from rpg_gm_agents.errors import Conflict, Forbidden, GMError, NotFound, UpstreamUnavailable, ValidationFailed
 from rpg_gm_agents.mcp_clients.tokens import unverified_claims
 from rpg_gm_agents.logging_utils import log_event
@@ -237,6 +238,7 @@ def build_router(svc: Services) -> APIRouter:
         link=bridge.link(game.id)
         authority=await bridge.authorize(p,link.table_session_id,subject_sub,**kwargs)
         bridge.verify_binding(game,authority)
+        remember_demo(svc.engine,authority.context)  # partie de démo du hub (CDC Parcours, lot 4)
         return authority
 
     async def create_delegated(body,p):
@@ -255,6 +257,7 @@ def build_router(svc: Services) -> APIRouter:
                     raise Conflict('Creation operation changed')
                 return output(load(receipt.session_id))
         context=authority.context
+        remember_demo(svc.engine,context)
         if (body.campaign_ref!=context['campaign_ref'] or body.universe_ref!=normalize_universe_ref(context['universe_ref'])
                 or body.edition_id!=context['edition_id'] or set(body.character_refs)!=set(authority.owners)
                 or len(body.character_refs)!=len(set(body.character_refs))):

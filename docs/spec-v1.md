@@ -316,6 +316,14 @@ texte du joueur contient « ? » ; arbitre non mécanique ; monteur de scène �
 d'exemple complet du banc, titre du lore repris de la consigne ; tout autre schéma → instance minimale valide), jamais d'appel d'outil, modèle `fake-reactive`, coût nul. Les tests unitaires et le banc
 gardent le `FakeProvider` scriptable ; le harnais l'utilise si le script fournit `llm`, le réactif sinon.
 
+**Mode démo** (CDC « Parcours jusqu'à la première séance », lot 4 ; PRS-7, exception à FIP-4) : la partie de démo du hub
+se joue toujours avec le faux fournisseur réactif, sans clé, **en production comme ailleurs**. Seul le hub la désigne :
+`demo: true` dans le contexte de séance (`GET /api/v1/sessions/{id}/context`, lu avec le jeton machine à chaque garde).
+gm-agents retient la campagne (`demo_campaign`, `rpg_gm_agents/demo.py`) pour les appels qui jouent hors d'un tour
+(médias, mémoire de campagne), et le drapeau n'est jamais retiré. En production, le faux fournisseur ne sert **aucune autre
+partie** : `LLM_PROVIDER=fake` reste refusé au démarrage, et un appel qui l'atteindrait hors démo est refusé
+(`fake_in_production`). Seule exception : la bascule du crédit Claude API de la préprod (`docs/claude-api.md`).
+
 Suivi des coûts : chaque appel facturé d'un vrai fournisseur est consigné dans `llm_cost` (test, agent, modèle, jetons
 dont cache, coût) ; `rpg-gm-agents costs` affiche le tableau du mois et le reste du budget (`docs/claude-api.md`).
 Prix par modèle : table de tarifs configurable ; coût inconnu → refus

@@ -110,7 +110,10 @@ class LLMClient:
         self.settings.validate_free_only()
         if budget.authorize:
             await budget.authorize()
-        route = None if fallback or self.router is None else await self.router.route(budget.session.session_id)
+        demo = budget.session.demo
+        # Partie de démo du hub : toujours le faux fournisseur réactif, sans clé ni membre désigné (PRS-7). En production,
+        # c'est la seule partie qu'il sert, avec la bascule du crédit Claude API de la préprod (llm/guard.py).
+        route = None if fallback or demo or self.router is None else await self.router.route(budget.session.session_id)
         if route is not None:
             # Partie d'un membre : le modèle choisi par l'hôte pour tous les rôles (FIP-5), jamais de faux fournisseur.
             # Son argent est protégé par ses plafonds au hub (en dollars) : le budget du tour ne garde que les jetons.
@@ -123,7 +126,9 @@ class LLMClient:
                 # The selection may have been withdrawn since this operation started. Fail closed; never fallback.
                 from rpg_gm_agents.model_selection import validate_selection
                 validate_selection(self.settings, model)
-            provider = self._fallback_provider() if fallback else self.provider
+            provider = self._fallback_provider() if fallback or demo else self.provider
+            if provider.name == "fake" and not (demo or fallback) and self.settings.env == "production":
+                raise LLMUnavailable("The fake provider only plays the demo in production", reason="fake_in_production")
             guard = self.guard if not fallback and provider.name == "anthropic" else None
             price = self._price(model, provider)
         schema = response_model.model_json_schema() if response_model else None
