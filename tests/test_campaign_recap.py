@@ -104,7 +104,7 @@ def test_the_table_of_an_ai_gm_reads_the_session_recap_with_its_own_scope(tmp_pa
 
     async def authorize(principal, table, subject, **kw):
         seen.append((principal.sub, table, subject, kw.get("need_gm", False)))
-        return SimpleNamespace(stamp="s")
+        return SimpleNamespace(stamp="s", context={})  # contexte du hub, lu pour la démo (lot 4 du Parcours)
     e.services.bridge.authorize, e.services.bridge.verify_binding = authorize, lambda game, authority: None
     token = e.issuer.mint(sub="service/table", token_use="service", roles=["service"], scope=["gm-agents:run"],
                           campaigns={CAMP: "gm"})
