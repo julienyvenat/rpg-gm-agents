@@ -18,6 +18,7 @@ from sqlmodel import Session, select
 
 from rpg_gm_agents.config import Limits, Settings
 from rpg_gm_agents.db import GameSession, MediaRequest, TurnEvent
+from rpg_gm_agents.demo import is_demo
 from rpg_gm_agents.errors import GMError
 from rpg_gm_agents.llm.budget import SessionBudgets
 from rpg_gm_agents.llm.client import LLMClient
@@ -182,7 +183,7 @@ class MediaDirector:
         from rpg_gm_agents.turns import add_spend
 
         s = self.settings
-        sb = self.budgets.get(session_id, limits, spent_tokens, spent_eur)
+        sb = self.budgets.get(session_id, limits, spent_tokens, spent_eur, demo=is_demo(self.engine, ctx.campaign_ref))
 
         def due(kind: str) -> bool:
             total, last = self._counts(session_id, kind)

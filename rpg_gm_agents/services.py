@@ -83,6 +83,8 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
         jwks = make_jwks_cache(url=url, file=file, development=development) if url or file else None
         auth = Authenticator(jwks, issuer=issuer)
     engine = engine or make_engine()
+    from rpg_gm_agents.demo import DemoCampaign
+    DemoCampaign.__table__.create(engine, checkfirst=True)  # parties de démo du hub (CDC Parcours, lot 4)
     llm = llm or make_client(settings)
     if llm.on_call is None and llm.provider.name != "fake":
         from rpg_gm_agents.costs import CostLedger

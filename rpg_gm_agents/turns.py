@@ -24,6 +24,7 @@ from rpg_gm_agents.agents.narrator import Narrator, NarrationRequest
 from rpg_gm_agents.agents.router import classify
 from rpg_gm_agents.config import Limits, Settings
 from rpg_gm_agents.db import GameSession, Turn, TurnEvent, TurnModelSnapshot, utcnow
+from rpg_gm_agents.demo import is_demo
 from rpg_gm_agents.model_selection import resolve_models
 from rpg_gm_agents.dice import DiceRoller
 from rpg_gm_agents.errors import BudgetExceeded, Conflict, GMError, NotFound
@@ -321,7 +322,8 @@ class TurnService:
                 sess = s.get(GameSession, req.session_id)
                 limits = Limits(self.settings.limits.max_tokens_per_turn, sess.budget_tokens,
                                 self.settings.limits.max_eur_per_turn, sess.budget_eur)
-                sb = self.budgets.get(req.session_id, limits, sess.spent_tokens, sess.spent_eur)
+                sb = self.budgets.get(req.session_id, limits, sess.spent_tokens, sess.spent_eur,
+                                      demo=is_demo(self.engine, sess.campaign_ref))
                 data = dict(campaign=sess.campaign_ref, universe=sess.universe_ref, edition=sess.edition_id,
                             seed=sess.seed, pcs=list(sess.character_ids), names=dict(sess.character_names))
                 model_snapshot = s.get(TurnModelSnapshot, turn_id)

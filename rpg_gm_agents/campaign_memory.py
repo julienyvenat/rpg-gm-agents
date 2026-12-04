@@ -25,6 +25,7 @@ from typing import Any
 from sqlalchemy import func
 from sqlmodel import Session, select
 
+from rpg_gm_agents.demo import is_demo
 from rpg_gm_agents.agents import next_session, recap
 from rpg_gm_agents.agents.memory_keeper import (KEY_PREFIX, MAX_PLANNED, Planned, codex_ref, missed_places,
                                                 observe, records)
@@ -536,7 +537,8 @@ class CampaignMemoryService:
                 self._save(session_id)  # relu : le rattrapage attend `idle_s` avant de relire le journal
             return report
         cfg = self.settings
-        sb = SessionBudget(Limits(cfg.memory_max_tokens, cfg.memory_max_tokens, cfg.memory_max_eur, cfg.memory_max_eur))
+        sb = SessionBudget(Limits(cfg.memory_max_tokens, cfg.memory_max_tokens, cfg.memory_max_eur, cfg.memory_max_eur),
+                           demo=is_demo(self.engine, ctx.campaign_ref))
         budget = sb.open_turn()
         counts: dict[str, int] = {}
         try:

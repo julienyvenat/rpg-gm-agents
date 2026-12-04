@@ -21,7 +21,8 @@ Système de fichiers en **lecture seule**, `/tmp` en tmpfs, `cap_drop: ALL`, `no
 `gm_agents_data` (`/var/gm-agents`, Postgres possible via `GM_AGENTS_DATABASE_URL` + extra `postgres`), réseau `net-multimedia` uniquement,
 étiquettes Traefik (TLS, sonde `/healthz`). Aucun secret dans le dépôt : tout vient du `.env` (modèle : `.env.example`).
 Démarrage refusé en production (`GM_AGENTS_ENV=production`) sans `GM_AGENTS_HUB_URL` ou avec le fournisseur factice, et sans modèle/tarif
-pour un appel LLM (code 2, message net). En-tête `Host` filtré par `GM_AGENTS_ALLOWED_HOSTS` (400 sinon).
+pour un appel LLM (code 2, message net). La partie de démo du hub reste jouable sans clé : le faux fournisseur réactif ne
+sert qu'elle en production (mode démo, `docs/spec-v1.md` §10). En-tête `Host` filtré par `GM_AGENTS_ALLOWED_HOSTS` (400 sinon).
 
 ## Vérifié (2026-10-14, Docker 29.4.0, droits d'usage disponibles)
 | Contrôle | Résultat |

@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, update
 from sqlmodel import Session, select
 
+from rpg_gm_agents.demo import is_demo
 from rpg_gm_agents.agents.arbiter import ArbiterRequest
 from rpg_gm_agents.agents.director import PROMPT_SYSTEM, clean_prompt
 from rpg_gm_agents.agents.narrator import NarrationRequest
@@ -62,7 +63,7 @@ class ConsultService:
         with Session(self.s.engine) as db:
             row = db.get(GameSession, g.id)
             spent = (row.spent_tokens, row.spent_eur)
-        sb = self.s.budgets.get(g.id, limits, *spent)
+        sb = self.s.budgets.get(g.id, limits, *spent, demo=is_demo(self.s.engine, g.campaign_ref))
         ctx = CallContext(view="gm", session_id=g.id, turn_id=f"consult-{n + 1}", campaign_ref=g.campaign_ref,
                           universe_ref=g.universe_ref, edition_id=g.edition_id, lang=g.lang,
                           character_ids=frozenset(g.character_ids), read_cache={})
