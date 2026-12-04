@@ -30,6 +30,7 @@ NARRATIONS = (
     "{name} agit sans hésiter. Une brise froide traverse les lieux, et quelque chose semble avoir changé.",
     "Le geste de {name} ne passe pas inaperçu ; au loin, une porte grince, comme une réponse discrète.",
 )
+SCENE = {"fr": "Autour d'eux, {title} garde le silence.", "en": "Around them, {title} stays silent."}
 QA_ANSWER = "Le MJ factice ne dispose pas de cette information : consultez la fiche du personnage ou les règles."
 ARBITER_NOTE = "Aucune règle à appliquer : l'action se résout par la narration."
 SHORT_TEXT = "Rien de notable : la partie continue."
@@ -135,9 +136,14 @@ def scenario_return(request: LLMRequest) -> ToolCall | None:
 
 
 def narration(request: LLMRequest, index: int = 0) -> str:
-    """Narration factice : les issues des jets cachés en fiction, puis une phrase d'ambiance (banc : élément de script)."""
+    """Narration factice : les issues des jets cachés en fiction, une phrase d'ambiance (banc : élément de script), puis le
+    titre de la scène en cours du scénario s'il y en a une."""
     hidden = hidden_narration(request)
-    return (hidden + " " if hidden else "") + NARRATIONS[index % len(NARRATIONS)].format(name=_actor(request))
+    text = (hidden + " " if hidden else "") + NARRATIONS[index % len(NARRATIONS)].format(name=_actor(request))
+    scene = ((_facts(request).get("scenario") or {}).get("current_scene") or {}).get("title")
+    if isinstance(scene, str) and scene.strip():  # le lieu de la scène en cours, comme l'écrirait un MJ (démo de recette)
+        text += " " + SCENE[_lang(request)].format(title=scene.strip()[:80])
+    return text
 
 
 def world_draft(request: LLMRequest) -> dict[str, Any]:
