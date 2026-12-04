@@ -312,7 +312,7 @@ appel LLM ; dépassement → `budget_exceeded` (+ `scope` turn|session et `unit`
 
 `LLM_PROVIDER=fake` (dev seulement) branche le **faux fournisseur réactif** (`llm/reactive.py`) : sans clé ni réseau, il
 répond seul et de façon déterministe à chaque agent d'un tour (routeur → `roleplay`/`dialogue`, ou `system`/`question` si le
-texte du joueur contient « ? » ; arbitre non mécanique ; monteur de scène → `ignore` ; narration FR en rotation ; architecte d'univers → brouillon
+texte du joueur contient « ? » ; arbitre non mécanique ; monteur de scène → `ignore` ; narration FR en rotation, suivie du titre de la scène en cours du scénario s'il y en a une (démo de recette) ; architecte d'univers → brouillon
 d'exemple complet du banc, titre du lore repris de la consigne ; tout autre schéma → instance minimale valide), jamais d'appel d'outil, modèle `fake-reactive`, coût nul. Les tests unitaires et le banc
 gardent le `FakeProvider` scriptable ; le harnais l'utilise si le script fournit `llm`, le réactif sinon.
 
