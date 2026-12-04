@@ -82,3 +82,15 @@ def test_without_the_hub_demo_flag_the_server_provider_plays(tmp_path):
     events = linked_turn(env, CONTEXT | {'demo': 'yes'})  # seul `true` du hub vaut démo
     assert 'turn.completed' in events and env.provider.requests
     assert not is_demo(env.services.engine, CAMPAIGN)
+
+
+def test_the_demo_never_asks_the_hub_for_a_designated_member():
+    class Router:  # routage vers la clé d'un membre désigné (Fournisseurs d'IA, lots 2-3)
+        asked = []
+
+        async def route(self, session_id):
+            self.asked.append(session_id)
+            raise AssertionError('la démo ne passe pas par la clé d\'un membre')
+    client = LLMClient(FakeProvider([]), Settings(provider='fake', env='production'))
+    client.router = Router()
+    assert ask(client, demo=True).content and Router.asked == []
