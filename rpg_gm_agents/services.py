@@ -94,6 +94,14 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
                                 monthly_budget=settings.monthly_budget, notify=notifier_from_env(e),
                                 currency=settings.cost_currency)
 
+    if llm.router is None and e.get("GM_AGENTS_HUB_URL"):
+        from rpg_gm_agents.llm.members import HubProviders, MemberRouter, load_master_key
+        # Fournisseur de la partie choisi par l'hôte au hub (CDC Fournisseurs d'IA en production, lots 2 et 3). En
+        # production hors préprod, aucune partie n'utilise le fournisseur du serveur (FIP-3).
+        llm.router = MemberRouter(engine, HubProviders(e["GM_AGENTS_HUB_URL"], tokens),
+                                  load_master_key(e.get("GM_AGENTS_PROVIDER_KEY_FILE")), settings,
+                                  members_only=production and e.get("GM_AGENTS_DEPLOYMENT", "").strip().lower() != "preprod")
+
     def sink(tr: ToolTrace) -> None:
         with Session(engine) as s:
             s.add(ToolTraceRow(session_id=tr.session_id, turn_id=tr.turn_id, role=tr.role, tool=tr.tool,

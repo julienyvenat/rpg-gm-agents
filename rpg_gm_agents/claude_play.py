@@ -38,6 +38,8 @@ HINTS = {  # consignes rendues à Claude avec les refus de la table (codes stabl
     "ai_gm_suspended": "L'hôte a suspendu le MJ IA ou repris la main : n'écrivez rien, rappelez gm_wait_for_event.",
     "claude_not_designated": "L'hôte ne vous a pas confié cette table : il choisit « Claude de <membre> » dans sa console.",
     "no_table_session": "Aucune table de cette campagne ne vous est confiée : demandez à l'hôte de vous choisir comme MJ IA.",
+    "ai_provider_not_accepted": ("L'hôte n'a pas confié le MJ IA de cette partie à votre abonnement Claude, ou votre accord "
+                                 "manque : acceptez la demande dans « Mes fournisseurs d'IA » du hub."),
     "claude_operator_not_gm": "Vous n'êtes plus MJ de cette campagne au hub.",
     "claude_assistant_only": ("Vous êtes MJ assistant : seul le MJ principal parle à la table, demande les jets, change le "
                               "mode, pose les états et les zones et mène le combat. Proposez-lui par gm_send_note ; il garde "
@@ -75,8 +77,9 @@ class PlayContext:
 class ClaudeTable:
     """Client MCP de rpg-table pour la passerelle : jeton de service gm-agents, sujet du membre, délais propres à l'attente."""
 
-    def __init__(self, tokens, backend, *, wait_backend=None, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, tokens, backend, *, wait_backend=None, clock: Callable[[], float] = time.monotonic, router=None):
         self.tokens, self.backend, self.clock = tokens, backend, clock
+        self.router = router  # llm/members.MemberRouter : fournisseur choisi par l'hôte au hub (façon « abonnement Claude »)
         self.wait_backend = wait_backend or backend
         self.sessions: dict[tuple[str, str], tuple[float, str | None, str]] = {}  # (expiration, table, rôle)
         self.turns: dict[tuple[str, str], int] = {}  # curseur du dernier appel d'attente : distingue deux tours d'un retry
@@ -90,7 +93,7 @@ class ClaudeTable:
         url = env.get("TABLE_MCP_URL")
         wait_backend = HttpMcpBackend(url, timeout=float(env.get("GM_AGENTS_CLAUDE_WAIT_S", WAIT_DEFAULT_S)) + 20) \
             if url and isinstance(backend, HttpMcpBackend) else None
-        return cls(services.tokens, backend, wait_backend=wait_backend)
+        return cls(services.tokens, backend, wait_backend=wait_backend, router=getattr(services.llm, "router", None))
 
     async def call(self, tool: str, arguments: dict[str, Any], *, timeout: float = 15.0) -> dict[str, Any]:
         scopes = ["table:read"] if tool in READ_TOOLS else ["table:state", "table:write"]
@@ -120,6 +123,16 @@ class ClaudeTable:
         items = await self.tables(ctx)
         items.sort(key=lambda i: i.get("role") == "assistant")
         session, role = (items[0]["session_id"], items[0].get("role") or "principal") if items else (None, "principal")
+        if session is not None and self.router is not None:
+            # Fournisseurs d'IA en production, lot 3 : si l'hôte a choisi au hub qui fait tourner le MJ IA, seul le membre
+            # désigné pour son abonnement Claude, et qui a accepté, mène la partie par la passerelle.
+            from rpg_gm_agents.errors import LLMUnavailable
+            try:
+                allowed = await self.router.gateway_allowed(session, ctx.operator_sub)
+            except LLMUnavailable:
+                raise UpstreamUnavailable(reason="hub_unavailable") from None
+            if not allowed:
+                raise PlayRefused("ai_provider_not_accepted")
         self.sessions[key] = (self.clock() + SESSION_CACHE_S, session, role)
         if len(self.sessions) > 1024:
             self.sessions.pop(next(iter(self.sessions)))

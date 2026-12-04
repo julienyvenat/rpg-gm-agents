@@ -55,6 +55,8 @@ class LLMClient:
     on_call: Optional[Callable[[CallRecord], None]] = None
     # Plafonds du crédit Claude API (llm/guard.ClaudeGuard) : au-delà, ou API en panne, le faux fournisseur réactif répond.
     guard: Any = None
+    # Fournisseur de la partie (llm/members.MemberRouter) : clé du membre désigné et accepté, plafonds vérifiés au hub.
+    router: Any = None
     _fake: Optional[LLMProvider] = field(default=None, init=False, repr=False)
     _free_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _free_next: float = field(default=0.0, init=False, repr=False)
@@ -69,7 +71,7 @@ class LLMClient:
 
     def _price(self, model: str, provider: LLMProvider | None = None) -> Optional[Price]:
         provider = provider or self.provider
-        if provider.name == "fake":
+        if provider.name in ("fake", "none"):
             return FREE
         price = self.settings.prices.get(model)
         if price is not None and provider.name == "anthropic":
@@ -108,17 +110,46 @@ class LLMClient:
         self.settings.validate_free_only()
         if budget.authorize:
             await budget.authorize()
-        model = budget.models[role] if budget.models is not None else self.settings.model_for(role)
-        if budget.models is not None and model != self.settings.model_for(role):
-            # The selection may have been withdrawn since this operation started. Fail closed; never fallback.
-            from rpg_gm_agents.model_selection import validate_selection
-            validate_selection(self.settings, model)
-        provider = self._fallback_provider() if fallback else self.provider
-        guard = self.guard if not fallback and provider.name == "anthropic" else None
-        price = self._price(model, provider)
+        route = None if fallback or self.router is None else await self.router.route(budget.session.session_id)
+        if route is not None:
+            # Partie d'un membre : le modèle choisi par l'hôte pour tous les rôles (FIP-5), jamais de faux fournisseur.
+            # Son argent est protégé par ses plafonds au hub (en dollars) : le budget du tour ne garde que les jetons.
+            if route.price is None:
+                raise BudgetExceeded("Unknown model price: call refused", reason="unknown_price")
+            model, provider, guard, price = route.model, None, None, FREE
+        else:
+            model = budget.models[role] if budget.models is not None else self.settings.model_for(role)
+            if budget.models is not None and model != self.settings.model_for(role):
+                # The selection may have been withdrawn since this operation started. Fail closed; never fallback.
+                from rpg_gm_agents.model_selection import validate_selection
+                validate_selection(self.settings, model)
+            provider = self._fallback_provider() if fallback else self.provider
+            guard = self.guard if not fallback and provider.name == "anthropic" else None
+            price = self._price(model, provider)
         schema = response_model.model_json_schema() if response_model else None
         est_input = estimate_input_tokens(messages, tools or [], schema)
         res = budget.reserve(price, est_input, max_tokens)
+        lease = None
+        if route is not None:
+            held = (res.est_input * route.price.worst_input + res.max_tokens * route.price.output) / 1_000_000
+            try:
+                lease = await self.router.lease(route, held)  # plafonds du membre vérifiés avant l'appel
+            except BaseException:
+                budget.cancel(res)
+                raise
+            provider = lease.provider
+        try:
+            return await self._call(role, model, provider, guard, lease, res, messages, budget, tools=tools,
+                                    response_model=response_model, schema=schema, max_tokens=max_tokens,
+                                    temperature=temperature, fallback=fallback)
+        finally:
+            if lease is not None:
+                await lease.close()  # la clé déchiffrée ne survit pas à l'appel
+
+    async def _call(self, role, model, provider, guard, lease, res, messages, budget, *, tools, response_model, schema,
+                    max_tokens, temperature, fallback) -> LLMResponse:
+        label = lease.label if lease is not None else provider.name
+        bill = lease.route.price if lease is not None else res.price  # clé d'un membre : son tarif, en dollars
         if guard is not None:
             reason = guard.admit(res.held_eur)
             if reason:
@@ -133,12 +164,14 @@ class LLMClient:
         except asyncio.CancelledError:
             budget.record_cancelled(res)  # la requête est partie : le fournisseur a pu facturer l'entrée
             estimate = Usage(res.est_input, 0)
-            billed = cost_eur(res.price, estimate)
-            self._notify(CallRecord(role, model, estimate, billed, int((time.monotonic() - t0) * 1000), provider.name,
+            billed = cost_eur(bill, estimate)
+            self._notify(CallRecord(role, model, estimate, billed, int((time.monotonic() - t0) * 1000), label,
                                     failed=True))
             self.failures.append((role, int((time.monotonic() - t0) * 1000)))
             if guard is not None:
                 guard.settle(res.held_eur, billed)
+            if lease is not None:
+                lease.settle_later(estimate, billed)
             raise
         except BaseException as error:
             self.failures.append((role, int((time.monotonic() - t0) * 1000)))
@@ -149,15 +182,19 @@ class LLMClient:
                 log_event('llm.response.failed', role=role, model=model,
                           reason=getattr(error, 'response_stage', 'unknown'),
                           tokens_in=usage.input_tokens, tokens_out=usage.output_tokens)
-                billed = cost_eur(res.price, usage)
-                self._notify(CallRecord(role, model, usage, billed, int((time.monotonic() - t0) * 1000), provider.name,
+                billed = cost_eur(bill, usage)
+                self._notify(CallRecord(role, model, usage, billed, int((time.monotonic() - t0) * 1000), label,
                                         failed=True))
                 if guard is not None:
                     guard.settle(res.held_eur, billed)
                     guard.check_alerts()
+                if lease is not None:
+                    await lease.settle(usage, billed)
                 budget.record(res, usage)
             else:
                 budget.cancel(res)
+                if lease is not None:
+                    await lease.settle(Usage(0, 0), 0.0)
                 if guard is not None:
                     guard.settle(res.held_eur, 0.0)
                     reason = guard.api_failed(error)
@@ -171,15 +208,18 @@ class LLMClient:
             # Fournisseur muet sur la consommation : on impute le pire cas réservé (jamais zéro).
             usage = Usage(res.est_input, res.max_tokens)
         duration = int((time.monotonic() - t0) * 1000)
-        billed = cost_eur(res.price, usage)
+        billed = cost_eur(bill, usage)
         if not fallback:  # le faux fournisseur de repli ne coûte rien : seule sa ligne de bascule entre au suivi
-            self._notify(CallRecord(role, model, usage, billed, duration, provider.name))
+            self._notify(CallRecord(role, model, usage, billed, duration, label))
         if guard is not None:
             guard.settle(res.held_eur, billed)
             guard.check_alerts()  # sans attente : la remise à Paperclip part en tâche de fond
+        if lease is not None:
+            await lease.settle(usage, billed)  # rapprochement : le coût réel remplace l'estimation au hub
         cost = budget.record(res, usage)
         resp.usage = usage
-        self.calls.append(CallRecord(role, model, resp.usage, cost, duration, provider.name, fallback=fallback))
+        self.calls.append(CallRecord(role, model, resp.usage, billed if lease is not None else cost, duration, label,
+                                     fallback=fallback))
         if budget.authorize:
             await budget.authorize()
         return resp

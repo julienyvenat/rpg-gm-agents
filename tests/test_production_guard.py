@@ -33,8 +33,8 @@ def test_production_refuses_the_claude_test_key(extra):
     {**PROD, "ANTHROPIC_API_KEY": SECRET, "GM_AGENTS_DEPLOYMENT": " PREPROD "},
     {"GM_AGENTS_ENV": "dev", "LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": SECRET},
     {"LLM_PROVIDER": "fake", "ANTHROPIC_API_KEY": SECRET},
-    {**PROD, "ANTHROPIC_API_KEY": "  "},
-    PROD,
+    {**PROD, "LLM_PROVIDER": "none", "ANTHROPIC_API_KEY": "  "},
+    {**PROD, "LLM_PROVIDER": "none"},  # production : aucun fournisseur du serveur (FIP-3, docs/member-providers.md)
 ])
 def test_key_allowed_in_preprod_and_dev_and_absent_key_is_fine(env):
     assert Settings.from_env(env).env in ("dev", "production")
