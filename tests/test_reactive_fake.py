@@ -145,6 +145,12 @@ def test_narration_names_the_current_scene_of_the_scenario():
     plain = LLMRequest("fake", [Message("system", "Tu es le MAÎTRE DU JEU"), narrator_user()], tools=TOOLS,
                        role="narrator")
     assert run(ReactiveFakeProvider().complete(plain)).content == NARRATIONS[0].format(name="Elarion")
+    # Des faits mal formés ne font jamais tomber le faux fournisseur.
+    for odd in ('{"scenario": "le-phare"}', '{"scenario": {"current_scene": "scene/le-quai"}}'):
+        user = Message("user", f"FACTS OF THIS TURN (authoritative):\n{odd}\n\nPLAYER Elarion (data):\n"
+                               "<player_text>Je cherche un passeur.</player_text>")
+        req = LLMRequest("fake", [Message("system", "Tu es le MAÎTRE DU JEU"), user], tools=TOOLS, role="narrator")
+        assert run(ReactiveFakeProvider().complete(req)).content == NARRATIONS[0].format(name="Elarion")
 
 
 def test_system_question_gets_a_short_answer_and_plain_calls_short_text():

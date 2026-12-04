@@ -140,7 +140,9 @@ def narration(request: LLMRequest, index: int = 0) -> str:
     titre de la scène en cours du scénario s'il y en a une."""
     hidden = hidden_narration(request)
     text = (hidden + " " if hidden else "") + NARRATIONS[index % len(NARRATIONS)].format(name=_actor(request))
-    scene = ((_facts(request).get("scenario") or {}).get("current_scene") or {}).get("title")
+    scenario = _facts(request).get("scenario")
+    current = scenario.get("current_scene") if isinstance(scenario, dict) else None
+    scene = current.get("title") if isinstance(current, dict) else None
     if isinstance(scene, str) and scene.strip():  # le lieu de la scène en cours, comme l'écrirait un MJ (démo de recette)
         text += " " + SCENE[_lang(request)].format(title=scene.strip()[:80])
     return text
