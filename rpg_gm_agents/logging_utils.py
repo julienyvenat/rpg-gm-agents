@@ -135,18 +135,17 @@ class LogRing:
             self._seq += 1
             self._lines.append((self._seq, line))
 
-    def read(self, after: int, limit: int) -> dict:
+    def read(self, instance: str, after: int, limit: int) -> str:
+        """Corps JSON de `/healthz/journaux`, assemblé par concaténation : aucune ligne n'est décodée ni réencodée
+        (le décodage de 5 000 lignes coûtait l'essentiel du surcoût de la collecte)."""
         with self._lock:
             oldest = self._lines[0][0] if self._lines else self._seq + 1
             start = max(0, after + 1 - oldest)  # les numéros de l'anneau se suivent
             picked = list(itertools.islice(self._lines, start, start + limit))
-        lines = []
-        for seq, line in picked:
-            try:
-                lines.append({**json.loads(line), "seq": seq})
-            except ValueError:  # ligne illisible : jamais rendue brute
-                continue
-        return {"next": picked[-1][0] if picked else after, "lost": max(0, oldest - after - 1), "lines": lines}
+        # Chaque ligne gardée est un objet JSON non vide (`{…}`) : `seq` est inséré en tête.
+        lines = ",".join('{"seq":%d,%s' % (seq, line[1:]) for seq, line in picked)
+        return '{"instance":%s,"next":%d,"lost":%d,"lines":[%s]}' % (
+            json.dumps(instance), picked[-1][0] if picked else after, max(0, oldest - after - 1), lines)
 
 
 RING = LogRing()

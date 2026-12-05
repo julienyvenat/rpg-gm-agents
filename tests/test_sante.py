@@ -228,8 +228,11 @@ def test_journaux_invalid_limit_is_the_service_422(monkeypatch):
 
 def journaux(c, **params):
     r = c.get("/healthz/journaux", params=params, headers={"X-Sante-Token": TOKEN})
-    assert r.status_code == 200
-    return r.json()
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/json")
+    body = json.loads(r.text)  # corps assemblé par concaténation : du JSON valide, `seq` sur chaque ligne
+    assert set(body) == {"instance", "next", "lost", "lines"}
+    assert all(isinstance(line, dict) and isinstance(line["seq"], int) for line in body["lines"])
+    return body
 
 
 def test_the_request_line_is_collected_after_the_request(monkeypatch):
@@ -281,8 +284,9 @@ def test_ring_counts_lost_lines():
     ring = LogRing(size=3)
     for i in range(5):
         ring.add(json.dumps({"event": "e", "i": i}))
-    out = ring.read(0, 10)
+    out = json.loads(ring.read("i-1", 0, 10))
     assert [l["seq"] for l in out["lines"]] == [3, 4, 5] and out["lost"] == 2 and out["next"] == 5
-    out = ring.read(3, 10)
+    assert out["lines"][0] == {"seq": 3, "event": "e", "i": 2}  # ligne gardée intacte, `seq` ajouté
+    out = json.loads(ring.read("i-1", 3, 10))
     assert [l["seq"] for l in out["lines"]] == [4, 5] and out["lost"] == 0
-    assert ring.read(5, 10) == {"next": 5, "lost": 0, "lines": []}
+    assert json.loads(ring.read("i-1", 5, 10)) == {"instance": "i-1", "next": 5, "lost": 0, "lines": []}

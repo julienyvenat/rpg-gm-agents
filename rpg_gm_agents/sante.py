@@ -13,7 +13,7 @@ import time
 from collections import OrderedDict
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Query, Request, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from rpg_gm_agents.logging_utils import INSTANCE, RING, SERVICE
@@ -102,4 +102,5 @@ def install(app: FastAPI, environ=None) -> None:
 
     @app.get("/healthz/journaux", include_in_schema=False, dependencies=[Depends(require_token)])
     def journaux(after: int = Query(0, ge=0), limit: int = Query(1000, ge=1, le=5000)):
-        return {"instance": INSTANCE, **RING.read(after, limit)}
+        # Réponse brute : le corps est déjà du JSON, sans passage par jsonable_encoder.
+        return Response(content=RING.read(INSTANCE, after, limit), media_type="application/json")
