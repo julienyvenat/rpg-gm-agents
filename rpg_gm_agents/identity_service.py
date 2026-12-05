@@ -28,7 +28,7 @@ from rpg_gm_agents.agents.prepared_media import TRANSIENT, license_from, safe_co
 from rpg_gm_agents.config import Limits
 from rpg_gm_agents.errors import BudgetExceeded, GMError
 from rpg_gm_agents.llm.budget import SessionBudget
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import in_action, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 
 KINDS = ("npc_portrait", "npc_voice", "creature_cry", "npc_lines")
@@ -294,6 +294,7 @@ class IdentityService:
         return "recorded"
 
     # ---------- passages ----------
+    @in_action  # un passage hors requête : son propre request_id
     async def run(self, *, lang: str = "fr", limit: int = 20, universe: str | None = None) -> dict[str, Any]:
         """Un passage : chaque tâche de la file (au plus `limit`) avance d'un pas, sans jamais attendre un job."""
         if not 1 <= limit <= MAX_TASKS_PER_RUN or lang not in ("fr", "en"):

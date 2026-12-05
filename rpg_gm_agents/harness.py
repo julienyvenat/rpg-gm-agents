@@ -16,6 +16,7 @@ from sqlmodel import Session
 
 from rpg_gm_agents.db import GameSession, make_engine
 from rpg_gm_agents.errors import ValidationFailed
+from rpg_gm_agents.logging_utils import CONTEXT, begin
 from rpg_gm_agents.refs import normalize_universe_ref
 from rpg_gm_agents.turns import TurnRequest, character_id
 
@@ -54,9 +55,13 @@ async def play_script(script: dict[str, Any], services, character_ids: list[str]
         req = TurnRequest(session_id=sid, actor_ref=f"characters:character/{actor}", actor_name=names[int(turn.get("actor", 0))],
                           text=turn["text"], lang=script.get("lang", "en"), mode=turn.get("mode", "ai_gm"),
                           operation_id=str(uuid.uuid4()), request_id=str(uuid.uuid4()), trigger=turn.get("trigger", ""))
-        events = [{"seq": ev.seq, "event": ev.event, "visibility": ev.visibility, "data": ev.data}
-                  async for ev in await services.turns.start(req, "gm")]
-        await services.turns.drain()  # le directeur de scène tourne en tâche de fond : on l'attend avant le tour suivant
+        context = begin(req.request_id)  # un tour joué hors HTTP : une action, son request_id dans journaux et appels
+        try:
+            events = [{"seq": ev.seq, "event": ev.event, "visibility": ev.visibility, "data": ev.data}
+                      async for ev in await services.turns.start(req, "gm")]
+            await services.turns.drain()  # le directeur de scène tourne en tâche de fond : on l'attend avant le tour suivant
+        finally:
+            CONTEXT.reset(context)
         transcript.append({"turn": i + 1, "text": turn["text"], "events": events})
     return transcript
 

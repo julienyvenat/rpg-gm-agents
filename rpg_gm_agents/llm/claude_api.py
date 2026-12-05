@@ -18,7 +18,7 @@ import anthropic
 from rpg_gm_agents.config import key_rejected_message
 from rpg_gm_agents.errors import InvalidModelOutput, LLMUnavailable
 from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, Message, ToolCall, Usage, valid_token_count
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import log_event, third_party
 
 DEFAULT_URL = "https://api.anthropic.com"
 CACHE = {"type": "ephemeral"}
@@ -141,8 +141,10 @@ class ClaudeProvider:
                  thinking: str = "default", batch: bool = False, client: anthropic.AsyncAnthropic | None = None,
                  batch_poll_s: float = 30.0, batch_window_s: float = 1.0, batch_max_wait_s: float = 6 * 3600):
         # Clé et URL toujours explicites : le SDK ne va jamais chercher un autre identifiant dans l'environnement.
+        # Client httpx2 du SDK marqué « tiers » : jamais notre X-Request-ID chez Anthropic.
         self._client = client or anthropic.AsyncAnthropic(api_key=api_key, base_url=(base_url or DEFAULT_URL).rstrip("/"),
-                                                          timeout=timeout, max_retries=2)
+                                                          timeout=timeout, max_retries=2,
+                                                          http_client=third_party(anthropic.DefaultAsyncHttpxClient()))
         self.effort, self.thinking, self.batch = effort, thinking, batch
         self._poll, self._window, self._max_wait = batch_poll_s, batch_window_s, batch_max_wait_s
         self._queue: list[tuple[dict[str, Any], LLMRequest, asyncio.Future]] = []

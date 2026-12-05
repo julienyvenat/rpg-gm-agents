@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Protocol
 
@@ -11,6 +12,8 @@ from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 
 from rpg_gm_agents.errors import UpstreamUnavailable
+
+CODE = re.compile(r"[a-z0-9_.]{1,60}")
 
 
 @dataclass
@@ -39,6 +42,8 @@ def parse_call_result(result: Any) -> ToolResult:
     if result.is_error:
         err = data.get("error")
         code = err.get("code") if isinstance(err, dict) else None
+        if not (isinstance(code, str) and CODE.fullmatch(code)):
+            code = None  # un code hors du format commun ne part ni dans les journaux ni vers le modèle
         if code is None and "Unknown tool" in json.dumps(data) + " ".join(
                 getattr(c, "text", "") or "" for c in result.content):
             code = "tool_not_found"  # le serveur ne publie pas cet outil (catalogue en avance ou en retard)

@@ -9,10 +9,12 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.routing import Route
 
 from rpg_gm_agents.api.errors import install as install_errors
+from rpg_gm_agents.logging_utils import propagate_request_id
 from rpg_gm_agents.mcp.server import create_mcp
 
 
 def create_app(services=None, *, claude_gateway=None) -> FastAPI:
+    propagate_request_id()  # X-Request-ID de l'action sur chaque appel httpx sortant (idempotent)
     holder: dict = {}
     mcp = create_mcp(lambda: holder["app"])
     allowed_hosts = ["localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*", "[::1]", "[::1]:*"]

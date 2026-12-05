@@ -34,7 +34,7 @@ from rpg_gm_agents.db import (CampaignMemoryCursor, CampaignRecap, GameSession, 
                               NextSessionPreparation, utcnow)
 from rpg_gm_agents.errors import GMError
 from rpg_gm_agents.llm.budget import SessionBudget
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import in_action, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.memory import MAX_WINDOW_CHARS, MemoryContext, clean
 from rpg_gm_agents.table_dice import TableLink
@@ -590,6 +590,7 @@ class CampaignMemoryService:
         return {**report, "outcome": outcome, "counts": counts, "upto_seq": upto, "final_done": final_done,
                 "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)}}
 
+    @in_action  # passage périodique sans action d'origine : son propre request_id
     async def catch_up(self, *, limit: int = 20, idle_s: float = IDLE_S) -> list[dict[str, Any]]:
         """Rattrapage : séance close (session du MJ IA ou du hub) sans passage de fin de séance, transcription restée en
         attente (IA de mémoire indisponible pendant la partie, lot sous le seuil depuis plus de `idle_s`). Une séance en

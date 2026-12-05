@@ -30,7 +30,7 @@ from rpg_gm_agents.dice import DiceRoller
 from rpg_gm_agents.errors import BudgetExceeded, Conflict, GMError, NotFound
 from rpg_gm_agents.llm.budget import SessionBudget, SessionBudgets
 from rpg_gm_agents.llm.client import LLMClient
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import bind, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext, ToolRegistry
 from rpg_gm_agents.memory import SessionMemory
 
@@ -110,7 +110,10 @@ class TurnService:
 
     # ---------- exécution ----------
     async def start(self, req: TurnRequest, viewer_role: str) -> AsyncIterator[StoredEvent]:
-        """Valide, réserve le tour (verrou + idempotence) puis lance la tâche ; retourne le flux filtré pour `viewer_role`."""
+        """Valide, réserve le tour (verrou + idempotence) puis lance la tâche ; retourne le flux filtré pour `viewer_role`.
+
+        La tâche du tour hérite du contexte d'action de l'appelant (request_id de la requête de la table)."""
+        bind(session_id=req.session_id)
         with Session(self.engine) as s:
             sess = s.get(GameSession, req.session_id)
             if sess is None:

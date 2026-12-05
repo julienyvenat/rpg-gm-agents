@@ -3,12 +3,20 @@
 Aucun message libre n'est écrit : le message vient d'une table fixe par événement (`MESSAGES`), jamais de
 `record.getMessage()`. Les champs passent par une liste blanche. Les enregistrements des bibliothèques (uvicorn, httpx,
 mcp…) et tout enregistrement émis hors de `log_event` deviennent `library_event` / « Library event », sans champ.
+
+Chaque ligne porte le contexte de l'action en cours (`request_id`, `session_id`, `user_id`) et passe par un filtre de
+motifs de secrets ; les appels httpx sortants portent le `X-Request-ID` de l'action (rpg-platform
+`docs/conventions-inter-services.md`, « Contexte d'une action et propagation »).
 """
 from __future__ import annotations
 
+import functools
 import json
 import logging
+import re
 import sys
+import uuid
+from contextvars import ContextVar
 from datetime import datetime, timezone
 
 SERVICE = "rpg-gm-agents"
@@ -51,6 +59,63 @@ MESSAGES = {
 }
 LIBRARY_EVENT, LIBRARY_MESSAGE = "library_event", "Library event"
 
+# Un dict mutable par action : une valeur liée dans une tâche fille reste visible de la ligne de la requête.
+CONTEXT: ContextVar[dict | None] = ContextVar("gm_agents_log_context", default=None)
+CONTEXT_FIELDS = ("request_id", "session_id", "user_id")
+
+_SECRET = re.compile(
+    r"(?P<pair>(?i:password|passwd|secret|token|api[_-]?key)\\?\"?\s*[=:]\s*\\?\"?)[^\s\"\\&,;}]+"
+    r"|(?i:bearer)\s+[\w.~+/=-]+"
+    r"|eyJ[\w-]{4,}\.[\w-]{4,}\.[\w-]*"
+    r"|sk-(?:ant-|or-)?[\w-]{8,}"
+    r"|AIza[\w-]{20,}"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
+    r"|(?P<scheme>://)[^/\s:@\"]+:[^/\s@\"]+@"
+    r"|(?P<sig>[?&](?i:sig|signature|x-amz-signature)=)[^&\s\"]+", re.S)
+# Mots dont l'absence garantit qu'aucun motif ne peut correspondre : la plupart des lignes évitent l'expression.
+_TRIGGERS = ("passw", "secret", "token", "api_key", "api-key", "apikey", "bearer", "eyj", "sk-", "aiza", "private key", "://", "sig=", "signature=")
+
+
+def redact(text: str) -> str:
+    """Filet de sécurité : remplace les formes connues de secrets (clés, jetons, mots de passe, URL signées)."""
+    lowered = text.lower()
+    if not any(word in lowered for word in _TRIGGERS):
+        return text
+    def mask(match):
+        prefix = match.group("pair") or match.group("scheme") or match.group("sig") or ""
+        return prefix + "[redacted]" + ("@" if match.group("scheme") else "")
+    return _SECRET.sub(mask, text)
+
+
+def begin(request_id: str):
+    """Ouvre le contexte d'une action (requête HTTP, outil MCP, passage de fond) ; rend le jeton de remise à zéro."""
+    return CONTEXT.set({"request_id": request_id})
+
+
+def bind(**fields) -> None:
+    """Ajoute `session_id` / `user_id` à l'action en cours, s'il y en a une."""
+    context = CONTEXT.get()
+    if context is not None:
+        context.update({k: str(v) for k, v in fields.items() if k in CONTEXT_FIELDS and v})
+
+
+def current_request_id() -> str | None:
+    return (CONTEXT.get() or {}).get("request_id") or None
+
+
+def in_action(fn):
+    """Coroutine lancée sans action d'origine (passage périodique, outil MCP stdio) : son propre contexte, UUID neuf."""
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        if current_request_id():
+            return await fn(*args, **kwargs)
+        token = begin(str(uuid.uuid4()))
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            CONTEXT.reset(token)
+    return wrapper
+
 
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
@@ -59,11 +124,48 @@ class JsonFormatter(logging.Formatter):
         own = record.name == LOGGER_NAME and isinstance(event, str) and event in MESSAGES
         out = {"timestamp": ts, "level": record.levelname.lower(), "service": SERVICE,
                "event": event if own else LIBRARY_EVENT, "message": MESSAGES[event] if own else LIBRARY_MESSAGE}
+        out.update({k: v for k, v in (CONTEXT.get() or {}).items() if v})
         if own:
             fields = getattr(record, "fields", None)
             if isinstance(fields, dict):
-                out.update({k: v for k, v in fields.items() if k in ALLOWED})
-        return json.dumps(out, ensure_ascii=False, default=lambda _: None)
+                # Un champ de contexte vide passé par l'appelant n'efface pas celui de l'action.
+                out.update({k: v for k, v in fields.items() if k in ALLOWED and (v or k not in CONTEXT_FIELDS)})
+        return redact(json.dumps(out, ensure_ascii=False, default=lambda _: None))
+
+
+# Fournisseur tiers (IA, Paperclip) : `extensions={NO_REQUEST_ID: True}` sur l'appel, ou `third_party(client)` pour un
+# client construit par un SDK. L'identifiant reste interne.
+NO_REQUEST_ID = "rpg_no_request_id"
+
+
+def third_party(client):
+    setattr(client, NO_REQUEST_ID, True)
+    return client
+
+
+def propagate_request_id() -> None:
+    """Chaque appel httpx (clients REST, httpx2 du client MCP et du SDK Anthropic) fait pendant une action porte son
+    `X-Request-ID`, sauf s'il est déjà posé ou si l'appel s'en retire. Idempotent."""
+    import importlib
+
+    for name in ("httpx", "httpx2"):
+        try:
+            module = importlib.import_module(name)
+        except ImportError:
+            continue
+        for cls in (module.Client, module.AsyncClient):
+            send = cls.send
+            if getattr(send, "_rpg_gm_agents_request_id", False):
+                continue
+
+            def wrapper(self, request, *args, _send=send, **kwargs):
+                ident = current_request_id()
+                if (ident and "x-request-id" not in request.headers and not request.extensions.get(NO_REQUEST_ID)
+                        and not getattr(self, NO_REQUEST_ID, False)):
+                    request.headers["X-Request-ID"] = ident
+                return _send(self, request, *args, **kwargs)
+            wrapper._rpg_gm_agents_request_id = True
+            cls.send = wrapper
 
 
 # Configuration de uvicorn (`rpg-gm-agents serve`) : ses journaux et ceux des bibliothèques passent par ce formateur.

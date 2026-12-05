@@ -16,7 +16,7 @@ import jsonschema
 
 from rpg_gm_agents.errors import ConfigError, Forbidden, GMError, UpstreamUnavailable
 from rpg_gm_agents.llm.types import ToolSpec
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import current_request_id, log_event
 from rpg_gm_agents.mcp_clients.backend import ToolBackend, ToolResult
 from rpg_gm_agents.mcp_clients.tokens import VIEWS, TokenProvider
 from rpg_gm_agents.refs import codex_universe_id, foreign_universe_ids
@@ -150,7 +150,7 @@ class CallContext:
     roller: Any = field(default=None, repr=False)  # DiceRoller du tour (outil local roll_dice)
     character_ids: frozenset[str] | None = None  # PJ de la session ; None : aucun accès à une fiche
     user_tokens: dict[str, str] = field(default_factory=dict, repr=False)  # audience -> jeton de l'utilisateur
-    request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    request_id: str = field(default_factory=lambda: current_request_id() or str(uuid.uuid4()))  # celui de l'action
     authorize: Any = field(default=None,repr=False)
     # Cache LECTURE du tour (voir ToolRegistry.call) : None = pas de cache. Propre à ce contexte, donc à ce tour ou cette consultation.
     read_cache: dict[str, Any] | None = field(default=None, repr=False)

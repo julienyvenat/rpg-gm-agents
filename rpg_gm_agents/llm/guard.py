@@ -27,7 +27,7 @@ from sqlmodel import Session, select
 
 from rpg_gm_agents.db import LLMBudgetAlertRow, LLMCostRow
 from rpg_gm_agents.errors import ConfigError, LLMUnavailable
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import NO_REQUEST_ID, log_event
 
 CLAUDE = "anthropic"
 THRESHOLDS = (50, 80)
@@ -167,12 +167,12 @@ class PaperclipNotifier:
                                   "au budget du mois, les tests basculent sur le faux fournisseur.",
                         "detailsMarkdown": "Détail par test et par agent : `rpg-gm-agents costs`."},
         }
-        headers = {"Authorization": f"Bearer {self._key}"}
+        headers, ext = {"Authorization": f"Bearer {self._key}"}, {NO_REQUEST_ID: True}  # Paperclip : tiers
         if self._http is not None:
-            r = await self._http.post(self._url, json=body, headers=headers)
+            r = await self._http.post(self._url, json=body, headers=headers, extensions=ext)
         else:
             async with httpx.AsyncClient(timeout=10.0) as http:
-                r = await http.post(self._url, json=body, headers=headers)
+                r = await http.post(self._url, json=body, headers=headers, extensions=ext)
         if r.status_code != 409:  # 409 : carte déjà posée pour cette clé d'idempotence
             r.raise_for_status()
 

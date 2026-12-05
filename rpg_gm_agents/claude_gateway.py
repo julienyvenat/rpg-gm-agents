@@ -25,7 +25,6 @@ import hashlib
 import json
 import re
 import time
-import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
@@ -44,7 +43,7 @@ from rpg_gm_agents.claude_creator import (CREATOR_BY_NAME, CREATOR_TOOLS, INSTRU
 from rpg_gm_agents import claude_consignes
 from rpg_gm_agents.claude_play import HANDLERS as PLAY, PlayContext, PlayRefused, ClaudeTable, refusal_payload
 from rpg_gm_agents.errors import ConfigError, GMError, UpstreamUnavailable
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import bind, log_event
 from rpg_gm_agents.mcp_clients.registry import CallContext, compact_result, scrub_for_players
 from rpg_gm_agents.mcp_clients.tokens import TokenProvider, outgoing_request_id
 
@@ -422,6 +421,7 @@ class ClaudeGateway:
             return
         state = scope.setdefault("state", {})
         state["claude_principal"], state["claude_token"] = principal, token  # jeton : jamais journalisé ni renvoyé
+        bind(user_id=principal.sub)
         await self.manager.handle_request(scope, receive, send)
 
     # -- MCP ------------------------------------------------------------------------------------------------------------
@@ -460,7 +460,7 @@ class ClaudeGateway:
     async def read_resource(self, ctx, params) -> types.ReadResourceResult:
         from mcp.shared.exceptions import MCPError
         uri = str(params.uri)
-        rid = str(uuid.uuid4())
+        rid = outgoing_request_id()  # celui de la requête HTTP (contexte d'action), propagé aux appels amont
         code = "ok"
         try:
             text = claude_consignes.read(uri, self._profiles(ctx)) if uri.startswith(claude_consignes.BASE_URI + "/") else None
@@ -492,7 +492,7 @@ class ClaudeGateway:
             raise MCPError(-32602, "validation_error") from None
 
     async def call_tool(self, ctx, params) -> types.CallToolResult:
-        rid = str(uuid.uuid4())
+        rid = outgoing_request_id()
         t0 = time.monotonic()
         name = params.name if isinstance(params.name, str) else ""
         code = "ok"

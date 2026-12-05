@@ -14,6 +14,7 @@ from rpg_gm_agents.config import key_rejected_message
 from rpg_gm_agents.errors import ConfigError, InvalidModelOutput, LLMUnavailable
 from rpg_gm_agents.llm.schema import strict_schema
 from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, Message, ToolCall, Usage, valid_token_count
+from rpg_gm_agents.logging_utils import NO_REQUEST_ID
 
 _REASONING = re.compile(r"^(o\d|gpt-5)")
 DEFAULT_URLS = {"openai": "https://api.openai.com/v1", "openrouter": "https://openrouter.ai/api/v1"}
@@ -67,7 +68,8 @@ class OpenAICompatProvider:
         body = self.build_body(request)
         try:
             resp = await self._client.post(f"{self._url}/chat/completions", json=body,
-                                           headers={"Authorization": f"Bearer {self._key}"})
+                                           headers={"Authorization": f"Bearer {self._key}"},
+                                           extensions={NO_REQUEST_ID: True})  # fournisseur tiers : id interne
         except httpx.HTTPError:
             raise LLMUnavailable() from None
         if resp.status_code == 429 or resp.status_code >= 500:
