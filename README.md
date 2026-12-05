@@ -74,6 +74,15 @@ fixe par événement (`logging_utils.MESSAGES`), jamais le texte libre d'un enre
 Tout autre enregistrement (bibliothèques, uvicorn via `LOG_CONFIG`) devient `library_event` / « Library event », comme
 dans codex et media.
 
+## Point de santé (page santé, lot 1)
+`GET /healthz` (sans authentification, toujours 200) rend `status`, `service`, `version` (`RPG_VERSION` de l'image, `null`
+sinon), `started_at` et `dependencies.database` (`SELECT 1`, résultat gardé 10 s ; base en panne : `down`, `status`
+global `degraded`). Avec l'en-tête `X-Sante-Token` égal à `RPG_SANTE_TOKEN` : `metrics.ai_providers` (appels, erreurs,
+appels de plus de 20 s et relèves par fournisseur, rôle et partie ; jamais de clé, de montant ni de texte) et
+`GET /healthz/journaux?after=<seq>&limit=<n>` (les 5 000 dernières lignes de log, déjà filtrées, sans les accès à
+`/healthz` ; 404 sans le jeton). Code : `rpg_gm_agents/sante.py` ; contrat : rpg-platform
+`docs/conventions-inter-services.md`, « Point de santé enrichi et collecte ».
+
 ## Agent traducteur des règles (lot 7)
 
 `rpg-gm-agents translate-rules [--limit 10] [--target condition/<slug> ...]` traite, hors partie, la file
