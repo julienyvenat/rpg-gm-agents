@@ -235,9 +235,13 @@ def journaux(c, **params):
     return body
 
 
+# Le curseur de départ se lit avec `limit=5000` (taille de l'anneau) : l'anneau garde aussi les lignes des tests
+# précédents, et `after=0` avec la limite par défaut s'arrêterait aux 1 000 plus anciennes.
+
+
 def test_the_request_line_is_collected_after_the_request(monkeypatch):
     with TestClient(app_with(monkeypatch, RPG_SANTE_TOKEN=TOKEN)) as c:
-        start = journaux(c, after=0)["next"]
+        start = journaux(c, after=0, limit=5000)["next"]
         rid = c.get("/api/v1/nulle-part").headers["X-Request-ID"]
         out = journaux(c, after=start)
     uuid.UUID(out["instance"])
@@ -249,7 +253,7 @@ def test_the_request_line_is_collected_after_the_request(monkeypatch):
 
 def test_after_returns_only_newer_lines(monkeypatch):
     with TestClient(app_with(monkeypatch, RPG_SANTE_TOKEN=TOKEN)) as c:
-        start = journaux(c, after=0)["next"]
+        start = journaux(c, after=0, limit=5000)["next"]
         c.get("/api/v1/nulle-part")
         c.get("/api/v1/nulle-part")
         first = journaux(c, after=start, limit=1)
@@ -262,7 +266,7 @@ def test_after_returns_only_newer_lines(monkeypatch):
 
 def test_healthz_requests_are_not_kept(monkeypatch):
     with TestClient(app_with(monkeypatch, RPG_SANTE_TOKEN=TOKEN)) as c:
-        start = journaux(c, after=0)["next"]
+        start = journaux(c, after=0, limit=5000)["next"]
         c.get("/healthz")
         c.get("/healthz", headers={"X-Sante-Token": TOKEN})
         journaux(c, after=start)
@@ -272,7 +276,7 @@ def test_healthz_requests_are_not_kept(monkeypatch):
 
 def test_a_secret_sent_in_a_request_never_reaches_the_collected_lines(monkeypatch):
     with TestClient(app_with(monkeypatch, RPG_SANTE_TOKEN=TOKEN)) as c:
-        start = journaux(c, after=0)["next"]
+        start = journaux(c, after=0, limit=5000)["next"]
         c.get(f"/api/v1/nulle-part?token={SENTINEL}", headers={"Authorization": f"Bearer {SENTINEL}",
                                                                "Cookie": f"s={SENTINEL}"})
         c.post("/api/v1/sessions", json={"secret": SENTINEL}, headers={"Authorization": f"Bearer {SENTINEL}"})
