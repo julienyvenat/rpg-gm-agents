@@ -3,6 +3,7 @@
 Contrat : rpg-platform `docs/conventions-inter-services.md`, « Point de santé enrichi et collecte ».
 """
 import json
+import logging
 import re
 import uuid
 
@@ -17,7 +18,7 @@ from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.config import Limits, Settings
 from rpg_gm_agents.errors import LLMUnavailable
 from rpg_gm_agents.llm.types import Message
-from rpg_gm_agents.logging_utils import LogRing
+from rpg_gm_agents.logging_utils import RING, LogRing, log_event
 
 TOKEN = "jeton-sante-de-test"
 SENTINEL = "SENTINEL-sante-7f3a"
@@ -283,6 +284,18 @@ def test_a_secret_sent_in_a_request_never_reaches_the_collected_lines(monkeypatc
         out = journaux(c, after=start)
     assert out["lines"] and SENTINEL not in json.dumps(out)
 
+
+def test_amounts_stay_out_of_the_collected_lines():
+    """CDC : jamais de montant dans ce que relève le collecteur ; la sortie standard du service garde la ligne entière."""
+    start = json.loads(RING.read("i", 0, 5000))["next"]
+    log_event("llm.budget.alert", logging.WARNING, scope="month", unit="eur", spent=40.12, limit=50.0)
+    log_event("budget.exceeded", reason="session", spent=7.5, limit=5.0, cost_eur=0.3, tokens_in=12)
+    lines = json.loads(RING.read("i", start, 5000))["lines"]
+    assert [l["event"] for l in lines] == ["llm.budget.alert", "budget.exceeded"]
+    assert lines[0]["scope"] == "month" and lines[1]["reason"] == "session" and lines[1]["tokens_in"] == 12
+    text = json.dumps(lines)
+    assert not {"spent", "limit", "cost_eur"} & {k for l in lines for k in l}
+    assert "40.12" not in text and "50.0" not in text and "7.5" not in text and "0.3" not in text
 
 def test_ring_counts_lost_lines():
     ring = LogRing(size=3)

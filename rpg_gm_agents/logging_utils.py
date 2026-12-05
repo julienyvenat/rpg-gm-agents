@@ -62,6 +62,8 @@ MESSAGES = {
     "llm.member.keys_disabled": "AI provider master key not found; members' keys cannot be used by this server",
 }
 LIBRARY_EVENT, LIBRARY_MESSAGE = "library_event", "Library event"
+# Montants (euros, plafonds) : écrits sur la sortie du service, jamais dans l'anneau relevé par la page santé (CDC).
+AMOUNTS = frozenset({"cost_eur", "spent", "limit"})
 
 # Un dict mutable par action : une valeur liée dans une tâche fille reste visible de la ligne de la requête.
 CONTEXT: ContextVar[dict | None] = ContextVar("gm_agents_log_context", default=None)
@@ -176,7 +178,9 @@ class JsonFormatter(logging.Formatter):
         if not getattr(record, "_rpg_ring", False):  # un enregistrement écrit par deux gestionnaires : une seule ligne
             record._rpg_ring = True
             if not _ring_skips(own, record):
-                RING.add(line)
+                kept = {k: v for k, v in out.items() if k not in AMOUNTS}
+                RING.add(line if len(kept) == len(out) else redact(json.dumps(kept, ensure_ascii=False,
+                                                                              default=lambda _: None)))
         return line
 
 
