@@ -62,7 +62,7 @@ que le fournisseur est en cause, ou la partie n'a pas de chaîne pour le MJ IA i
    (clé Claude API, clé OpenRouter ou abonnement Claude). Une ligne est écrite : horodatage, raison, membre, façon et
    modèle précédents et suivants ; **jamais de montant**. Une seule relève par maillon refusé, même si plusieurs appels
    échouent ensemble (verrou par séance).
-2. La table est prévenue aussitôt (outil MCP `report_provider_relief` de rpg-table, opération stable par relève) : elle
+2. La table est prévenue aussitôt (outil MCP `report_provider_relief` de rpg-table : `reason`, `at`, `from_provider`, `to_provider` ; opération stable par relève) : elle
    annonce la relève à tous sans montant (« Le MJ IA continue avec la clé de Léa ») et l'écrit au journal de l'hôte.
 3. Clé suivante : **le même appel est rejoué** avec elle, avec les mêmes messages (consignes, mémoire de séance et de
    campagne, scénario préparé, contexte) : le tour en cours se termine, la bascule ne dure que le temps de relire la

@@ -170,8 +170,8 @@ def test_cap_reached_mid_turn_the_turn_ends_with_the_relief_announced_without_am
     # FIP-18 : une seule annonce à la table, sans montant ; le nom du membre suivant, sa façon et son modèle.
     (session, report), = table.reports
     assert session == sid and report["reason"] == "cap"
-    assert report["from"] == {"member": "marc", "user_id": MARC, "provider": "claude_api", "model": "claude-haiku-5-5"}
-    assert report["to"] == {"member": "lea", "user_id": LEA, "provider": "openrouter",
+    assert report["from_provider"] == {"member": "marc", "user_id": MARC, "provider": "claude_api", "model": "claude-haiku-5-5"}
+    assert report["to_provider"] == {"member": "lea", "user_id": LEA, "provider": "openrouter",
                             "model": "anthropic/claude-haiku-5.5"}
     assert no_amount(report) and KEYS[LEA] not in json.dumps(report)
     # Journal de relève : partie, horodatage, raison, fournisseurs précédent et suivant ; jamais de montant.
@@ -196,7 +196,7 @@ def test_without_any_relief_the_game_goes_to_the_human_gm_without_technical_erro
     assert handed.value.code == "ai_gm_handed_over" and handed.value.reason == "provider_session_cap"
     assert providers.calls == []
     (_, report), = table.reports
-    assert report["to"] is None and report["reason"] == "cap" and no_amount(report)
+    assert report["to_provider"] is None and report["reason"] == "cap" and no_amount(report)
     (row,) = reliefs(engine, sid)
     assert row.to_user is None and row.position == -1
     # Les appels suivants ne redemandent rien au hub ni au membre ; l'annonce est rejouée à l'identique (même
@@ -214,7 +214,7 @@ def test_a_withdrawn_consent_hands_over_to_the_relief_at_the_next_call():
     asyncio.run(turn_of(llm, turn(), calls=1))
     hub.accepted[MARC] = False  # FIP-14 : retrait ; la sélection en cache le croit encore utilisable
     assert asyncio.run(turn_of(llm, turn(), calls=1)) == ["Réponse (0002)"]
-    assert table.reports[0][1]["reason"] == "withdrawn" and table.reports[0][1]["to"]["member"] == "lea"
+    assert table.reports[0][1]["reason"] == "withdrawn" and table.reports[0][1]["to_provider"]["member"] == "lea"
 
 
 def test_a_refused_key_or_exhausted_credit_relieves_and_a_relief_not_usable_is_skipped():
@@ -225,7 +225,7 @@ def test_a_refused_key_or_exhausted_credit_relieves_and_a_relief_not_usable_is_s
     providers.fail[KEYS[MARC]] = "llm_rejected"  # clé refusée ou crédit épuisé chez le fournisseur
     assert asyncio.run(turn_of(llm, turn(), calls=1)) == ["Réponse (0002)"]
     (_, report), = table.reports
-    assert report["reason"] == "key_refused" and report["to"]["member"] == "lea"
+    assert report["reason"] == "key_refused" and report["to_provider"]["member"] == "lea"
     assert [row.to_user for row in reliefs(engine, sid)] == [LEA]
 
 
@@ -247,7 +247,7 @@ def test_a_relief_to_a_claude_subscription_hands_the_table_over_to_that_members_
     with pytest.raises(HandedOver):
         asyncio.run(turn_of(llm, turn(), calls=1))
     (_, report), = table.reports
-    assert report["to"] == {"member": "paul", "user_id": PAUL, "provider": "claude_subscription", "model": None}
+    assert report["to_provider"] == {"member": "paul", "user_id": PAUL, "provider": "claude_subscription", "model": None}
     (row,) = reliefs(engine, sid)
     assert row.to_mode == "claude_subscription" and row.position == 1
 
@@ -280,7 +280,7 @@ def test_the_table_receives_the_relief_on_its_own_session_through_mcp():
             return "table-token"
     engine, llm, hub, providers, table, turn, sid = setup([entry(MARC, "marc")])
     dice = TableDice(engine, Settings(provider="fake"), TableTokens(), backend=Backend())
-    report = {"operation_id": "op", "reason": "cap", "at": "2026-12-06T00:00:00+00:00", "from": None, "to": None}
+    report = {"operation_id": "op", "reason": "cap", "at": "2026-12-06T00:00:00+00:00", "from_provider": None, "to_provider": None}
     assert asyncio.run(dice.report_relief(sid, report)) == {"applied": True}
     assert Backend.calls == [("report_provider_relief", {"session_id": TABLE, **report})]
     assert asyncio.run(dice.report_relief("unlinked", report)) is None

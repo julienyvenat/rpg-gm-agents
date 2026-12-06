@@ -356,7 +356,8 @@ class MemberRouter:
         if self.notify is None or row is None or row.reason == "resumed":
             return
         report = {"operation_id": str(uuid5(NAMESPACE_URL, f"rpg-gm-agents:provider-relief:{session_id}:{row.id}")),
-                  "reason": row.reason, "at": row.at.isoformat(), "from": row.side("from"), "to": row.side("to")}
+                  "reason": row.reason, "at": row.at.isoformat(), "from_provider": row.side("from"),
+                  "to_provider": row.side("to")}
         try:
             await asyncio.wait_for(self.notify(session_id, report), timeout=5)
         except Exception as error:  # noqa: BLE001 - l'annonce est rejouée au prochain appel refusé
