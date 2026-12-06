@@ -7,7 +7,9 @@ MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": 
 
 def test_healthz():
     with TestClient(create_app()) as client:
-        assert client.get("/healthz").json() == {"status": "ok", "service": "rpg-gm-agents"}
+        body = client.get("/healthz").json()  # corps enrichi détaillé dans tests/test_sante.py (page santé, lot 1)
+        assert body["status"] == "ok" and body["service"] == "rpg-gm-agents"
+        assert body["dependencies"]["database"]["status"] == "ok" and "metrics" not in body
 
 
 def test_openapi():

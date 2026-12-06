@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
 import time
@@ -15,6 +16,7 @@ from rpg_gm_agents.errors import BudgetExceeded, ConfigError, HandedOver, Invali
 from rpg_gm_agents.llm.budget import TurnBudget, cost_eur
 from rpg_gm_agents.llm.members import NO_RELIEF
 from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.sante import AI_PROVIDERS, SLOW_S
 from rpg_gm_agents.llm.types import LLMProvider, LLMRequest, LLMResponse, Message, ToolSpec, Usage
 
 T = TypeVar("T", bound=BaseModel)
@@ -170,9 +172,12 @@ class LLMClient:
                     max_tokens, temperature, fallback) -> LLMResponse:
         label = lease.label if lease is not None else provider.name
         bill = lease.route.price if lease is not None else res.price  # clé d'un membre : son tarif, en dollars
+        # Page santé : compteurs par nom technique du fournisseur (jamais le libellé du membre), rôle et partie.
+        sante = functools.partial(AI_PROVIDERS.record, provider.name, role, budget.session.session_id)
         if guard is not None:
             reason = guard.admit(res.held_eur)
             if reason:
+                sante(relay=True)
                 budget.cancel(res)
                 return await self._fall_back(reason, role, model, messages, budget, tools=tools,
                                              response_model=response_model, max_tokens=max_tokens, temperature=temperature)
@@ -182,6 +187,7 @@ class LLMClient:
         try:
             resp = await provider.complete(req)
         except asyncio.CancelledError:
+            sante(call=True, slow=time.monotonic() - t0 > SLOW_S)
             budget.record_cancelled(res)  # la requête est partie : le fournisseur a pu facturer l'entrée
             estimate = Usage(res.est_input, 0)
             billed = cost_eur(bill, estimate)
@@ -195,6 +201,7 @@ class LLMClient:
             raise
         except BaseException as error:
             self.failures.append((role, int((time.monotonic() - t0) * 1000)))
+            sante(call=True, error=True, slow=time.monotonic() - t0 > SLOW_S)
             if getattr(error, 'response_received', False):
                 usage = getattr(error, 'response_usage', None)
                 if not isinstance(usage, Usage) or not usage.valid():
@@ -219,6 +226,7 @@ class LLMClient:
                     guard.settle(res.held_eur, 0.0)
                     reason = guard.api_failed(error)
                     if reason:
+                        sante(relay=True)
                         return await self._fall_back(reason, role, model, messages, budget, tools=tools,
                                                      response_model=response_model, max_tokens=max_tokens,
                                                      temperature=temperature)
@@ -228,6 +236,7 @@ class LLMClient:
             # Fournisseur muet sur la consommation : on impute le pire cas réservé (jamais zéro).
             usage = Usage(res.est_input, res.max_tokens)
         duration = int((time.monotonic() - t0) * 1000)
+        sante(call=True, slow=duration > SLOW_S * 1000)
         billed = cost_eur(bill, usage)
         if not fallback:  # le faux fournisseur de repli ne coûte rien : seule sa ligne de bascule entre au suivi
             self._notify(CallRecord(role, model, usage, billed, duration, label))

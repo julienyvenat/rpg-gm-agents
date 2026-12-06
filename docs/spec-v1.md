@@ -198,7 +198,7 @@ fenêtre (`MEMORY_WINDOW`, défaut 20 messages) via le rôle `narrator`.
 | `GET /sessions/{id}/turns` | liste paginée (`limit/offset`, ordre `seq`, `id`) | `gm-agents:turn` |
 | `POST /consult/arbiter` (`session_id`, `actor_ref`, `text`) · `/consult/narrator` (`session_id`, `text`, `scene_context?`) · `/consult/scene` (`session_id`, `text`) | consultation MJ humain : propositions seulement (`applied:false`, `visibility:gm`), vue MJ du lore, jets d'un espace séparé des tours (graine, `-n`), rien d'écrit en mémoire ni au journal des tours, aucun appel à characters (écriture) ni à rpg-media ; la dépense compte dans la session ; `ConsultLog` ne garde que type, hash et coût | `gm-agents:consult` + MJ de la campagne (appartenance courante), session ouverte |
 | `POST /generate/universe` · `GET /generate/{job_id}` · `POST /generate/{job_id}/publish` | architecte, brouillon puis publication humaine | `gm-agents:generate` |
-| `GET /healthz` | sonde de vie, sans appel fournisseur | — |
+| `GET /healthz` | sonde de vie, sans appel fournisseur ; base contrôlée (`SELECT 1`, gardé 10 s) ; `metrics` avec `X-Sante-Token` | — |
 
 Conventions : `lang=en|fr` (défaut `en`), pagination `items/total/limit/offset`,
 enveloppe d'erreur unique `{error:{code,message,details},request_id}`,
@@ -236,8 +236,8 @@ résultat qui cite des règles ou du lore.
 | MCP stdio | local | idem, jeton lu dans `RPG_TOKEN_FILE` avant chaque outil protégé |
 | CLI | `rpg-gm-agents serve`, `mcp`, `play` (harnais de partie scriptée, tâche 06), `eval` (banc, tâche 10) | jetons dev |
 
-`GET /healthz` → `{"status": "ok", "service": "rpg-gm-agents"}`, sans appel
-fournisseur ni dépendance. Mêmes règles d'autorisation et mêmes erreurs
+`GET /healthz` → `{"status", "service", "version", "started_at", "dependencies": {"database"}}`, sans appel
+fournisseur (page santé, lot 1 : README, « Point de santé »). Mêmes règles d'autorisation et mêmes erreurs
 sur REST et MCP (logique partagée).
 
 ## 8. Identité et autorisation

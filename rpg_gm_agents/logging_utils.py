@@ -6,16 +6,20 @@ mcp…) et tout enregistrement émis hors de `log_event` deviennent `library_eve
 
 Chaque ligne porte le contexte de l'action en cours (`request_id`, `session_id`, `user_id`) et passe par un filtre de
 motifs de secrets ; les appels httpx sortants portent le `X-Request-ID` de l'action (rpg-platform
-`docs/conventions-inter-services.md`, « Contexte d'une action et propagation »).
+`docs/conventions-inter-services.md`, « Contexte d'une action et propagation »). Les lignes écrites sont aussi gardées
+dans un anneau en mémoire (`RING`), relevé par le collecteur de la page santé (`rpg_gm_agents/sante.py`).
 """
 from __future__ import annotations
 
 import functools
+import itertools
 import json
 import logging
 import re
 import sys
+import threading
 import uuid
+from collections import deque
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
@@ -60,6 +64,8 @@ MESSAGES = {
     "llm.member.relief_announce_failed": "Provider relief could not be announced to the table; replayed at next call",
 }
 LIBRARY_EVENT, LIBRARY_MESSAGE = "library_event", "Library event"
+# Montants (euros, plafonds) : écrits sur la sortie du service, jamais dans l'anneau relevé par la page santé (CDC).
+AMOUNTS = frozenset({"cost_eur", "spent", "limit"})
 
 # Un dict mutable par action : une valeur liée dans une tâche fille reste visible de la ligne de la requête.
 CONTEXT: ContextVar[dict | None] = ContextVar("gm_agents_log_context", default=None)
@@ -119,6 +125,44 @@ def in_action(fn):
     return wrapper
 
 
+class LogRing:
+    """Dernières lignes écrites (déjà filtrées), relevées par le collecteur via `/healthz/journaux` (page santé, lot 1).
+    La chaîne finale est gardée telle quelle et décodée seulement à la lecture ; `seq` croît d'une unité par ligne."""
+
+    def __init__(self, size: int = 5000):
+        self._lines: deque[tuple[int, str]] = deque(maxlen=size)
+        self._seq = 0
+        self._lock = threading.Lock()
+
+    def add(self, line: str) -> None:
+        with self._lock:
+            self._seq += 1
+            self._lines.append((self._seq, line))
+
+    def read(self, instance: str, after: int, limit: int) -> str:
+        """Corps JSON de `/healthz/journaux`, assemblé par concaténation : aucune ligne n'est décodée ni réencodée
+        (le décodage de 5 000 lignes coûtait l'essentiel du surcoût de la collecte)."""
+        with self._lock:
+            oldest = self._lines[0][0] if self._lines else self._seq + 1
+            start = max(0, after + 1 - oldest)  # les numéros de l'anneau se suivent
+            picked = list(itertools.islice(self._lines, start, start + limit))
+        # Chaque ligne gardée est un objet JSON non vide (`{…}`) : `seq` est inséré en tête.
+        lines = ",".join('{"seq":%d,%s' % (seq, line[1:]) for seq, line in picked)
+        return '{"instance":%s,"next":%d,"lost":%d,"lines":[%s]}' % (
+            json.dumps(instance), picked[-1][0] if picked else after, max(0, oldest - after - 1), lines)
+
+
+RING = LogRing()
+INSTANCE = str(uuid.uuid4())  # identifie le processus : un redémarrage remet `seq` à zéro
+
+
+def _ring_skips(own: bool, record: logging.LogRecord) -> bool:
+    """Accès à `/healthz` (sondes toutes les 10 à 30 s) : écrits sur la sortie, pas gardés dans l'anneau."""
+    fields = getattr(record, "fields", None) if own else None
+    return (isinstance(fields, dict) and record.event == "http.request"
+            and str(fields.get("route", "")).startswith("/healthz"))
+
+
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         ts = datetime.fromtimestamp(record.created, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
@@ -132,7 +176,14 @@ class JsonFormatter(logging.Formatter):
             if isinstance(fields, dict):
                 # Un champ de contexte vide passé par l'appelant n'efface pas celui de l'action.
                 out.update({k: v for k, v in fields.items() if k in ALLOWED and (v or k not in CONTEXT_FIELDS)})
-        return redact(json.dumps(out, ensure_ascii=False, default=lambda _: None))
+        line = redact(json.dumps(out, ensure_ascii=False, default=lambda _: None))
+        if not getattr(record, "_rpg_ring", False):  # un enregistrement écrit par deux gestionnaires : une seule ligne
+            record._rpg_ring = True
+            if not _ring_skips(own, record):
+                kept = {k: v for k, v in out.items() if k not in AMOUNTS}
+                RING.add(line if len(kept) == len(out) else redact(json.dumps(kept, ensure_ascii=False,
+                                                                              default=lambda _: None)))
+        return line
 
 
 # Fournisseur tiers (IA, Paperclip) : `extensions={NO_REQUEST_ID: True}` sur l'appel, ou `third_party(client)` pour un
