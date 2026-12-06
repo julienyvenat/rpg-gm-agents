@@ -74,17 +74,20 @@ class ProviderRelief(SQLModel, table=True):
     from_name: Optional[str] = None
     from_mode: Optional[str] = None
     from_model: Optional[str] = None
+    from_model_name: Optional[str] = None
     to_user: Optional[str] = None  # None : plus de relève, MJ humain
     to_name: Optional[str] = None
     to_mode: Optional[str] = None
     to_model: Optional[str] = None
+    to_model_name: Optional[str] = None
     position: int = 0
 
     def side(self, prefix: str) -> dict[str, Any] | None:
         user = getattr(self, prefix + "_user")
         return None if user is None else {"member": getattr(self, prefix + "_name"), "user_id": user,
                                           "provider": getattr(self, prefix + "_mode"),
-                                          "model": getattr(self, prefix + "_model")}
+                                          "model": getattr(self, prefix + "_model"),
+                                          "model_name": getattr(self, prefix + "_model_name")}
 
 
 def relief_reason(cause: str) -> str:
@@ -326,20 +329,20 @@ class MemberRouter:
 
     async def _relieve(self, session_id: str, route: Route, cause: str) -> tuple[int, dict[str, Any]] | None:
         """Écrit la relève au journal et l'annonce ; rend le maillon suivant (position, élément) ou None (MJ humain)."""
-        try:
-            data = await self.hub.selection(route.hub_session)
-            self._cache[route.hub_session] = (self.clock() + SELECTION_CACHE_S, data)
-            chain = [item if isinstance(item, dict) else {} for item in data.get("chain") or []]
-        except LLMUnavailable:
-            chain = []  # hub injoignable : aucune relève sûre, l'hôte reprend la main
+        # Hub injoignable : rien n'est écrit ni annoncé, l'appel est refusé comme en dehors d'une relève et la relève
+        # sera retentée au prochain appel (une panne du hub ne passe pas la main pour toute la séance).
+        data = await self.hub.selection(route.hub_session)
+        self._cache[route.hub_session] = (self.clock() + SELECTION_CACHE_S, data)
+        chain = [item if isinstance(item, dict) else {} for item in data.get("chain") or []]
         following = next(((i, item) for i, item in enumerate(chain) if i > route.position and item.get("usable")
                           and item.get("mode") in KEY_KINDS + ("claude_subscription",)), None)
         current = chain[route.position] if route.position < len(chain) else {}
         after = following[1] if following else {}
         row = ProviderRelief(session_id=session_id, reason=relief_reason(cause), cause=cause,
                              from_user=route.user_id, from_name=current.get("username"), from_mode=route.kind,
-                             from_model=route.model or None, to_user=str(after["user_id"]) if following else None,
-                             to_name=after.get("username"), to_mode=after.get("mode"), to_model=after.get("model"),
+                             from_model=route.model or None, from_model_name=current.get("model_name"),
+                             to_user=str(after["user_id"]) if following else None, to_name=after.get("username"),
+                             to_mode=after.get("mode"), to_model=after.get("model"), to_model_name=after.get("model_name"),
                              position=following[0] if following else HUMAN)
         with Session(self.engine) as s:
             s.add(row)
@@ -365,9 +368,10 @@ class MemberRouter:
                       error_type=type(error).__name__, reason=getattr(error, "reason", None))
 
     async def reset(self, session_id: str) -> None:
-        """L'hôte relance le MJ IA interne (console, reprise) après que la partie lui a été passée (MJ humain ou Claude
-        d'un membre) : la chaîne repart du fournisseur principal. Sans passage de main, rien ne change (une pause de
-        l'hôte ne ramène pas une clé déjà relevée)."""
+        """Le MJ IA interne reprend la partie après que la main a été passée (MJ humain ou Claude d'un membre) : reprise
+        par l'hôte (`/resume`), ou nouveau tour confié par la table, seule autorité sur qui mène (l'hôte repasse au MJ IA
+        interne, ou la vigie le choisit). La chaîne repart du fournisseur principal. Sans passage de main, rien ne change
+        (une pause de l'hôte ne ramène pas une clé déjà relevée)."""
         last = self.last_relief(session_id)
         if last is None or last.reason == "resumed" or last.position != HUMAN and last.to_mode in KEY_KINDS:
             return

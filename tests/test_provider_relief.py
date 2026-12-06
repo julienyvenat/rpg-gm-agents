@@ -107,8 +107,11 @@ class Table:
         self.reports.append((session_id, report))
 
 
+NAMES = {"claude-haiku-5-5": "Claude Haiku 5.5", "anthropic/claude-haiku-5.5": "Claude Haiku 5.5 (OpenRouter)"}
+
+
 def entry(user, username, mode="claude_api", model="claude-haiku-5-5"):
-    return {"user_id": user, "username": username, "mode": mode, "model": model}
+    return {"user_id": user, "username": username, "mode": mode, "model": model, "model_name": NAMES.get(model)}
 
 
 def setup(chain):
@@ -170,9 +173,10 @@ def test_cap_reached_mid_turn_the_turn_ends_with_the_relief_announced_without_am
     # FIP-18 : une seule annonce à la table, sans montant ; le nom du membre suivant, sa façon et son modèle.
     (session, report), = table.reports
     assert session == sid and report["reason"] == "cap"
-    assert report["from_provider"] == {"member": "marc", "user_id": MARC, "provider": "claude_api", "model": "claude-haiku-5-5"}
+    assert report["from_provider"] == {"member": "marc", "user_id": MARC, "provider": "claude_api",
+                                       "model": "claude-haiku-5-5", "model_name": "Claude Haiku 5.5"}
     assert report["to_provider"] == {"member": "lea", "user_id": LEA, "provider": "openrouter",
-                            "model": "anthropic/claude-haiku-5.5"}
+                                     "model": "anthropic/claude-haiku-5.5", "model_name": "Claude Haiku 5.5 (OpenRouter)"}
     assert no_amount(report) and KEYS[LEA] not in json.dumps(report)
     # Journal de relève : partie, horodatage, raison, fournisseurs précédent et suivant ; jamais de montant.
     (row,) = reliefs(engine, sid)
@@ -247,7 +251,8 @@ def test_a_relief_to_a_claude_subscription_hands_the_table_over_to_that_members_
     with pytest.raises(HandedOver):
         asyncio.run(turn_of(llm, turn(), calls=1))
     (_, report), = table.reports
-    assert report["to_provider"] == {"member": "paul", "user_id": PAUL, "provider": "claude_subscription", "model": None}
+    assert report["to_provider"] == {"member": "paul", "user_id": PAUL, "provider": "claude_subscription", "model": None,
+                                     "model_name": None}
     (row,) = reliefs(engine, sid)
     assert row.to_mode == "claude_subscription" and row.position == 1
 
@@ -292,8 +297,13 @@ def test_a_turn_handed_over_ends_with_a_stable_code_the_table_recognises(tmp_pat
     from tests.support.env import Env, parse_sse
 
     class Handed:
+        resets = []
+
         async def route(self, session_id):
             raise HandedOver("provider_session_cap")
+
+        async def reset(self, session_id):
+            self.resets.append(session_id)
     e = Env(tmp_path)
     e.services.llm.router = Handed()
     sid = e.create_session().json()["id"]
@@ -302,3 +312,25 @@ def test_a_turn_handed_over_ends_with_a_stable_code_the_table_recognises(tmp_pat
     error = events[-1]["data"]["error"]
     assert error["code"] == "ai_gm_handed_over" and error["details"] == [{"code": "provider_session_cap"}]
     assert events[-1]["data"]["event_visibility"] == "all" and no_amount(error)
+    # Un tour du MJ IA interne confié par la table fait repartir la chaîne (l'hôte ou la vigie le lui a rendu).
+    assert Handed.resets == [sid]
+
+
+def test_a_hub_outage_during_a_relief_never_hands_the_game_over():
+    engine, llm, hub, providers, table, turn, sid = setup([entry(MARC, "marc"),
+                                                          entry(LEA, "lea", "openrouter", "anthropic/claude-haiku-5.5")])
+    hub.caps[MARC] = 0.0
+    real = hub.__call__
+
+    def down(request):
+        if request.url.path.endswith("/selection") and any(p == "credential" for p, _ in hub.requests):
+            return httpx.Response(503, json={})
+        return real(request)
+    llm.router.hub._http = httpx.AsyncClient(transport=httpx.MockTransport(down))
+    with pytest.raises(LLMUnavailable) as refused:
+        asyncio.run(turn_of(llm, turn(), calls=1))
+    # Refus ordinaire, sans relève écrite ni annonce : la relève est retentée au prochain appel.
+    assert not isinstance(refused.value, HandedOver) and refused.value.reason == "ai_provider_hub_unavailable"
+    assert reliefs(engine, sid) == [] and table.reports == []
+    llm.router.hub._http = httpx.AsyncClient(transport=httpx.MockTransport(hub))
+    assert asyncio.run(turn_of(llm, turn(), calls=1)) == ["Réponse (0002)"]

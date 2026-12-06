@@ -321,6 +321,11 @@ class TurnService:
         limits_holder: dict[str, Any] = {}
         try:
             await self._authority(req,turn_id)
+            router = getattr(self.llm, "router", None)
+            if router is not None and not human:
+                # Relève (lot 4) : un tour du MJ IA interne après un passage de main veut dire que la table le lui a
+                # rendu ; la chaîne de l'hôte repart du fournisseur principal.
+                await router.reset(req.session_id)
             with Session(self.engine) as s:
                 sess = s.get(GameSession, req.session_id)
                 limits = Limits(self.settings.limits.max_tokens_per_turn, sess.budget_tokens,

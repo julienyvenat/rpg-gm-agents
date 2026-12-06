@@ -53,15 +53,16 @@ refusé, au hub ou par le fournisseur, le maillon courant est relevé :
 | `cap` | `provider_session_cap`, `provider_month_cap` |
 | `withdrawn` | `ai_provider_not_accepted` (accord retiré, membre parti ; aussi un maillon courant devenu `usable: false`) |
 | `key_refused` | `ai_provider_key_missing`, `provider_keys_disabled`, `llm_rejected` (clé refusée, crédit épuisé) |
-| `provider_error` | toute autre erreur du fournisseur (réseau, limite d'usage, réponse inexploitable) |
+| `provider_error` | toute autre erreur du fournisseur (réseau, limite d'usage `llm_rate_limited` comprise, réponse inexploitable) : comme le CDC le demande (§7, « erreur du fournisseur → relève »), même une erreur passagère relève le membre pour le reste de la séance, plutôt que de faire attendre la table |
 
 `ai_provider_hub_unavailable`, `no_ai_provider` et `ai_provider_subscription` ne déclenchent pas de relève (rien ne dit
 que le fournisseur est en cause, ou la partie n'a pas de chaîne pour le MJ IA interne).
 
-1. La sélection est relue au hub **sans cache** ; le maillon suivant est le premier après le courant qui est `usable`
+1. La sélection est relue au hub **sans cache** (hub injoignable : rien n'est écrit ni annoncé, l'appel est refusé avec
+   `ai_provider_hub_unavailable` et la relève est retentée au prochain appel ; une panne du hub ne passe jamais la main) ; le maillon suivant est le premier après le courant qui est `usable`
    (clé Claude API, clé OpenRouter ou abonnement Claude). Une ligne est écrite : horodatage, raison, membre, façon et
    modèle précédents et suivants ; **jamais de montant**. Une seule relève par maillon refusé, même si plusieurs appels
-   échouent ensemble (verrou par séance).
+   échouent ensemble (verrou par séance, en mémoire : une seule instance active, comme pour les tours).
 2. La table est prévenue aussitôt (outil MCP `report_provider_relief` de rpg-table : `reason`, `at`, `from_provider`, `to_provider` ; opération stable par relève) : elle
    annonce la relève à tous sans montant (« Le MJ IA continue avec la clé de Léa ») et l'écrit au journal de l'hôte.
 3. Clé suivante : **le même appel est rejoué** avec elle, avec les mêmes messages (consignes, mémoire de séance et de
@@ -72,8 +73,9 @@ que le fournisseur est en cause, ou la partie n'a pas de chaîne pour le MJ IA i
    main, jamais comme une erreur technique ; la table donne la main au Claude du membre ou à l'hôte (FIP-19). Les appels
    suivants de la séance sont refusés de même sans rien demander au hub ; l'annonce est rejouée à l'identique.
 
-Quand l'hôte relance le MJ IA interne depuis sa console (`POST /sessions/{id}/resume`) après un passage de main, la chaîne
-repart du fournisseur principal (ligne `resumed`). Une simple pause ne ramène pas une clé déjà relevée. La séance suivante
+Après un passage de main, la chaîne repart du fournisseur principal (ligne `resumed`) dès que le MJ IA interne reprend la
+partie : l'hôte le relance depuis sa console (`POST /sessions/{id}/resume`), ou la table lui confie de nouveau un tour
+(l'hôte repasse au MJ IA interne, ou la vigie le choisit après un Claude muet) ; la table est seule à décider qui mène. Une simple pause ne ramène pas une clé déjà relevée. La séance suivante
 repart toujours du fournisseur principal (journal par séance).
 
 Limite connue : l'abonnement Claude d'un membre qui arrive à sa limite pendant qu'il mène la partie est relevé par la
