@@ -11,8 +11,9 @@ from typing import Any, Awaitable, Callable, Optional, Type, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from rpg_gm_agents.config import Price, Settings
-from rpg_gm_agents.errors import BudgetExceeded, ConfigError, InvalidModelOutput, LLMUnavailable
+from rpg_gm_agents.errors import BudgetExceeded, ConfigError, HandedOver, InvalidModelOutput, LLMUnavailable
 from rpg_gm_agents.llm.budget import TurnBudget, cost_eur
+from rpg_gm_agents.llm.members import NO_RELIEF
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.llm.types import LLMProvider, LLMRequest, LLMResponse, Message, ToolSpec, Usage
 
@@ -114,6 +115,20 @@ class LLMClient:
         # Partie de démo du hub : toujours le faux fournisseur réactif, sans clé ni membre désigné (PRS-7). En production,
         # c'est la seule partie qu'il sert, avec la bascule du crédit Claude API de la préprod (llm/guard.py).
         route = None if fallback or demo or self.router is None else await self.router.route(budget.session.session_id)
+        while True:
+            try:
+                return await self._attempt(route, role, messages, budget, tools=tools, response_model=response_model,
+                                           max_tokens=max_tokens, temperature=temperature, fallback=fallback)
+            except LLMUnavailable as error:
+                if route is None or isinstance(error, HandedOver) or error.reason in NO_RELIEF:
+                    raise
+                # Relève (lot 4, FIP-17) : le même appel, avec le même état, part au maillon suivant de la chaîne de
+                # l'hôte ; le tour en cours se termine avec lui. Sans maillon : HandedOver, la table passe la main.
+                route = await self.router.relieve(budget.session.session_id, route, error.reason)
+
+    async def _attempt(self, route, role: str, messages: list[Message], budget: TurnBudget, *, tools, response_model,
+                       max_tokens: int, temperature: float, fallback: str) -> LLMResponse:
+        demo = budget.session.demo
         if route is not None:
             # Partie d'un membre : le modèle choisi par l'hôte pour tous les rôles (FIP-5), jamais de faux fournisseur.
             # Son argent est protégé par ses plafonds au hub (en dollars) : le budget du tour ne garde que les jetons.

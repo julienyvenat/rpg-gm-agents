@@ -56,6 +56,8 @@ MESSAGES = {
     "llm.budget.alert_failed": "Claude API budget alert could not be recorded or delivered; retried later",
     "llm.member.settle_failed": "Member provider usage could not be reported to the hub; its estimate stays counted",
     "llm.member.keys_disabled": "AI provider master key not found; members' keys cannot be used by this server",
+    "llm.member.relief": "Game AI provider relieved by the next one of the host's order, or handed over",
+    "llm.member.relief_announce_failed": "Provider relief could not be announced to the table; replayed at next call",
 }
 LIBRARY_EVENT, LIBRARY_MESSAGE = "library_event", "Library event"
 

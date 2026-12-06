@@ -188,13 +188,14 @@ def test_the_game_runs_with_the_designated_members_key_and_its_cost_is_reconcile
 
 
 def test_no_key_is_used_without_accepted_consent_and_a_withdrawal_applies_at_the_next_call():
-    engine, llm, hub, member, server, turn, _ = setup(member=Member(answer(), answer("Encore.")))
+    engine, llm, hub, member, server, turn, sid = setup(member=Member(answer(), answer("Encore.")))
     hub.accepted = False
     with pytest.raises(LLMUnavailable) as refused:
         say(llm, turn())
     assert refused.value.reason == "ai_provider_not_accepted" and member.keys == [] and server.requests == []
     hub.accepted = True
     llm.router._cache.clear()
+    asyncio.run(llm.router.reset(sid))  # sans relève, l'hôte avait repris la main (lot 4) ; il relance le MJ IA
     assert say(llm, turn()).content == "La porte grince."
     # Retrait (FIP-14) : la sélection encore en cache dit « utilisable », mais le hub refuse la clé à l'appel suivant.
     hub.accepted = False
@@ -377,6 +378,7 @@ def test_services_wire_the_router_and_production_is_members_only(tmp_path, monke
         svc = build_services(env={**env, "GM_AGENTS_ENV": "production", "GM_AGENTS_DEPLOYMENT": deployment},
                              tokens=StaticTokenProvider({}, env="production"), engine=make_engine("sqlite://"))
         assert svc.llm.router.members_only is members_only and svc.llm.router.cipher is not None
+        assert svc.llm.router.notify == svc.table.report_relief  # relève annoncée par la table (lot 4)
         assert "hub.test" not in repr(svc.llm.router)
     missing = build_services(env={**env, "GM_AGENTS_ENV": "dev", "GM_AGENTS_PROVIDER_KEY_FILE": str(folder / "absent.key")},
                              tokens=StaticTokenProvider({}, env="dev"), engine=make_engine("sqlite://"))

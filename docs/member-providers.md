@@ -28,7 +28,7 @@ dollars** : jamais dans le crédit Claude API de la plateforme (`llm/guard.py`),
 fournisseur**. Les plafonds en euros du serveur (`MAX_COST_EUR_PER_TURN`, `MAX_COST_EUR_PER_SESSION`) ne s'appliquent pas
 à ces appels : l'argent est celui du membre, protégé par ses plafonds au hub ; les plafonds de jetons, eux, restent.
 
-## Refus (raison de `LLMUnavailable`, reprise par la relève du lot 4)
+## Refus (raison de `LLMUnavailable`)
 
 | Raison | Cas |
 |---|---|
@@ -41,6 +41,46 @@ fournisseur**. Les plafonds en euros du serveur (`MAX_COST_EUR_PER_TURN`, `MAX_C
 | `ai_provider_hub_unavailable` | hub injoignable : même une partie sans choix de l'hôte est alors refusée, plutôt que de risquer le fournisseur du serveur pour une partie qui a choisi la clé d'un membre |
 
 Modèle hors `MEMBER_PRICES` : refus `budget_exceeded` (`unknown_price`) avant toute réservation.
+
+## Relève automatique (lot 4, FIP-17 à FIP-20)
+
+La chaîne de l'hôte (fournisseur principal puis relèves, `chain` de la sélection) est suivie **par séance** : le maillon
+courant est la dernière ligne du journal `provider_relief` (fournisseur principal sans ligne). Quand un appel de partie est
+refusé, au hub ou par le fournisseur, le maillon courant est relevé :
+
+| Raison au journal | Refus d'origine (`cause`) |
+|---|---|
+| `cap` | `provider_session_cap`, `provider_month_cap` |
+| `withdrawn` | `ai_provider_not_accepted` (accord retiré, membre parti ; aussi un maillon courant devenu `usable: false`) |
+| `key_refused` | `ai_provider_key_missing`, `provider_keys_disabled`, `llm_rejected` (clé refusée, crédit épuisé) |
+| `provider_error` | toute autre erreur du fournisseur (réseau, limite d'usage `llm_rate_limited` comprise, réponse inexploitable) : comme le CDC le demande (§7, « erreur du fournisseur → relève »), même une erreur passagère relève le membre pour le reste de la séance, plutôt que de faire attendre la table |
+
+`ai_provider_hub_unavailable`, `no_ai_provider` et `ai_provider_subscription` ne déclenchent pas de relève (rien ne dit
+que le fournisseur est en cause, ou la partie n'a pas de chaîne pour le MJ IA interne).
+
+1. La sélection est relue au hub **sans cache** (hub injoignable : rien n'est écrit ni annoncé, l'appel est refusé avec
+   `ai_provider_hub_unavailable` et la relève est retentée au prochain appel ; une panne du hub ne passe jamais la main) ; le maillon suivant est le premier après le courant qui est `usable`
+   (clé Claude API, clé OpenRouter ou abonnement Claude). Une ligne est écrite : horodatage, raison, membre, façon et
+   modèle précédents et suivants ; **jamais de montant**. Une seule relève par maillon refusé, même si plusieurs appels
+   échouent ensemble (verrou par séance, en mémoire : une seule instance active, comme pour les tours).
+2. La table est prévenue aussitôt (outil MCP `report_provider_relief` de rpg-table : `reason`, `at`, `from_provider`, `to_provider` ; opération stable par relève) : elle
+   annonce la relève à tous sans montant (« Le MJ IA continue avec la clé de Léa ») et l'écrit au journal de l'hôte.
+3. Clé suivante : **le même appel est rejoué** avec elle, avec les mêmes messages (consignes, mémoire de séance et de
+   campagne, scénario préparé, contexte) : le tour en cours se termine, la bascule ne dure que le temps de relire la
+   sélection (FIP-20, bien moins de 10 s).
+4. Abonnement Claude suivant, ou plus aucun maillon (hub injoignable compris) : `HandedOver` (code `ai_gm_handed_over`,
+   409, la cause en détail). Le tour se termine par une trame `error` à ce code, que la table montre comme un passage de
+   main, jamais comme une erreur technique ; la table donne la main au Claude du membre ou à l'hôte (FIP-19). Les appels
+   suivants de la séance sont refusés de même sans rien demander au hub ; l'annonce est rejouée à l'identique.
+
+Après un passage de main, la chaîne repart du fournisseur principal (ligne `resumed`) dès que le MJ IA interne reprend la
+partie : l'hôte le relance depuis sa console (`POST /sessions/{id}/resume`), ou la table lui confie de nouveau un tour
+(l'hôte repasse au MJ IA interne, ou la vigie le choisit après un Claude muet) ; la table est seule à décider qui mène. Une simple pause ne ramène pas une clé déjà relevée. La séance suivante
+repart toujours du fournisseur principal (journal par séance).
+
+Limite connue : l'abonnement Claude d'un membre qui arrive à sa limite pendant qu'il mène la partie est relevé par la
+vigie de la table (Claude sans réponse, ordre de relève de la console de l'hôte, rpg-table `docs/claude-gm.md`), pas par
+la chaîne du hub.
 
 ## Passerelle MCP (façon « abonnement Claude »)
 
@@ -71,5 +111,9 @@ clé dans les journaux ni les requêtes ; jamais sans accord, retrait à l'appel
 rapprochement manqué sans casser le tour ; jamais de faux fournisseur ; aucun fournisseur par défaut en production ;
 passerelle réservée au membre de l'abonnement ; plafonds en euros du serveur sans effet sur une partie de membre ;
 câblage des services (clé maître absente ou illisible). Le hub est simulé ; aucune vraie clé.
+`tests/test_provider_relief.py` (lot 4) : plafond atteint en plein tour, le tour se termine avec la relève annoncée sans
+montant ; sans relève, passage de main sans erreur technique ; retrait au tour suivant ; clé refusée et maillon non
+utilisable sauté ; même état transmis ; relève vers un abonnement Claude ; reprise par l'hôte ; annonce par MCP à la table ;
+trame `error` au code `ai_gm_handed_over`.
 `tests/test_member_providers_real.py` rejoue le parcours contre le vrai hub chargé en mémoire (dépôt voisin `../rpg-hub`
 ou `GM_AGENTS_HUB_SRC` ; ignoré sans lui).

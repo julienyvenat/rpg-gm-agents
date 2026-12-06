@@ -117,6 +117,8 @@ def test_a_game_runs_on_the_members_openrouter_key_under_her_caps_with_the_real_
     with pytest.raises(LLMUnavailable) as refused:
         say()
     assert refused.value.reason == "ai_provider_not_accepted" and keys == []
+    assert refused.value.code == "ai_gm_handed_over"  # lot 4 : sans relève, la table passe la main à l'hôte
+    asyncio.run(router.reset(sid))  # l'hôte relance le MJ IA
     alice.put("/api/v1/me/ai-providers/openrouter", headers=alice_h, json={"api_key": KEY})
     consent = alice.get("/api/v1/me/ai-requests").json()["items"][0]["id"].removeprefix("provider-consent/")
     assert alice.post("/api/v1/me/ai-requests/" + consent, headers=alice_h,
@@ -141,6 +143,7 @@ def test_a_game_runs_on_the_members_openrouter_key_under_her_caps_with_the_real_
     assert "0.006" not in lobby and "spent" not in lobby
     # Retrait : refusé dès l'appel suivant.
     alice.put("/api/v1/me/ai-limits", headers=alice_h, json={"session_usd": 5, "month_usd": 20})
+    asyncio.run(router.reset(sid))
     alice.post("/api/v1/me/ai-requests/" + consent, headers=alice_h, json={"decision": "withdraw"})
     with pytest.raises(LLMUnavailable) as withdrawn:
         say()

@@ -411,6 +411,9 @@ def build_router(svc: Services) -> APIRouter:
                 row.suspended, row.updated_by, row.operation_id, row.updated_at = value, subject, operation, utcnow()
                 s.add_all([row, SuspensionReceipt(session_id=session_id, operation_id=operation, suspended=value)])
                 s.commit()
+                router = getattr(svc.llm, "router", None)
+                if not value and router is not None:
+                    await router.reset(session_id)  # relève (lot 4) : l'hôte relance le MJ IA après lui avoir repris la main
         return output(load(session_id))
 
     @r.post("/sessions/{session_id}/suspend", response_model=SessionOut)

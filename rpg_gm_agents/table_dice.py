@@ -144,6 +144,14 @@ class TableDice:
                     raise UpstreamUnavailable(reason='table_unavailable') from None
         raise UpstreamUnavailable(reason='table_unavailable')
 
+    async def report_relief(self, session_id, report):
+        """Relève du fournisseur de la partie (lot 4) : la table l'annonce à tous sans montant, l'écrit au journal de
+        l'hôte et, si `to` est vide (ou un abonnement Claude), passe la main. Opération stable : rejouée, rien ne change."""
+        link = self.linked(session_id)
+        if link is None:
+            return None
+        return await self.call('report_provider_relief', {'session_id': link.table_session_id, **report}, write=True)
+
     async def verify_link(self, table_id, campaign, universe, edition):
         data = await self.call('get_table_state', {'session_id': table_id})
         if (data.get('session_id') != table_id or data.get('campaign_ref') != campaign
