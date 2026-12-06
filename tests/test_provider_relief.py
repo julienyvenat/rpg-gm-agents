@@ -255,6 +255,12 @@ def test_a_relief_to_a_claude_subscription_hands_the_table_over_to_that_members_
                                      "model_name": None}
     (row,) = reliefs(engine, sid)
     assert row.to_mode == "claude_subscription" and row.position == 1
+    # La passerelle laisse le Claude de Paul mener la table que la relève lui a confiée, et lui seul.
+    router = llm.router
+    assert asyncio.run(router.gateway_allowed(TABLE, PAUL)) is True
+    assert asyncio.run(router.gateway_allowed(TABLE, MARC)) is False
+    asyncio.run(router.reset(sid))  # l'hôte relance le MJ IA interne : la relève de Paul ne vaut plus
+    assert asyncio.run(router.gateway_allowed(TABLE, PAUL)) is False
 
 
 def test_the_host_resuming_the_ai_gm_starts_again_from_the_chain():

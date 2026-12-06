@@ -398,10 +398,19 @@ class MemberRouter:
         """Passerelle MCP (façon « abonnement Claude ») : si l'hôte a choisi un fournisseur pour cette partie, seul le
         membre désigné pour son abonnement, et qui a accepté, la mène depuis son application Claude. Sans choix de
         l'hôte (partie d'avant), la désignation de la table suffit : l'abonnement du membre ne coûte rien à la plateforme.
+        Après une relève vers un abonnement Claude (FIP-17), c'est ce maillon de la chaîne qui mène, plus le premier.
         Sélection relue au hub sans cache : un retrait vaut dès la relecture de la table confiée (10 s au plus)."""
         data = await self.hub.selection("session/" + str(table_session_id))
         if not data.get("configured"):
             return True
-        first = (data.get("chain") or [{}])[0]
-        return (first.get("mode") == "claude_subscription" and first.get("user_id") == operator_sub
-                and bool(first.get("usable")))
+        chain = [item if isinstance(item, dict) else {} for item in data.get("chain") or []] or [{}]
+        position = 0
+        from rpg_gm_agents.table_dice import TableLink
+        with Session(self.engine) as s:
+            link = s.exec(select(TableLink).where(TableLink.table_session_id == str(table_session_id))).first()
+        last = self.last_relief(link.session_id) if link is not None else None
+        if last is not None and last.reason != "resumed" and last.to_mode == "claude_subscription":
+            position = last.position
+        current = chain[position] if 0 <= position < len(chain) else {}
+        return (current.get("mode") == "claude_subscription" and current.get("user_id") == operator_sub
+                and bool(current.get("usable")))
