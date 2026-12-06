@@ -13,7 +13,13 @@ ce membre doit avoir accepté. Pour une séance liée à une partie du hub, chaq
 4. rapproche la réservation du coût calculé sur l'usage renvoyé par le fournisseur (`POST /api/v1/ai-providers/usage`).
 
 Jamais de faux fournisseur pour une partie d'un membre, et en production aucun fournisseur par défaut (FIP-3) : une
-séance sans fournisseur choisi et accepté n'appelle aucun modèle. La relève (lot 4) partira de ces refus (`RELIEF`).
+séance sans fournisseur choisi et accepté n'appelle aucun modèle.
+
+Relève (lot 4, FIP-17 à FIP-20) : plafond atteint, clé refusée, crédit épuisé, accord retiré ou erreur du fournisseur, la
+séance passe au maillon suivant utilisable de la chaîne de l'hôte (`ProviderRelief`), le même appel est rejoué avec lui
+(le tour en cours se termine, avec le même état) et la table l'annonce sans montant. Sans maillon utilisable, ou vers un
+abonnement Claude (passerelle MCP), le MJ IA interne passe la main (`HandedOver`) : la table la donne à l'hôte ou au Claude
+du membre.
 """
 from __future__ import annotations
 
@@ -21,13 +27,16 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Callable
+from datetime import datetime
+from typing import Any, Awaitable, Callable, Optional
+from uuid import NAMESPACE_URL, uuid5
 
 import httpx
-from sqlmodel import Session
+from sqlmodel import Field, Session, SQLModel, select
 
 from rpg_gm_agents.config import Price, Settings
-from rpg_gm_agents.errors import ConfigError, LLMUnavailable
+from rpg_gm_agents.db import utcnow
+from rpg_gm_agents.errors import ConfigError, HandedOver, LLMUnavailable
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.llm.types import LLMProvider, Usage
 
@@ -42,9 +51,44 @@ MEMBER_PRICES = {
 KEY_KINDS = ("claude_api", "openrouter")
 MARGIN = 1.25  # marge de sécurité sur l'estimation réservée (CDC §11 : coût estimé différent du coût facturé)
 SELECTION_CACHE_S = 15.0
-# Raisons de refus d'un appel de partie : la relève (lot 4) passera au fournisseur suivant.
-RELIEF = ("ai_provider_not_accepted", "ai_provider_key_missing", "provider_session_cap", "provider_month_cap",
-          "ai_provider_subscription", "no_ai_provider", "provider_keys_disabled", "ai_provider_hub_unavailable")
+# Raison de relève (journal de l'hôte, annonce) d'après le refus d'un appel ; tout autre refus du fournisseur (réseau,
+# limite d'usage, réponse inexploitable) est une erreur du fournisseur (« provider_error »).
+RELIEF = {"provider_session_cap": "cap", "provider_month_cap": "cap", "ai_provider_not_accepted": "withdrawn",
+          "ai_provider_key_missing": "key_refused", "provider_keys_disabled": "key_refused", "llm_rejected": "key_refused"}
+# Refus sans relève : le hub injoignable ne dit rien du fournisseur (la chaîne est inconnue), une partie sans choix de
+# l'hôte ou jouée par la passerelle n'a pas de chaîne pour le MJ IA interne.
+NO_RELIEF = ("ai_provider_hub_unavailable", "no_ai_provider", "ai_provider_subscription")
+HUMAN = -1  # position de la séance quand plus aucun maillon n'est utilisable : MJ humain
+
+
+class ProviderRelief(SQLModel, table=True):
+    """Journal de relève d'une séance (CDC §9) : horodatage, raison, fournisseurs précédent et suivant ; jamais de
+    montant. La dernière ligne donne le maillon courant de la chaîne (`position`, `HUMAN` après la dernière relève)."""
+    __tablename__ = "provider_relief"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    session_id: str = Field(index=True, foreign_key="game_session.id")
+    at: datetime = Field(default_factory=utcnow)
+    reason: str  # cap | withdrawn | key_refused | provider_error | resumed
+    cause: str = ""  # raison technique d'origine (journal de l'hôte)
+    from_user: Optional[str] = None
+    from_name: Optional[str] = None
+    from_mode: Optional[str] = None
+    from_model: Optional[str] = None
+    to_user: Optional[str] = None  # None : plus de relève, MJ humain
+    to_name: Optional[str] = None
+    to_mode: Optional[str] = None
+    to_model: Optional[str] = None
+    position: int = 0
+
+    def side(self, prefix: str) -> dict[str, Any] | None:
+        user = getattr(self, prefix + "_user")
+        return None if user is None else {"member": getattr(self, prefix + "_name"), "user_id": user,
+                                          "provider": getattr(self, prefix + "_mode"),
+                                          "model": getattr(self, prefix + "_model")}
+
+
+def relief_reason(cause: str) -> str:
+    return RELIEF.get(cause, "provider_error")
 
 
 def load_master_key(path: str | None):
@@ -76,11 +120,12 @@ def refused(reason: str) -> LLMUnavailable:
 
 @dataclass(frozen=True)
 class Route:
-    """Le fournisseur d'une séance : la clé de quel membre, quelle façon, quel modèle."""
+    """Le fournisseur d'une séance : la clé de quel membre, quelle façon, quel modèle ; son maillon dans la chaîne."""
     hub_session: str
     user_id: str
     kind: str
     model: str
+    position: int = 0
 
     @property
     def price(self) -> Price | None:
@@ -190,12 +235,16 @@ class MemberRouter:
     def __init__(self, engine, hub: HubProviders, cipher, settings: Settings, *, members_only: bool,
                  http: httpx.AsyncClient | None = None,
                  factory: Callable[[str, str, Settings, httpx.AsyncClient | None], LLMProvider] = member_provider,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic,
+                 notify: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None):
         self.engine, self.hub, self.cipher, self.settings = engine, hub, cipher, settings
         self.members_only = members_only  # production : aucun fournisseur par défaut pour une partie (FIP-3)
         self.http = http or httpx.AsyncClient(timeout=settings.timeout_s, trust_env=False, follow_redirects=False)
         self.factory, self.clock = factory, clock
+        self.notify = notify  # annonce de relève à la table (outil MCP report_provider_relief) ; ne casse jamais un tour
         self._cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+        ProviderRelief.__table__.create(engine, checkfirst=True)
 
     def __repr__(self) -> str:
         return "MemberRouter()"
@@ -219,8 +268,9 @@ class MemberRouter:
         return data
 
     async def route(self, session_id: str | None) -> Route | None:
-        """None : appel hors partie d'un membre (fournisseur du serveur, hors production). Sinon la route du fournisseur
-        principal, ou un refus (LLMUnavailable, raison de `RELIEF`) : jamais de repli silencieux."""
+        """None : appel hors partie d'un membre (fournisseur du serveur, hors production). Sinon la route du maillon
+        courant de la chaîne (le fournisseur principal tant qu'il n'y a pas eu de relève), ou un refus (LLMUnavailable) :
+        jamais de repli silencieux. Un maillon courant devenu inutilisable (accord retiré, membre parti) passe la main."""
         if session_id is None:
             return None  # appel hors séance (architecte, préparation…) : fournisseur du serveur
         hub_session = self.hub_session(session_id)
@@ -229,14 +279,100 @@ class MemberRouter:
             if self.members_only:
                 raise refused("no_ai_provider")
             return None
-        chain = data.get("chain") or []
-        first = chain[0] if chain and isinstance(chain[0], dict) else {}
-        if first.get("mode") not in KEY_KINDS:
+        chain = [item if isinstance(item, dict) else {} for item in data.get("chain") or []]
+        last = self.last_relief(session_id)
+        position = last.position if last is not None else 0
+        if position == HUMAN or position >= len(chain):
+            await self.announce(session_id, last)  # rejouée à l'identique si la table l'a manquée
+            raise HandedOver(last.cause if last is not None else "no_ai_provider")
+        current = chain[position]
+        if current.get("mode") not in KEY_KINDS:
+            if last is not None and last.reason != "resumed":
+                await self.announce(session_id, last)
+                raise HandedOver(last.cause)  # relève vers un abonnement Claude : la table l'a confiée à son Claude
             # Abonnement Claude : la partie se joue par la passerelle MCP, depuis l'application Claude du membre.
             raise refused("ai_provider_subscription")
-        if not first.get("usable"):
-            raise refused("ai_provider_not_accepted")
-        return Route(hub_session, str(first["user_id"]), str(first["mode"]), str(first.get("model") or ""))
+        route = Route(hub_session, str(current["user_id"]), str(current["mode"]), str(current.get("model") or ""),
+                      position)
+        if not current.get("usable"):
+            return await self.relieve(session_id, route, "ai_provider_not_accepted")
+        return route
+
+    def last_relief(self, session_id: str) -> ProviderRelief | None:
+        with Session(self.engine) as s:
+            return s.exec(select(ProviderRelief).where(ProviderRelief.session_id == session_id)
+                          .order_by(ProviderRelief.id.desc())).first()
+
+    async def relieve(self, session_id: str, route: Route, cause: str) -> Route:
+        """FIP-17 : le maillon `route` est refusé (`cause`) ; la séance passe au suivant utilisable de la chaîne de
+        l'hôte, relue au hub sans cache. Rend sa route (clé d'un membre) ; sinon `HandedOver`, après l'annonce à la
+        table : abonnement Claude d'un membre, ou MJ humain s'il n'y a plus de relève (FIP-19). Une seule relève par
+        maillon refusé, même si plusieurs appels du tour échouent en même temps."""
+        if cause in NO_RELIEF:
+            raise refused(cause)
+        async with self._locks.setdefault(session_id, asyncio.Lock()):
+            last = self.last_relief(session_id)
+            if (last.position if last is not None else 0) != route.position:
+                following = False  # un autre appel du tour a déjà fait la relève de ce maillon
+            else:
+                following = await self._relieve(session_id, route, cause)
+        if following is False:
+            return await self.route(session_id)
+        if following is None or following[1].get("mode") not in KEY_KINDS:
+            raise HandedOver(cause)
+        item = following[1]
+        return Route(route.hub_session, str(item["user_id"]), str(item["mode"]), str(item.get("model") or ""),
+                     following[0])
+
+    async def _relieve(self, session_id: str, route: Route, cause: str) -> tuple[int, dict[str, Any]] | None:
+        """Écrit la relève au journal et l'annonce ; rend le maillon suivant (position, élément) ou None (MJ humain)."""
+        try:
+            data = await self.hub.selection(route.hub_session)
+            self._cache[route.hub_session] = (self.clock() + SELECTION_CACHE_S, data)
+            chain = [item if isinstance(item, dict) else {} for item in data.get("chain") or []]
+        except LLMUnavailable:
+            chain = []  # hub injoignable : aucune relève sûre, l'hôte reprend la main
+        following = next(((i, item) for i, item in enumerate(chain) if i > route.position and item.get("usable")
+                          and item.get("mode") in KEY_KINDS + ("claude_subscription",)), None)
+        current = chain[route.position] if route.position < len(chain) else {}
+        after = following[1] if following else {}
+        row = ProviderRelief(session_id=session_id, reason=relief_reason(cause), cause=cause,
+                             from_user=route.user_id, from_name=current.get("username"), from_mode=route.kind,
+                             from_model=route.model or None, to_user=str(after["user_id"]) if following else None,
+                             to_name=after.get("username"), to_mode=after.get("mode"), to_model=after.get("model"),
+                             position=following[0] if following else HUMAN)
+        with Session(self.engine) as s:
+            s.add(row)
+            s.commit()
+            s.refresh(row)
+        log_event("llm.member.relief", logging.WARNING, session_id=session_id, reason=row.reason, code=cause,
+                  ok=following is not None)
+        await self.announce(session_id, row)
+        return following
+
+    async def announce(self, session_id: str, row: ProviderRelief | None) -> None:
+        """FIP-18 : la relève annoncée à toute la table, sans montant (la table l'écrit aussi au journal de l'hôte).
+        Opération stable par relève : une annonce rejouée ne change rien. Un échec est journalisé sans casser le tour."""
+        if self.notify is None or row is None or row.reason == "resumed":
+            return
+        report = {"operation_id": str(uuid5(NAMESPACE_URL, f"rpg-gm-agents:provider-relief:{session_id}:{row.id}")),
+                  "reason": row.reason, "at": row.at.isoformat(), "from": row.side("from"), "to": row.side("to")}
+        try:
+            await asyncio.wait_for(self.notify(session_id, report), timeout=5)
+        except Exception as error:  # noqa: BLE001 - l'annonce est rejouée au prochain appel refusé
+            log_event("llm.member.relief_announce_failed", logging.WARNING, session_id=session_id,
+                      error_type=type(error).__name__, reason=getattr(error, "reason", None))
+
+    async def reset(self, session_id: str) -> None:
+        """L'hôte relance le MJ IA interne (console, reprise) après que la partie lui a été passée (MJ humain ou Claude
+        d'un membre) : la chaîne repart du fournisseur principal. Sans passage de main, rien ne change (une pause de
+        l'hôte ne ramène pas une clé déjà relevée)."""
+        last = self.last_relief(session_id)
+        if last is None or last.reason == "resumed" or last.position != HUMAN and last.to_mode in KEY_KINDS:
+            return
+        with Session(self.engine) as s:
+            s.add(ProviderRelief(session_id=session_id, reason="resumed", cause="resumed", position=0))
+            s.commit()
 
     async def lease(self, route: Route, held: float) -> Lease:
         """Réserve l'estimation (marge comprise) sous les plafonds du membre, puis déchiffre sa clé pour cet appel."""

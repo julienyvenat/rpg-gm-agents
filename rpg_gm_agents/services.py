@@ -120,6 +120,9 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     budgets = SessionBudgets()  # un SessionBudget partagé par session : plafonds garantis en concurrence
     media = MediaDirector(llm, registry, engine, settings, budgets)
     table = TableDice(engine, settings, tokens, e.get('TABLE_MCP_URL'), backends.get('table'), offline=offline_dice)
+    if llm.router is not None and getattr(llm.router, "notify", False) is None:
+        # Relève (lot 4, FIP-18, FIP-19) : la table annonce la relève à tous et, sans relève, donne la main à l'hôte.
+        llm.router.notify = table.report_relief
     register_mode_tool(registry, table)
     register_private_tools(registry, table)
     register_rules_tools(registry, table)
