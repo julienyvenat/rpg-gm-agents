@@ -282,9 +282,11 @@ class LLMClient:
         raise InvalidModelOutput()
 
     async def run_tools(self, role: str, messages: list[Message], tools: list[ToolSpec], execute: ToolExecutor,
-                        budget: TurnBudget, *, max_rounds: int = 6, max_tokens: int = 1024) -> tuple[LLMResponse, list[Message]]:
+                        budget: TurnBudget, *, max_rounds: int = 6, max_tokens: int = 1024,
+                        finish_without_tools: bool = False) -> tuple[LLMResponse, list[Message]]:
         """Boucle appel de modèle ↔ outils. `execute` ne doit lever que des erreurs sûres ; une exception
-        d'outil est renvoyée au modèle sous forme de message générique, sans trace."""
+        d'outil est renvoyée au modèle sous forme de message générique, sans trace. `finish_without_tools` : des outils
+        qui n'aboutissent pas n'arrêtent pas l'appel, le modèle donne sa réponse sans outils (narrateur, YVE-301)."""
         msgs = list(messages)
         seen: set[str] = set()
         allowed = {t.name for t in tools}
@@ -326,5 +328,8 @@ class LLMClient:
                 msgs.append(Message("tool", out, tool_call_id=call.id, name=call.name))
             stalled = 0 if progress else stalled + 1
             if stalled >= 2:
-                raise InvalidModelOutput('Tool arguments did not make progress', reason='tool_no_progress')
+                if not finish_without_tools:
+                    raise InvalidModelOutput('Tool arguments did not make progress', reason='tool_no_progress')
+                msgs.append(Message("user", "Your tool calls did not succeed: give your final answer now, without tools."))
+                return await self.complete(role, msgs, budget, max_tokens=max_tokens), msgs
         raise InvalidModelOutput("Too many tool rounds", reason="tool_loop_exceeded")

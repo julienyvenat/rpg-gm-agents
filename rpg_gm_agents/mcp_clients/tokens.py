@@ -120,6 +120,8 @@ class HubTokenProvider:
     explicite plutôt que repli sur la vue MJ).
     """
 
+    player_view = False  # le registre ne propose pas au modèle des outils que cette identité ne sert jamais
+
     def __init__(self, hub_url: str, service: str, secret: str, *, client: httpx.AsyncClient | None = None,
                  env: str = "production", timeout: float = 10.0):
         if not secret or len(secret) < 32:

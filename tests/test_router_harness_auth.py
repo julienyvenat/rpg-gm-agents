@@ -55,6 +55,14 @@ def test_router_maps_the_four_intents(text, intent, action_type, target):
     assert p.requests[0].response_schema["properties"]["intent"]["enum"] == ["action", "roleplay", "system", "ignore"]
 
 
+def test_router_leaves_room_for_the_model_reflection():
+    """YVE-301 : Claude Haiku réfléchit parfois avant le JSON (~240 jetons de sortie pour ~80 de JSON) ; à 200 jetons, 7
+    appels sur 30 étaient tronqués et deux troncatures de suite faisaient échouer le tour devant les joueurs."""
+    c, b, p = llm([{"intent": "action", "summary": "s", "target": None, "action_type": "other"}])
+    run(classify(c, "Je fouille la pièce.", b))
+    assert p.requests[0].max_tokens >= 1024
+
+
 def test_router_prompt_keeps_the_aigm_categories_and_examples():
     for needle in ('"action"', '"roleplay"', '"system"', '"ignore"', "Laissez-nous passer", "un PNJ", "je lui donne la pièce"):
         assert needle in SYSTEM

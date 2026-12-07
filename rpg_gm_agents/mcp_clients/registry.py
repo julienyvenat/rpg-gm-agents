@@ -473,8 +473,11 @@ class ToolRegistry:
         if role == ENGINE:
             return []
         defs = [*CATALOG, *(d for d, _ in self._local.values())]
+        # Vue joueur jamais servie (ni projection du codex, ni jeton joueur) : outil mort, refusé à chaque appel (YVE-301).
+        unserved = view == "player" and not self.codex_player_projection and not getattr(self._tokens, "player_view", True)
         return [d for d in defs if role in d.roles and (self.enable_planned or not d.planned)
                 and not (d.gm_only and view == "player")
+                and not (d.audience_view and unserved)
                 and not (d.service == "hub" and "hub" not in self._backends)]  # hub optionnel : pas d'outil mort
 
     def specs_for(self, role: str, view: str | None = None) -> list[ToolSpec]:
