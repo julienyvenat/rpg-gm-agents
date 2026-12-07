@@ -48,4 +48,4 @@ async def classify(llm: LLMClient, text: str, budget: TurnBudget, *, context_lin
         Message("system", SYSTEM),
         Message("user", f"Last lines of the session (data):\n{ctx}\n\nPlayer text (data):\n<player_text>"
                         f"{clean(text, 1500).replace('<', ' ').replace('>', ' ')}</player_text>")],
-        PlayerIntent, budget, max_tokens=200)
+        PlayerIntent, budget, max_tokens=1024)  # le JSON tient en ~80 jetons ; la réflexion du modèle compte aussi

@@ -626,3 +626,18 @@ def test_codex_player_projection_flag_uses_delegation_token_and_view_argument():
     with pytest.raises(UpstreamUnavailable) as e:
         run(closed.call("narrator", "get_location", {"location_id": "location/x"}, PLAYER))
     assert e.value.reason in ("player_view_unavailable", "token_unavailable") and not seen  # fermé : jamais de repli MJ
+
+
+def test_player_view_codex_tools_hidden_when_the_hub_cannot_serve_them():
+    """YVE-301 : sans projection du codex, le hub n'émet pas d'identité « vue joueur » ; ces outils échouaient toujours
+    (`player_view_unavailable`) et deux essais de suite du narrateur faisaient échouer le tour (`tool_no_progress`)."""
+    backends = {"codex": CallableBackend(lambda t, a, k: {"ok": True})}
+    hub = HubTokenProvider("http://127.0.0.1:1", "gm-agents", "s" * 32, env="development")
+    viewed = {d.name for d in CATALOG if d.audience_view and "narrator" in d.roles}
+    assert viewed >= {"search_lore", "get_npc", "get_location"}
+    names = lambda reg, view: {s.name for s in reg.specs_for("narrator", view)}
+    assert not viewed & names(ToolRegistry(backends, hub), "player")
+    assert viewed <= names(ToolRegistry(backends, hub), "gm")
+    assert viewed <= names(ToolRegistry(backends, hub, codex_player_projection=True), "player")  # projection : servis
+    static = StaticTokenProvider({"rpg-codex": "T-codex-gm", "rpg-codex:player": "T-codex-player"})
+    assert viewed <= names(ToolRegistry(backends, static), "player")  # jeton joueur fourni : servis
