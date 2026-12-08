@@ -178,12 +178,17 @@ async def _play(sc: Scenario, variant: Variant, run: str = "bench") -> RunResult
     if sc.setup:
         sc.setup(world, ids)
     settings = _settings(variant)
-    inner = (FakeProvider([_resolve(x, ids) for x in _script(sc, variant)]) if variant.mode == "fake"
-             else make_provider(settings, allow_batch=True))
+    if variant.mode != "fake":
+        inner = make_provider(settings, allow_batch=True)
+    elif sc.reactive:
+        from rpg_gm_agents.llm.reactive import ReactiveFakeProvider
+        inner = ReactiveFakeProvider()
+    else:
+        inner = FakeProvider([_resolve(x, ids) for x in _script(sc, variant)])
     rec = RecordingProvider(inner)
     llm = LLMClient(rec, settings) if variant.mode == "fake" else _live_llm(rec, settings, run, variant.name)
     backends = {"rules": world.rules, "characters": world.chars, "codex": world.codex, "media": world.media}
-    script: dict[str, Any] = {"turns": sc.turns, "seed": sc.seed, "lang": sc.lang}
+    script: dict[str, Any] = {"turns": sc.turns, "seed": sc.seed, "lang": sc.lang, "memory": sc.memory, "summary": sc.summary}
     table = sc.table() if sc.table else None
     if table is not None:
         # Partie liée à une table factice (jets cachés) ; « before » nomme une action de la table entre deux tours.
@@ -372,11 +377,13 @@ def run_one(sc: Scenario, variant: Variant, repeat: int = 0) -> Outcome:
                    res.failures, notes)
 
 
-def run_bench(variants: list[Variant], scenario_ids: list[str] | None = None, repeats: int = 1) -> list[Outcome]:
+def run_bench(variants: list[Variant], scenario_ids: list[str] | None = None, repeats: int = 1,
+              extra: list[Scenario] = ()) -> list[Outcome]:
+    """`extra` : situations ajoutées à celles du dépôt (cas validés tirés des corrections, `bench --cases`)."""
     names = [v.name for v in variants]
     if len(set(names)) != len(names):
         raise ValueError("variant names must be unique")
-    chosen = [s for s in SCENARIOS if not scenario_ids or s.id in scenario_ids]
+    chosen = [s for s in [*SCENARIOS, *extra] if not scenario_ids or s.id in scenario_ids]
     if scenario_ids and len(chosen) != len(set(scenario_ids)):
         raise ValueError("unknown scenario id")
     out: list[Outcome] = []

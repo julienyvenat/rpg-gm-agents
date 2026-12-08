@@ -534,15 +534,15 @@ class TurnReviewer:
                           error_type=type(exc).__name__)
         task.add_done_callback(done)
 
-    def correction_due(self, session_id: str) -> tuple[str, list[str]] | None:
-        """Dernier refus tardif de la session, pas encore corrigé : (tour, raisons pour le narrateur)."""
+    def correction_due(self, session_id: str) -> tuple[str, list[str], list[str]] | None:
+        """Dernier refus tardif de la session, pas encore corrigé : (tour, raisons pour le narrateur, codes de refus)."""
         from sqlmodel import select
         from rpg_gm_agents.db import TurnReview
         with Session(self.engine) as s:
             row = s.exec(select(TurnReview).where(TurnReview.session_id == session_id, TurnReview.correction != None,  # noqa: E711
                                                   TurnReview.corrected_by == None)  # noqa: E711
                          .order_by(TurnReview.created_at.desc())).first()
-            return (row.turn_id, list(row.correction)) if row is not None else None
+            return (row.turn_id, list(row.correction), list(row.reasons or [])) if row is not None else None
 
     def corrected(self, turn_id: str, by_turn: str) -> None:
         from rpg_gm_agents.db import TurnReview

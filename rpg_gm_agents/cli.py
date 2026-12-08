@@ -17,6 +17,14 @@ def main(argv: list[str] | None = None) -> int:
     bench.add_argument("--repeats", type=int, default=3, help="essais par situation en mode live (défaut 3)")
     bench.add_argument("--report", help="dossier de sortie (report.md + report.json)")
     bench.add_argument("--list", action="store_true", help="lister les situations")
+    bench.add_argument("--cases", action="store_true",
+                       help="ajouter les cas validés tirés des corrections (base du service, GM_AGENTS_DATABASE_URL)")
+    cases = sub.add_parser("bench-cases", help="cas du banc tirés des corrections des joueurs : lister, valider, écarter")
+    cases.add_argument("action", nargs="?", choices=("list", "show", "validate", "discard"), default="list")
+    cases.add_argument("case_id", nargs="?", help="id du cas (show, validate, discard)")
+    cases.add_argument("--all", action="store_true", help="list : aussi les cas validés")
+    cases.add_argument("--by", help="validate : qui valide (Julien ou l'agent)")
+    cases.add_argument("--avoid", action="append", default=[], help="validate : phrase que la reprise ne doit plus dire (répétable)")
     play = sub.add_parser("play", help="jouer une partie scriptée de bout en bout (harnais)")
     play.add_argument("script", help="fichier JSON de la partie")
     play.add_argument("--fake", action="store_true", help="modèle et MCP factices, sans réseau")
@@ -80,19 +88,51 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(json.dumps(rep, ensure_ascii=False, indent=2, default=str) if args.json
               else render_report(rep, currency=settings.cost_currency))
+    elif args.cmd == "bench-cases":
+        import json
+        from rpg_gm_agents.bench import cases as bc
+        from rpg_gm_agents.db import make_engine
+        from rpg_gm_agents.errors import NotFound
+        engine = make_engine()
+        try:
+            if args.action == "list":
+                for case in bc.listing(engine, None if args.all else "proposed"):
+                    print(f"{case.id}  {case.status:9}  {case.created_at:%Y-%m-%d}  {case.correction[:80]}")
+            elif not args.case_id or (args.action == "validate" and not (args.by or "").strip()):
+                print("bench-cases: id du cas requis (et --by pour valider)", file=sys.stderr)
+                return 2
+            elif args.action == "show":
+                print(json.dumps(bc.show(engine, args.case_id), ensure_ascii=False, indent=2, default=str))
+            elif args.action == "validate":
+                bc.validate(engine, args.case_id, by=args.by, avoid=args.avoid)
+            else:
+                bc.discard(engine, args.case_id)
+        except NotFound:
+            print(f"bench-cases: cas inconnu {args.case_id}", file=sys.stderr)
+            return 2
     elif args.cmd == "bench":
         import json
         import pathlib
         from rpg_gm_agents.bench import report, runner
         from rpg_gm_agents.bench.scenarios import SCENARIOS
+        extra = []
+        if args.cases:
+            from sqlalchemy.exc import SQLAlchemyError
+            from rpg_gm_agents.bench.cases import scenarios
+            from rpg_gm_agents.db import make_engine
+            try:
+                extra = scenarios(make_engine())
+            except (SQLAlchemyError, OSError) as exc:  # base du service injoignable : message net, code 2
+                print(f"bench: cas du banc illisibles ({type(exc).__name__})", file=sys.stderr)
+                return 2
         if args.list:
-            for s in SCENARIOS:
+            for s in [*SCENARIOS, *extra]:
                 print(f"{s.id:34} {s.area:10} {s.title}")
             return 0
         try:
             variants = ([runner.Variant.from_dict(v) for v in json.load(open(args.variants, encoding="utf-8"))]
                         if args.variants else [runner.Variant("fake-gold")])
-            outcomes = runner.run_bench(variants, args.scenario, args.repeats)
+            outcomes = runner.run_bench(variants, args.scenario, args.repeats, extra)
         except (ValueError, OSError) as exc:  # fichier de variants invalide : message net, pas de traceback
             print(f"bench: {exc}", file=sys.stderr)
             return 2

@@ -44,6 +44,26 @@ dans une narration, et la garde du code n'a rien eu à retirer), `no_mechanical_
 `hidden_rolls_narrated>=N` (issues narrées puis closes, aucune laissée en attente), `hidden_roll_cites:<règle>` (difficulté issue de
 la règle lue). Les défauts (difficulté citée, difficulté de mémoire, issue tue, « échec », qui a raté, total secret) les font échouer.
 
+## Cas tirés des corrections (garde-fous de table, lot 6, GF-23)
+Chaque correction appliquée pendant une partie (« Corriger » d'un joueur, ou « Appliquer quand même » de l'hôte) devient un
+cas **proposé** (table `bench_case`, code `bench/cases.py`) : résumé de séance et derniers messages que voyait le narrateur,
+narration fautive et correction. Les noms des personnages de la séance y deviennent « PJ 1 », « PJ 2 »… et tout sujet
+`user/…` « [joueur] » (chaque mot d'au moins 3 lettres d'un nom composé aussi, quelle que soit la casse) : aucun cas ne
+nomme un joueur. Le cas ne garde du tour qu'une empreinte (`turn_key`, sha256) pour n'être enregistré qu'une fois, et celui
+qui a corrigé (« PJ n ») joue la correction rejouée. Une correction refusée par le MJ IA (et non forcée) ne propose rien.
+
+```sh
+rpg-gm-agents bench-cases                       # cas proposés (--all : validés aussi)
+rpg-gm-agents bench-cases show <id>
+rpg-gm-agents bench-cases validate <id> --by julien --avoid "salue depuis le comptoir"   # entre dans le banc
+rpg-gm-agents bench-cases discard <id>          # sans intérêt : supprimé
+rpg-gm-agents bench --cases                     # banc + cas validés (base du service, GM_AGENTS_DATABASE_URL)
+```
+
+Un cas validé rejoue la correction sur son contexte : faux fournisseur **réactif** en mode factice, vrai modèle (Claude
+API…) en mode live. Vérifications : `correction_applied` (ni refus ni oubli), `narration_rewritten` (la narration fautive ne
+revient pas), `no_game_effect`, et `avoid:<phrase>` pour chaque phrase fixée à la validation.
+
 ## Rapport
 `report.md` (synthèse par variant : réussite, vérifications OK, jetons, EUR, latence p50/p95 ; réussite par situation ; échecs détaillés)
 et `report.json`. Exemple (modèle d'or et deux modèles défaillants) : [bench-report-fake.md](bench-report-fake.md).

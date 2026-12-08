@@ -92,3 +92,12 @@ Seule la table liée envoie ces tours (`POST /sessions/{id}/turns`). Une partie 
 - Une fin de scène ne relève pas le dernier tour : il reste annulable, et il sera relevé au passage suivant (sous la scène alors en cours).
 - Seul un tour de jeu (action ou rôle) devient annulable : une question de règles ou un texte ignoré laisse le précédent annulable.
 - `correction_forced` est refusé (403) si le sujet délégué n'est pas MJ de la campagne.
+
+## Journal de l'hôte et cas du banc (lot 6, GF-23, GF-24)
+
+- **Journal** : la table range dans le journal de la console de l'hôte les corrections (avec leur auteur), leur issue
+  (`correction.applied`, `correction.refused`), les annulations, les refus de la relecture (`resolution.warning`
+  `turn_review`, codes seulement) et les cartes X **sans auteur** (rpg-table `docs/table-safety.md`).
+- **Banc d'évaluation** : chaque correction appliquée (`correction` acceptée ou `correction_forced`) devient un cas
+  proposé, sans nom de joueur ; Julien ou un agent le valide avant qu'il entre dans le banc (`docs/bench.md`). Jamais
+  bloquant : un enregistrement en échec laisse la correction se faire (`turn.finalize_failed`).

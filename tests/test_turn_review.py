@@ -446,6 +446,9 @@ def test_beyond_300ms_the_turn_goes_and_the_correction_follows(tmp_path):
     facts = [m.content for m in env.provider.requests[-1].messages if m.role == "user"][-1]
     assert '"correction_due"' in facts and "is dead" in facts
     assert reviews(env, sid)[0].corrected_by is not None
+    # Le journal de l'hôte voit aussi ce refus tardif : codes seulement, au MJ seul (GF-24).
+    late = [(v, d) for e, v, d in events(env, sid)[1] if e == "resolution.warning"]
+    assert late == [("gm", {"code": "turn_review", "verdict": "late", "stage": 2, "reasons": ["npc_dead"], "duration_ms": 0})]
     env.provider.push(intent("roleplay", "attend", None, "dialogue"), "Le vent tombe.\n" + CITE % "[]")
     env.turn(sid, text="J'attends encore")
     env.drain()

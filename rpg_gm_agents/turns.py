@@ -614,6 +614,9 @@ class TurnService:
         emit(Event("narration", {"text": narration.text, "lang": narration.lang, "visibility": narration.visibility},
                    narration.visibility))
         guard.replace_narration(self.engine, target.id, narration.text)
+        from rpg_gm_agents.bench import cases  # GF-23 : la correction devient un cas proposé du banc, sans nom
+        self._safe(cases.propose, self.engine, req.session_id, ctx.turn_id, ctx.view, target, req.text, req.lang,
+                   req.trigger == "correction_forced", req.actor_name)
 
     async def _review(self, reviewer, nreq, narration, ctx, budget, sb, known, due, emit) -> None:
         """Relit la narration avant envoi ; refusée : réécrite une fois, puis passage retiré (GF-17 à GF-20)."""
@@ -632,6 +635,9 @@ class TurnService:
                        "gm"))
         if due:
             self._safe(reviewer.corrected, due[0], ctx.turn_id)
+            # Refus tardif de l'étage 2 corrigé dans ce tour : le journal de l'hôte le montre aussi (GF-24), codes seulement.
+            emit(Event("resolution.warning", {"code": "turn_review", "verdict": "late", "stage": 2,
+                                              "reasons": sorted(set(due[2])), "duration_ms": 0}, "gm"))
 
     def _launch_media(self, state, req, turn_id, seq, ctx, limits) -> None:
         """Après le tour (verrou relâché, flux fermé) : le directeur de scène tourne en tâche de fond, jamais attendu."""
