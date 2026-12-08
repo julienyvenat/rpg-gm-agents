@@ -25,6 +25,7 @@ import hashlib
 import json
 import re
 import time
+import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
@@ -206,6 +207,10 @@ def _lore(prefix: str, profile: str, who: str) -> list[GatewayTool]:
         tools.append(GatewayTool(prefix+"get_scene", profile, f"{who} Lire une scène du scénario (scene/<slug>), {view}. "
                                  "Ne jamais lire à voix haute un secret : il ne se révèle que par les outils de révélation.",
                                  {"scene_id": _S}, ("scene_id",), "get_scene"))
+        tools.append(GatewayTool(prefix+"table_limits", profile, f"{who} Limites des joueurs de la campagne (garde-fous) : "
+                                 "lignes (thème jamais présent, même évoqué) et voiles (présent, jamais décrit), thèmes de la "
+                                 "liste regroupés sans nom. Elles priment sur le scénario ; n'en parlez jamais à la "
+                                 "table et ne cherchez pas qui les a demandées.", {}, (), "get_table_limits"))
     return tools
 
 
@@ -580,6 +585,10 @@ class ClaudeGateway:
                 code = res.error_code or "upstream_error"
                 return error(code, rid)
             data = res.data if view == "gm" else (scrub_for_players(res.data) or {})
+            if tool.registry_tool == "get_table_limits":
+                # Le Claude MJ tourne dans le compte d'un membre (souvent l'hôte), qui lit ses résultats d'outils : les
+                # thèmes seulement, jamais les limites écrites par un joueur (GF-3).
+                data = {key: (data or {}).get(key, []) for key in ("lines", "veils")}
             text = compact_result(type(res)(True, data))
             payload = json.loads(text)
             return result(payload if isinstance(payload, dict) else {"result": payload})

@@ -470,15 +470,18 @@ class TurnService:
         return scene_facts(await self.combat.snapshot(req.session_id), req.lang)
 
     async def _scenario(self, req):
-        """Scène en cours, scènes prévues et retour au scénario dû (PS-16) ; une table muette n'empêche jamais de narrer."""
+        """Scène en cours, scènes prévues et retour au scénario dû (PS-16), avec l'id du scénario (garde-fous) ; une table
+        muette n'empêche jamais de narrer."""
         scenes = getattr(self, "scenes", None)
         if scenes is None:
-            return None
+            return None, None
         from rpg_gm_agents.table_scenes import scenario_facts
         try:
-            return scenario_facts(await scenes.overview(req.session_id, req.lang), req.lang)
+            overview = await scenes.overview(req.session_id, req.lang)
         except GMError:
-            return None
+            return None, None
+        scenario_id = overview.get("scenario_id") if isinstance(overview, dict) else None
+        return scenario_facts(overview, req.lang), scenario_id if isinstance(scenario_id, str) else None
 
     async def _play(self, req, ctx: CallContext, budget, roller, emit, actor: str, names: dict[str, str], intent, sb,
                     state: dict[str, Any]) -> None:
@@ -517,7 +520,9 @@ class TurnService:
             nreq.scene_context = await self._scene_context(req)
         hidden = self.hidden is not None and req.mode == "ai_gm" and intent.intent in ("action", "roleplay")
         if req.mode == "ai_gm" and intent.intent in ("action", "roleplay"):
-            nreq.scenario = await self._scenario(req)
+            nreq.scenario, scenario_id = await self._scenario(req)
+            if getattr(self, "safety", None) is not None:
+                nreq.limits = await self.safety.block(ctx, scenario_id)
         if hidden:
             # Every known outcome of the AI GM's hidden rolls is narrated now, without its difficulty (IA-3, IA-6).
             nreq.hidden = await self.hidden.pending(req.session_id, names)

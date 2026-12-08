@@ -138,6 +138,8 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
                         arbiter=arbiter, narrator=narrator, media=media, budgets=budgets, dice_factory=table.roller,
                         combat=TableCombat(table), hidden=hidden)
     turns.scenes = scenes
+    from rpg_gm_agents.safety import TableSafety
+    turns.safety = TableSafety(registry, llm)  # limites de la table dans le contexte du narrateur (garde-fous GF-4)
     from rpg_gm_agents.campaign_memory import CampaignMemoryService
     campaign_memory = CampaignMemoryService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
                                             membership=membership)

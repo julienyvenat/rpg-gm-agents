@@ -48,6 +48,8 @@ MESSAGES = {
     "architect.finalize_failed": "Architect finalization failed",
     "translator.rule": "Rule translation processed",
     "preparer.owner": "Scene preparation processed",
+    "safety.limits_unavailable": "Table limits unavailable; the turn goes on without them",
+    "safety.launch_check": "Launch check of the table limits processed",
     "identity.task": "NPC identity task processed",
     "npc.voice": "NPC improvised voice processed",
     "campaign_memory.pass": "Campaign memory pass processed",

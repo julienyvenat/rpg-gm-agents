@@ -166,7 +166,8 @@ def test_demo_session_fills_the_memory_without_any_gm_action(tmp_path):
     assert [lead["status"] for lead in leads.values()] == ["open"] and "gardien" in next(iter(leads.values()))["title"]
     assert len(promises) == 1 and "revenir" in next(iter(promises.values()))["title"]
     assert all(entry["key"].startswith("ai/") and entry["lang"] == "fr" for entry in hub.entries.values())
-    assert {tool for tool, _ in hub.calls} <= {"get_session_context", "search_memory", "record_memory"}  # jamais de correction
+    # jamais de correction ; get_table_limits : limites de la table lues par la narration (garde-fous)
+    assert {tool for tool, _ in hub.calls} <= {"get_session_context", "search_memory", "record_memory", "get_table_limits"}
     status = e.client.get(f"/api/v1/sessions/{sid}/memory", headers=headers(e)).json()
     assert status["final_done"] and status["pending_messages"] == 0 and status["last_outcome"] == "recorded"
     assert status["scenario_ref"] == "scenario/phare-des-brumes" and status["counts"]["created"] == len(hub.entries)
@@ -283,7 +284,8 @@ def test_memory_routes_are_gm_only(tmp_path):
     assert e.services.campaign_memory.status(sid)["scene_ref"] == "Le phare"
     # Sans session du hub (aucune table liée), rien n'est écrit : le relevé attend.
     report = e.client.portal.call(lambda: e.services.campaign_memory.run(sid))
-    assert report["outcome"] == "skipped" and report["error"] == "no_hub_session" and not e.hub.calls
+    assert report["outcome"] == "skipped" and report["error"] == "no_hub_session"
+    assert not [tool for tool, _ in e.hub.calls if tool != "get_table_limits"]  # seules les limites, lues par la narration
 
 
 # ---------- règles du code (clés stables, références du scénario seulement, lieux ratés) ----------

@@ -69,7 +69,10 @@ class PreparationService:
                 acknowledge = 0  # un média tourne encore : la demande repasse en fin de file, sans nouvel appel au modèle
         submit = {"request_revision": acknowledge, "generator": {"agent": ROLE, "model": model},
                   "elements": elements, "retire": prepared["retire"]}
-        if not elements and not prepared["retire"] and acknowledge == 0 and not result.get("error") and not pending:
+        themes = prepared.get("sensitive_themes")
+        if themes:
+            submit["sensitive_themes"] = themes  # garde-fous GF-5 : le codex ne l'écrit que si le scénario n'en déclare aucun
+        if not elements and not prepared["retire"] and not themes and acknowledge == 0 and not result.get("error") and not pending:
             return {**result, "outcome": "unchanged", "generated": [], "written": 0}
         stored = await self.s.registry.call(ENGINE, "store_prepared_elements",
                                             {"universe_id": universe_id, "owner_id": owner_id, "submit": submit}, ctx)

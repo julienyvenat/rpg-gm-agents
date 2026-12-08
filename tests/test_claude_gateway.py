@@ -196,3 +196,27 @@ def test_introspection_contract_cache_and_failures():
         with pytest.raises(UpstreamUnavailable):
             run(token)
     assert parse_introspection({"active": False}) is None
+
+
+def test_claude_gm_reads_the_table_limits_without_names_and_players_never_do(setup):
+    """Garde-fous GF-3/GF-4 : le Claude MJ reçoit les thèmes limites de la table, sans nom ni texte libre ; un joueur n'y a
+    jamais accès."""
+    import uuid
+    env, client, _, introspector = setup
+    ref = "campaign/" + str(uuid.uuid4())
+    limits = {"lines": [{"id": "torture", "label": "Torture"}], "veils": [], "free_lines": ["Les noyades"], "free_veils": []}
+    hub = CallableBackend(lambda tool, args, token: limits if tool == "get_table_limits" and args["ident"] == ref[9:] else {})
+    env.services.registry._backends["hub"] = hub
+    env.services.registry._tokens._tokens["rpg-hub"] = "T-hub"
+    gm_token, player_token = "rpgca_" + "L" * 43, "rpgca_" + "M" * 43
+    introspector.table[gm_token] = {"active": True, "sub": "user/gina", "username": "gina", "grant_id": "claude-grant/9",
+                                    "exp": 4102444800, "campaigns": {ref: grant("gm")}}
+    introspector.table[player_token] = {"active": True, "sub": "user/ana", "username": "ana", "grant_id": "claude-grant/8",
+                                        "exp": 4102444800, "campaigns": {ref: grant("player")}}
+    failed, body = Rpc(client, gm_token).call("gm_table_limits", campaign_ref=ref)
+    # Thèmes seulement : le membre qui fait tourner Claude lit les résultats, jamais une limite écrite par un joueur.
+    assert not failed and body["lines"] == limits["lines"] and "free_lines" not in body and "noyades" not in str(body)
+    assert hub.calls[-1]["arguments"] == {"ident": ref[9:], "lang": "fr"} and hub.calls[-1]["token"] == "T-hub"
+    assert "gm_table_limits" not in Rpc(client, player_token).tools()
+    failed, body = Rpc(client, player_token).call("gm_table_limits", campaign_ref=ref)
+    assert failed and "noyades" not in str(body) and len(hub.calls) == 1
