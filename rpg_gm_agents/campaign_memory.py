@@ -533,7 +533,7 @@ class CampaignMemoryService:
         final = final and not final_done
         try:
             messages = (await self.journal(ctx, subject, upto) if subject.journal else
-                        self.pending(session_id, upto, final=final))
+                        self.pending(session_id, upto, final=final or reason == "scene_end"))
         except GMError as exc:
             error = exc.reason or exc.code
             self._save(session_id, passes=passes + 1, failures=failures + 1, last_outcome="failed", last_error=error)

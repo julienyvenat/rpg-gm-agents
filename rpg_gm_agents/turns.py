@@ -364,8 +364,6 @@ class TurnService:
                 emit(Event("turn.completed", {"turn_id": turn_id, "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)},
                                               "duration_ms": int((time.monotonic() - t0) * 1000)}))
                 return
-            if not human:
-                guard.mark_undo_point(self.engine, req.session_id, turn_id)  # seul tour annulable (GF-14, GF-15)
             hist = self.memory.context(req.session_id, ctx.view).lines
             if req.trigger == "hidden_roll" and not human:
                 # Le joueur a lancé le jet demandé : rien à arbitrer, le narrateur raconte l'issue (IA-3).
@@ -378,6 +376,10 @@ class TurnService:
                 from rpg_gm_agents.agents.router import PlayerIntent
                 player_intent = PlayerIntent(intent="roleplay", summary=req.text[:300], target=None, action_type="none")
             state["intent"] = player_intent.intent
+            if not human and player_intent.intent in ("action", "roleplay"):
+                # Seul tour annulable (GF-14, GF-15) : un tour de jeu ; une question de règles ou un texte ignoré laisse
+                # le précédent annulable.
+                guard.mark_undo_point(self.engine, req.session_id, turn_id)
             self._checkpoint(req.session_id, sb)  # dépense persistée au fil du tour : un crash ne l'efface pas
             emit(Event("intent", {"intent": player_intent.intent, "summary": player_intent.summary[:300],
                                   "target": player_intent.target, "action_type": player_intent.action_type}))

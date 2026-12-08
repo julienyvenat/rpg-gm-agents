@@ -672,6 +672,8 @@ def build_router(svc: Services) -> APIRouter:
             role = await require_member(p, g.campaign_ref, svc.membership)  # écriture : appartenance courante
         if body.mode == "human_gm" and role != "gm":
             raise Forbidden("GM role required")
+        if body.trigger == "correction_forced" and role != "gm":
+            raise Forbidden("Only the host overrides a refused correction")  # garde-fous GF-13
         cid = character_id(body.actor.character_ref)
         if role != "gm" and authority is None:
             from rpg_gm_agents.api.errors import request_id_var

@@ -172,3 +172,12 @@ def test_the_undoable_turn_stays_out_of_campaign_memory_and_the_summary():
     assert [line for _, line, _ in keeper.pending(sid, 0)] == ["player: Lyra: Bonjour.", "gm: Garrick vous salue."]
     assert len(keeper.pending(sid, 0, final=True)) == 4  # la clôture relève tout : plus rien n'est annulable
     assert [m.seq for m in svc.memory.foldable(sid, "all")] == [1, 2]  # le résumé glissant n'absorbe pas le dernier tour
+
+
+def test_a_rules_question_keeps_the_previous_turn_undoable():
+    question = {"intent": "system", "summary": "PV ?", "target": None, "action_type": "question"}
+    svc, sid, (old, last, asked) = linked_play(TWO_TURNS[:4] + [question, "Lyra a 12 PV."], [
+        {"text": "Bonjour.", "actor": 0}, {"text": "J'écoute.", "actor": 0}, {"text": "Combien de PV ?", "actor": 0}])
+    assert guard.rewind(svc.engine, sid, last) == {"turn_id": last, "removed": 2}
+    with pytest.raises(Conflict):
+        guard.rewind(svc.engine, sid, old)
