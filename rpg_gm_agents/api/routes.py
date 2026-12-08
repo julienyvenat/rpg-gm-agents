@@ -25,6 +25,8 @@ from rpg_gm_agents.logging_utils import bind, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.refs import UNIVERSE_REF_MAX, normalize_universe_ref
 from rpg_gm_agents.services import Services
+from rpg_gm_agents.studio_assistant import AssistantBody, StudioAssistant, codex_user
+from rpg_gm_agents.api.errors import request_id_var
 from rpg_gm_agents.table_dice import TableLink
 from rpg_gm_agents.table_bridge import TableBridge, BridgeSessionReceipt, BridgeTurn, RosterState, fingerprint
 from sqlalchemy.exc import IntegrityError
@@ -750,6 +752,16 @@ def build_router(svc: Services) -> APIRouter:
 
     architect = ArchitectService(svc)
     svc.architect = architect
+
+    # IA intégrée au Studio avec la clé du membre (CDC « Créer un univers par chat », lot 7) : appelé par le codex au
+    # nom du membre, avec son jeton utilisateur du codex (pas un jeton gm-agents) ; voir studio_assistant.
+    studio = StudioAssistant(svc.registry)
+    svc.studio_assistant = studio
+
+    @r.post("/studio/assistant")
+    async def studio_assistant(body: AssistantBody, request: Request):
+        token, sub = await codex_user(svc.auth, request)
+        return await studio.reply(token, sub, body, request_id_var.get() or str(uuid.uuid4()))
 
     async def gm_of(campaign_ref: str, p: Principal) -> None:
         p.require_scope("gm-agents:generate")

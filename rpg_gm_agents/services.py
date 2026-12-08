@@ -44,6 +44,7 @@ class Services:
     budgets: SessionBudgets
     table: Any = None
     architect: Any = None  # ArchitectService (posé par build_router)
+    studio_assistant: Any = None  # StudioAssistant : IA intégrée au Studio, clé du membre (posé par build_router)
     campaign_memory: Any = None  # CampaignMemoryService : IA de mémoire de campagne (CDC mémoire, lot 1)
 
 

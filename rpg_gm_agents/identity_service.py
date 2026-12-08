@@ -8,7 +8,9 @@ sans action du créateur (ID-3) :
   produit plusieurs candidats (un job par seed), puis `propose_npc_identity` les soumet au créateur ;
 - `creature_cry` : recherche d'un cri dans les banques de sons de media (source et licence conservées) ;
 - `npc_lines` : le modèle écrit les répliques fétiches manquantes, chacune est enregistrée par clonage de la voix
-  confirmée (celle du PNJ, sinon celle de son type de créature), puis `set_npc_lines`.
+  confirmée (celle du PNJ, sinon celle de son type de créature), puis `set_npc_lines` ;
+- `location_image` (liste de tâches de l'univers, CDC « Créer un univers par chat », lot 4) : le modèle décrit le lieu,
+  rpg-media génère une image au format scène ; la tâche est prête avec la référence de l'image et sa description.
 
 Rien n'est confirmé ici : seul le créateur humain confirme, dans le Studio. Les jobs de media tournent entre deux
 passages ; le travail en cours est gardé en mémoire et suivi à chaque passage (`--watch`, ou `--until-done` pour un
@@ -31,12 +33,12 @@ from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.logging_utils import in_action, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 
-KINDS = ("npc_portrait", "npc_voice", "creature_cry", "npc_lines")
+KINDS = ("npc_portrait", "npc_voice", "creature_cry", "npc_lines", "location_image")
 # Codes qui attendent le retour d'un fournisseur (GPU local arrêté…) : la tâche reste en file, ses jobs repartiront.
 WAITING = TRANSIENT | {"provider_unavailable", "voice_fallback"}
 MAX_TASKS_PER_RUN = 50
 TOOLS = {"npc_portrait": "prepare_image", "npc_voice": "prepare_speech", "npc_lines": "prepare_speech",
-         "creature_cry": "prepare_sound"}
+         "creature_cry": "prepare_sound", "location_image": "prepare_image"}
 
 
 @dataclass
@@ -224,6 +226,10 @@ class IdentityService:
                                                   cfg.preparer_speech_format)
                         jobs.append(Job(body, {"key": line["key"], "text": line["text"]}))
             return Work(revision, jobs, {"tool": TOOLS[kind], "new": new, "voice": voice.get("asset_ref")})
+        if kind == "location_image":
+            design = await agent.design_place(self.s.llm, material, budget, lang=lang, max_tokens=tokens)
+            body = agent.place_request(design, universe_ref, cfg.identity_image_provider, agent.seed(owner, revision, 0))
+            return Work(revision, [Job(body, {})], {"tool": TOOLS[kind], "design": design.model_dump()})
         raise GMError("Unsupported task", reason="unsupported_task")
 
     # ---------- proposition au créateur ----------
@@ -234,6 +240,11 @@ class IdentityService:
             return await self.finish_lines(ctx, task, work, done)
         if not done:
             raise GMError("No candidate produced", reason=next((j.error for j in work.jobs if j.error), "media_failed"))
+        if kind == "location_image":  # pas de bloc identité : l'image et sa description restent dans la tâche
+            await self.report(ctx, task, work.revision, "ready", result={
+                "assets": ["media:" + done[0].view["asset_ids"][0]], "description": work.data["design"]["description"],
+                "prompt": work.data["design"]["prompt"]})
+            return "generated"
         candidates = []
         for job in done:
             ref = "media:" + job.view["asset_ids"][0]
