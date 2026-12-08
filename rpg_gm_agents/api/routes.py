@@ -1,6 +1,7 @@
 """Routes REST /api/v1 : sessions et tours (SSE). Autorisation : scope exact, rôle de campagne, appartenance courante."""
 
 import asyncio
+import contextlib
 import secrets
 import time
 import uuid
@@ -695,20 +696,21 @@ def build_router(svc: Services) -> APIRouter:
                 pending.cancel()
 
         async def frames():
-            async for ev in with_keepalive():
-                if ev is None:
-                    yield ": keepalive\n\n"
-                    continue
-                if guard:
-                    try:
-                        await guard()
-                    except GMError as e:
-                        # Fin de flux explicite (YVE-167) : la table conclut l'action en échec avec ce code. L'événement
-                        # retenu n'est pas transmis ; la trame d'erreur prend son numéro.
-                        yield StoredEvent(ev.seq,'error','all',{'error':{'code':e.code,'message':e.message,
-                            'details':e.details},'request_id':req.request_id},ev.turn_id).sse()
-                        return
-                yield ev.sse()
+            async with contextlib.aclosing(with_keepalive()) as events:
+                async for ev in events:
+                    if ev is None:
+                        yield ": keepalive\n\n"
+                        continue
+                    if guard:
+                        try:
+                            await guard()
+                        except GMError as e:
+                            # Fin de flux explicite (YVE-167) : la table conclut l'action en échec avec ce code. L'événement
+                            # retenu n'est pas transmis ; la trame d'erreur prend son numéro.
+                            yield StoredEvent(ev.seq,'error','all',{'error':{'code':e.code,'message':e.message,
+                                'details':e.details},'request_id':req.request_id},ev.turn_id).sse()
+                            return
+                    yield ev.sse()
 
         return StreamingResponse(frames(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
