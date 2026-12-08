@@ -150,11 +150,16 @@ class CampaignMemoryService:
         row = db.get(CampaignMemoryCursor, session_id)
         return row if row is not None else CampaignMemoryCursor(session_id=session_id)
 
-    def pending(self, session_id: str, after: int) -> list[tuple[int, str, str]]:
-        """Transcription du MJ IA après `after` : (rang, `rôle: texte`, visibilité all|gm)."""
+    def pending(self, session_id: str, after: int, *, final: bool = False) -> list[tuple[int, str, str]]:
+        """Transcription du MJ IA après `after` : (rang, `rôle: texte`, visibilité all|gm). Le dernier tour, encore
+        annulable par l'hôte (garde-fous GF-14), attend le tour suivant ou la clôture de la séance."""
+        from rpg_gm_agents.table_guard import held_from
+        held = None if final else held_from(self.engine, session_id)
         with Session(self.engine) as db:
-            rows = db.exec(select(MemoryMessage).where(MemoryMessage.session_id == session_id,
-                                                       MemoryMessage.seq > after).order_by(MemoryMessage.seq)).all()
+            query = select(MemoryMessage).where(MemoryMessage.session_id == session_id, MemoryMessage.seq > after)
+            if held is not None:
+                query = query.where(MemoryMessage.seq < held)
+            rows = db.exec(query.order_by(MemoryMessage.seq)).all()
             return [(m.seq, f"{m.role}: {m.text}", m.visibility) for m in rows]
 
     async def journal(self, ctx: CallContext, subject: Subject, after: int) -> list[tuple[int, str, str]]:
@@ -527,7 +532,8 @@ class CampaignMemoryService:
             final = await self.hub_closed(ctx, hub_id)
         final = final and not final_done
         try:
-            messages = await self.journal(ctx, subject, upto) if subject.journal else self.pending(session_id, upto)
+            messages = (await self.journal(ctx, subject, upto) if subject.journal else
+                        self.pending(session_id, upto, final=final))
         except GMError as exc:
             error = exc.reason or exc.code
             self._save(session_id, passes=passes + 1, failures=failures + 1, last_outcome="failed", last_error=error)

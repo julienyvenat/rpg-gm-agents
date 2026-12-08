@@ -459,6 +459,8 @@ class ReactiveFakeProvider:
             return scene_preparation(request)
         if title == "CoveredThemes":
             return covered_themes(request)
+        if title == "CorrectionCheck":
+            return {"contradicts": False, "reason": ""}  # démo : la correction d'un joueur s'applique (GF-12)
         if title in ("PortraitDesign", "VoiceDesign", "SignatureLines", "PlaceDesign"):
             return npc_identity(request, title)
         if title == "MemoryObservations":

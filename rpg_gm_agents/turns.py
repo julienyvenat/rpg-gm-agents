@@ -33,6 +33,7 @@ from rpg_gm_agents.llm.client import LLMClient
 from rpg_gm_agents.logging_utils import bind, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext, ToolRegistry
 from rpg_gm_agents.memory import SessionMemory
+from rpg_gm_agents import table_guard as guard
 
 CHAR_REF = re.compile(r"(?:characters:)?character/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\Z")
 _DONE = object()
@@ -60,6 +61,8 @@ class TurnRequest:
     roster_revision: int | None = None
     # `hidden_roll` : tour déclenché par la table quand un joueur a lancé un jet demandé par le MJ IA (narrer l'issue).
     trigger: str = ''
+    # Carte X jouée depuis le tour précédent (garde-fous GF-9), sans auteur : ce tour change de direction.
+    x_card: bool = False
 
 
 @dataclass
@@ -353,6 +356,14 @@ class TurnService:
                                        "models": budget.models,
                                        "model_choice_version": model_snapshot.choice_version if model_snapshot else None}))
             actor = character_id(req.actor_ref)
+            if req.trigger in guard.SAFETY_TURNS and not human:
+                # « Corriger » (GF-12, GF-13) : rien à jouer, la dernière narration à reprendre ; jamais annulable seul.
+                state["intent"] = "correction"
+                await self._correct(req, ctx, budget, emit)
+                state["status"] = "completed"
+                emit(Event("turn.completed", {"turn_id": turn_id, "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)},
+                                              "duration_ms": int((time.monotonic() - t0) * 1000)}))
+                return
             hist = self.memory.context(req.session_id, ctx.view).lines
             if req.trigger == "hidden_roll" and not human:
                 # Le joueur a lancé le jet demandé : rien à arbitrer, le narrateur raconte l'issue (IA-3).
@@ -360,7 +371,15 @@ class TurnService:
                 player_intent = PlayerIntent(intent="roleplay", summary=req.text[:300], target=None, action_type="none")
             else:
                 player_intent = await classify(self.llm, req.text, budget, context_lines=hist)
+            if req.x_card and not human and player_intent.intent == "ignore":
+                # La carte X attend un tour narré : un texte que le routeur ignorerait la porte quand même (GF-9).
+                from rpg_gm_agents.agents.router import PlayerIntent
+                player_intent = PlayerIntent(intent="roleplay", summary=req.text[:300], target=None, action_type="none")
             state["intent"] = player_intent.intent
+            if not human and player_intent.intent in ("action", "roleplay"):
+                # Seul tour annulable (GF-14, GF-15) : un tour de jeu ; une question de règles ou un texte ignoré laisse
+                # le précédent annulable.
+                guard.mark_undo_point(self.engine, req.session_id, turn_id)
             self._checkpoint(req.session_id, sb)  # dépense persistée au fil du tour : un crash ne l'efface pas
             emit(Event("intent", {"intent": player_intent.intent, "summary": player_intent.summary[:300],
                                   "target": player_intent.target, "action_type": player_intent.action_type}))
@@ -523,6 +542,8 @@ class TurnService:
             nreq.scenario, scenario_id = await self._scenario(req)
             if getattr(self, "safety", None) is not None:
                 nreq.limits = await self.safety.block(ctx, scenario_id)
+            nreq.steer = (guard.x_card(self.engine, req.session_id) if req.x_card else
+                          guard.x_card_notes(self.engine, req.session_id))
         if hidden:
             # Every known outcome of the AI GM's hidden rolls is narrated now, without its difficulty (IA-3, IA-6).
             nreq.hidden = await self.hidden.pending(req.session_id, names)
@@ -533,6 +554,8 @@ class TurnService:
             emit(Event("narration.corrected", {"code": "difficulty_cited"}, "gm"))
         emit(Event("narration", {"text": narration.text, "lang": narration.lang, "visibility": narration.visibility},
                    narration.visibility))
+        if req.x_card and req.mode == "ai_gm" and intent.intent in ("action", "roleplay"):
+            emit(Event("x_card.applied", {}))  # la table lève sa carte en attente ; aucun auteur, aucun détail
         self.narrator.remember(ctx, nreq, narration)
         if hidden:
             ids = list(dict.fromkeys([*(nreq.hidden or {}).get("ids", []), *ctx.hidden_rolls]))
@@ -543,6 +566,36 @@ class TurnService:
         if self.media and self.media.eligible(mode=req.mode, intent=intent.intent, refused=refused, narration=narration.text) \
                 and narration.visibility == "all":
             state["media"] = narration.text
+
+    async def _correct(self, req, ctx: CallContext, budget, emit) -> None:
+        """Réécrit la dernière narration publique selon la correction d'un joueur, sauf si elle contredit les faits établis
+        (une phrase dit pourquoi ; `correction_forced` quand l'hôte tranche). La mémoire garde la version corrigée."""
+        target = guard.last_narration(self.engine, req.session_id)
+        if target is None:
+            reason = NOTHING_TO_CORRECT.get(req.lang, NOTHING_TO_CORRECT["en"])
+        elif req.trigger == "correction":
+            reason = await guard.contradicted(self.llm, budget, self.memory.context(req.session_id, ctx.view), target.text,
+                                              req.text, req.lang)
+        else:
+            reason = None
+        await self._authority(req, ctx.turn_id)
+        if reason:
+            emit(Event("correction.refused", {"reason": reason}))
+            emit(Event("narration", {"text": reason, "lang": req.lang, "visibility": "all"}))
+            return
+        nreq = NarrationRequest(actor_name=req.actor_name, player_text=req.text, intent="roleplay", lang=req.lang,
+                                view=ctx.view, scene_context=await self._scene_context(req))
+        nreq.scenario, scenario_id = await self._scenario(req)
+        if getattr(self, "safety", None) is not None:
+            nreq.limits = await self.safety.block(ctx, scenario_id)
+        nreq.steer = "\n\n".join(part for part in (guard.correction_block(target.text, req.text),
+                                                    guard.x_card_notes(self.engine, req.session_id)) if part)
+        narration = await self.narrator.narrate(nreq, ctx, budget)
+        await self._authority(req, ctx.turn_id)
+        emit(Event("correction.applied", {"replaces_turn_id": target.turn_id}))
+        emit(Event("narration", {"text": narration.text, "lang": narration.lang, "visibility": narration.visibility},
+                   narration.visibility))
+        guard.replace_narration(self.engine, target.id, narration.text)
 
     def _launch_media(self, state, req, turn_id, seq, ctx, limits) -> None:
         """Après le tour (verrou relâché, flux fermé) : le directeur de scène tourne en tâche de fond, jamais attendu."""
@@ -572,6 +625,9 @@ class TurnService:
             await asyncio.sleep(0)  # Python 3.13 : un gather de tâches finies ne cède pas la main ; laisse tourner les rappels de fin
             if self.campaign_memory is not None:
                 await self.campaign_memory.drain()
+
+
+NOTHING_TO_CORRECT = {"fr": "Il n'y a pas encore de narration à corriger.", "en": "There is no narration to correct yet."}
 
 
 def add_spend(engine, session_id: str, sb: SessionBudget) -> None:

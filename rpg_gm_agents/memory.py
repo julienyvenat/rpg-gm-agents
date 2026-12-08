@@ -117,6 +117,12 @@ class SessionMemory:
     def pending(self, session_id: str, scope: str) -> list[MemoryMessage]:
         return self._pending(session_id, scope)[1]
 
+    def foldable(self, session_id: str, scope: str) -> list[MemoryMessage]:
+        """Messages que le résumé peut absorber : jamais ceux du dernier tour, encore annulable (garde-fous GF-14)."""
+        from rpg_gm_agents.table_guard import held_from
+        held = held_from(self.engine, session_id)
+        return [m for m in self.pending(session_id, scope) if held is None or m.seq < held]
+
     def needs_compaction(self, session_id: str) -> bool:
         """Vrai si des messages non résumés dépasseraient la fenêtre (en nombre OU en caractères)."""
         for scope in ("all", "gm"):
@@ -138,7 +144,8 @@ class SessionMemory:
                     if keep >= self.window // 2 or size + len(m.text) > KEEP_CHARS:
                         break
                     keep, size = keep + 1, size + len(m.text)
-                old = msgs[: len(msgs) - keep]
+                held = {m.seq for m in self.foldable(session_id, scope)}
+                old = [m for m in msgs[: len(msgs) - keep] if m.seq in held]
                 batch: list[MemoryMessage] = []
                 for m in old:
                     if batch and sum(len(b.text) + 12 for b in batch) + len(m.text) > BATCH_CHARS:

@@ -114,6 +114,14 @@ responsable, avec une clé stable dérivée de `(turn_id, seq)`. Les événement
 réappliqués par table. Les dés sont déjà journalisés par table et portent
 `journal_owner=table`, `event_id` et `operation_id` d'origine.
 
+## Garde-fous de table : carte X, correction, retour en arrière
+
+Le corps d'un tour accepte aussi `x_card: true` (carte X jouée depuis le tour précédent, sans auteur) et
+`trigger: "correction" | "correction_forced"`. Événements ajoutés : `x_card.applied`, `correction.applied`,
+`correction.refused`. `POST /api/v1/sessions/{gm_uuid}/turns/{turn_uuid}/rewind` (MJ de la campagne, délégué par la
+table) efface la transcription du dernier tour avant que la table ne restaure son état. Détail :
+[table-safety.md](table-safety.md).
+
 ## Annulation persistante
 
 `POST /api/v1/sessions/{gm_uuid}/turns/{turn_uuid}/cancel` reçoit

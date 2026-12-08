@@ -107,7 +107,10 @@ class TurnBody(Strict):
     mode: Literal["ai_gm", "human_gm"] = "ai_gm"
     operation_id: uuid.UUID
     # Posé par la table quand un joueur a lancé un jet demandé par le MJ IA : le tour narre l'issue (jets cachés, IA-3).
-    trigger: Optional[Literal["hidden_roll"]] = None
+    # Garde-fous (GF-12, GF-13) : `correction` reprend la dernière narration ; `correction_forced` quand l'hôte tranche.
+    trigger: Optional[Literal["hidden_roll", "correction", "correction_forced"]] = None
+    # Carte X jouée depuis le tour précédent (GF-9) : posée par la table, sans auteur.
+    x_card: bool = False
 
 
 class MediaOut(Strict):
@@ -195,6 +198,7 @@ def build_router(svc: Services) -> APIRouter:
                 '/api/v1/sessions/{session_id}/turns/{turn_id}',
                 '/api/v1/sessions/{session_id}/turn-operations/{operation_id}',
                 '/api/v1/sessions/{session_id}/turns/{turn_id}/cancel',
+                '/api/v1/sessions/{session_id}/turns/{turn_id}/rewind',
                 '/api/v1/sessions/{session_id}/roster','/api/v1/sessions/{session_id}/roster/sync',
                 '/api/v1/sessions/{session_id}/suspend','/api/v1/sessions/{session_id}/resume',
                 '/api/v1/sessions/{session_id}/memory','/api/v1/sessions/{session_id}/memory/scene-end',
@@ -620,6 +624,17 @@ def build_router(svc: Services) -> APIRouter:
         operation_id:uuid.UUID
         subject_sub:str|None=Field(default=None,max_length=100)
 
+    @r.post('/sessions/{session_id}/turns/{turn_id}/rewind')
+    async def rewind_turn(session_id:str,turn_id:str,body:CancelBody,p:P):
+        """« Annuler le dernier tour » (garde-fous GF-14, GF-15) : la table efface la transcription du dernier tour avant
+        de restaurer son propre état. Réservé à l'hôte (MJ de la campagne)."""
+        game=load(session_id)
+        if not svc.table.linked(session_id):
+            raise Forbidden('A linked table is required')
+        await delegated(game,p,body.subject_sub,need_gm=True)
+        from rpg_gm_agents.table_guard import rewind
+        return rewind(svc.engine,session_id,turn_id)
+
     @r.post('/sessions/{session_id}/turns/{turn_id}/cancel')
     async def cancel_turn(session_id:str,turn_id:str,body:CancelBody,p:P):
         game=load(session_id)
@@ -656,11 +671,13 @@ def build_router(svc: Services) -> APIRouter:
         else:
             if body.subject_sub is not None:
                 raise Forbidden('Delegation requires the table identity')
-            if body.trigger is not None:
-                raise Forbidden('Only the linked table sends a hidden-roll turn')
+            if body.trigger is not None or body.x_card:
+                raise Forbidden('Only the linked table sends a hidden-roll, correction or X card turn')
             role = await require_member(p, g.campaign_ref, svc.membership)  # écriture : appartenance courante
         if body.mode == "human_gm" and role != "gm":
             raise Forbidden("GM role required")
+        if body.trigger == "correction_forced" and role != "gm":
+            raise Forbidden("Only the host overrides a refused correction")  # garde-fous GF-13
         cid = character_id(body.actor.character_ref)
         if role != "gm" and authority is None:
             from rpg_gm_agents.api.errors import request_id_var
@@ -671,9 +688,11 @@ def build_router(svc: Services) -> APIRouter:
                           text=body.text, lang=body.lang or g.lang, mode=body.mode, operation_id=str(body.operation_id),
                           request_id=request_id_var.get() or str(uuid.uuid4()),
                           subject_sub=authority.subject_sub if authority else p.sub,
-                          command_hash=fingerprint(body.model_dump(mode='json', exclude={'trigger'} if body.trigger is None else None)),
+                          command_hash=fingerprint(body.model_dump(mode='json', exclude={key for key, unset in
+                              (('trigger', body.trigger is None), ('x_card', not body.x_card)) if unset})),
                           authority_hash=authority.stamp if authority else '',authorize=guard,
-                          roster_revision=bridge.roster_revision(g.id) if authority else None, trigger=body.trigger or '')
+                          roster_revision=bridge.roster_revision(g.id) if authority else None, trigger=body.trigger or '',
+                          x_card=body.x_card)
         stream = await svc.turns.start(req, role)
 
         async def with_keepalive():
