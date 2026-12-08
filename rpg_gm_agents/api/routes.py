@@ -1,5 +1,7 @@
 """Routes REST /api/v1 : sessions et tours (SSE). Autorisation : scope exact, rôle de campagne, appartenance courante."""
 
+import asyncio
+import contextlib
 import secrets
 import time
 import uuid
@@ -33,6 +35,8 @@ from sqlalchemy.exc import IntegrityError
 from rpg_gm_agents.turns import StoredEvent, TurnRequest, character_id
 
 MAX_OPEN_SESSIONS = 5
+# Signe de vie du flux d'un tour : bien sous le délai de lecture de la table (15 s), qu'un appel au modèle dépasse.
+KEEPALIVE_SECONDS = 5
 CAMPAIGN = r"^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$"
 EDITION = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 SCENARIO_REF = r"^(?:codex:)?scenario/[A-Za-z0-9][A-Za-z0-9_.:-]{0,150}$"
@@ -672,18 +676,41 @@ def build_router(svc: Services) -> APIRouter:
                           roster_revision=bridge.roster_revision(g.id) if authority else None, trigger=body.trigger or '')
         stream = await svc.turns.start(req, role)
 
-        async def frames():
-            async for ev in stream:
-                if guard:
+        async def with_keepalive():
+            # Un commentaire SSE (ignoré par les lecteurs) part si aucun événement n'est arrivé depuis KEEPALIVE_SECONDS.
+            events = stream.__aiter__()
+            pending = asyncio.ensure_future(events.__anext__())
+            try:
+                while True:
+                    done, _ = await asyncio.wait({pending}, timeout=KEEPALIVE_SECONDS)
+                    if not done:
+                        yield None
+                        continue
                     try:
-                        await guard()
-                    except GMError as e:
-                        # Fin de flux explicite (YVE-167) : la table conclut l'action en échec avec ce code. L'événement
-                        # retenu n'est pas transmis ; la trame d'erreur prend son numéro.
-                        yield StoredEvent(ev.seq,'error','all',{'error':{'code':e.code,'message':e.message,
-                            'details':e.details},'request_id':req.request_id},ev.turn_id).sse()
+                        ev = pending.result()
+                    except StopAsyncIteration:
                         return
-                yield ev.sse()
+                    yield ev
+                    pending = asyncio.ensure_future(events.__anext__())
+            finally:
+                pending.cancel()
+
+        async def frames():
+            async with contextlib.aclosing(with_keepalive()) as events:
+                async for ev in events:
+                    if ev is None:
+                        yield ": keepalive\n\n"
+                        continue
+                    if guard:
+                        try:
+                            await guard()
+                        except GMError as e:
+                            # Fin de flux explicite (YVE-167) : la table conclut l'action en échec avec ce code. L'événement
+                            # retenu n'est pas transmis ; la trame d'erreur prend son numéro.
+                            yield StoredEvent(ev.seq,'error','all',{'error':{'code':e.code,'message':e.message,
+                                'details':e.details},'request_id':req.request_id},ev.turn_id).sse()
+                            return
+                    yield ev.sse()
 
         return StreamingResponse(frames(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})

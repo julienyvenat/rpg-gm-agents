@@ -364,6 +364,7 @@ def test_architect_publishes_draft_into_real_codex_with_user_token(stack, tmp_pa
 def _sse(text: str) -> list[dict]:
     out = []
     for block in text.strip().split("\n\n"):
+        block = "\n".join(line for line in block.split("\n") if not line.startswith(":"))  # signe de vie
         if block.strip():
             fields = dict(line.split(": ", 1) for line in block.split("\n"))
             out.append({"event": fields["event"], "data": json.loads(fields["data"])})
