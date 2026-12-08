@@ -15,7 +15,8 @@ ROLES = ("router", "arbiter", "narrator", "director", "architect", "translator",
 # MODEL_ARCHITECT ; MODEL_MEMORY facultatif, sinon MODEL_NARRATOR ; MODEL_SAFETY facultatif, sinon MODEL_ROUTER :
 # petit modèle oui/non des garde-fous de table).
 FALLBACK_ROLES = {"translator": "architect", "preparer": "architect", "memory": "narrator", "safety": "router"}
-PROVIDERS = ("openrouter", "openai", "gemini", "anthropic", "fake")
+# "none" : aucun fournisseur du serveur (production, FIP-3) ; seules les parties des membres appellent un modèle.
+PROVIDERS = ("openrouter", "openai", "gemini", "anthropic", "fake", "none")
 KEYED_PROVIDERS = ("openrouter", "openai", "gemini", "anthropic")
 KEY_URLS = {"openrouter": "https://openrouter.ai/keys", "openai": "https://platform.openai.com/api-keys",
             "gemini": "https://aistudio.google.com/apikey", "anthropic": "https://platform.claude.com/settings/keys"}
@@ -172,8 +173,8 @@ class Settings:
             raise ConfigError(f"Unknown role: {role}", reason="unknown_role")
         model = self.models.get(role) or self.models.get(FALLBACK_ROLES.get(role, ""))
         if not model:
-            if self.provider == "fake":
-                return "fake"
+            if self.provider in ("fake", "none"):
+                return self.provider
             raise ConfigError(f"MODEL_{role.upper()} is not set", reason="model_not_configured")
         return model
 
@@ -215,6 +216,12 @@ class Settings:
                               reason="claude_test_key_in_production")
         if env == "production" and provider == "fake":
             raise ConfigError("The fake provider is forbidden in production", reason="fake_in_production")
+        # FIP-3 (CDC Fournisseurs d'IA en production) : la plateforme ne fournit aucune IA en production ; seules les clés
+        # des membres servent (docs/member-providers.md). La préprod garde le fournisseur du serveur (clés de test).
+        if (env == "production" and provider != "none"
+                and e.get("GM_AGENTS_DEPLOYMENT", "").strip().lower() != "preprod"):
+            raise ConfigError("No server AI provider in production: set LLM_PROVIDER=none (members' keys only), then "
+                              "restart.", reason="server_provider_in_production")
         prices: dict[str, Price] = {}
         raw = e.get("LLM_PRICES", "").strip()
         if raw:

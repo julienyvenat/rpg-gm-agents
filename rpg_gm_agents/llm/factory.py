@@ -8,7 +8,17 @@ from rpg_gm_agents.llm.client import LLMClient
 from rpg_gm_agents.llm.gemini import GeminiProvider
 from rpg_gm_agents.llm.openai_compat import OpenAICompatProvider
 from rpg_gm_agents.llm.reactive import ReactiveFakeProvider
-from rpg_gm_agents.llm.types import LLMProvider
+from rpg_gm_agents.errors import LLMUnavailable
+from rpg_gm_agents.llm.types import LLMProvider, LLMRequest, LLMResponse
+
+
+class NoProvider:
+    """LLM_PROVIDER=none : le serveur ne fournit aucun modèle (production, FIP-3). Seule une partie dont l'hôte a choisi le
+    fournisseur d'un membre appelle un modèle (llm/members.py) ; tout autre appel est refusé, sans réseau."""
+    name = "none"
+
+    async def complete(self, request: LLMRequest) -> LLMResponse:
+        raise LLMUnavailable("No AI provider is configured on this server", reason="no_ai_provider")
 
 
 def make_provider(settings: Settings, *, http: httpx.AsyncClient | None = None, allow_batch: bool = False) -> LLMProvider:
@@ -17,6 +27,8 @@ def make_provider(settings: Settings, *, http: httpx.AsyncClient | None = None, 
     p = settings.provider
     if p == "fake":
         return ReactiveFakeProvider()  # répond seul, sans réseau ; le banc garde le FakeProvider scripté
+    if p == "none":
+        return NoProvider()
     key = settings.api_key()
     url = settings.base_urls.get(p)
     if p == "anthropic":

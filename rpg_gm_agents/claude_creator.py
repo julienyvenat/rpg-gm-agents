@@ -209,11 +209,34 @@ CREATOR_TOOLS: tuple[CreatorTool, ...] = (
     CreatorTool("creator_delete_map", WHO + " Supprimer une carte et ses placements (les lieux restent).",
                 {"map_id": _S, "expected_revision": _REV, "conversation_id": CONV}, ("map_id", "expected_revision"),
                 "delete_map"),
+    CreatorTool("creator_get_universe_dashboard", WHO + " Bilan de l'univers calculé par la plateforme, sans IA : durée de "
+                "jeu estimée, complexité, niveau conseillé et manques (ex. ville sans PNJ). Le même que le tableau de bord "
+                "du Studio : à donner au créateur après chaque étape, tel quel.", {}, (), "get_universe_dashboard"),
+    CreatorTool("creator_get_universe_tasks", WHO + " Liste de tâches de l'univers (portrait et voix des PNJ, images des "
+                "lieux, préparation des scènes) et leur état.",
+                {"kind": {"type": "string", "enum": ["npc_portrait", "npc_voice", "location_image", "npc_lines",
+                                                     "creature_cry", "scene_preparation"]},
+                 "state": {"type": "string", "enum": ["todo", "queued", "in_progress", "ready", "error"]}},
+                (), "get_universe_tasks"),
+    CreatorTool("creator_launch_universe_tasks", WHO + " Lancer la liste de tâches : tout ce qui est à faire ou en erreur, "
+                "ou launch {kinds?, target_ids?, redo_ready?}.", {"launch": {"type": "object"}}, (),
+                "launch_universe_tasks"),
+    CreatorTool("creator_list_pending_changes", WHO + " Modifications de l'IA en attente du créateur (éléments corrigés "
+                "à la main : avant / après dans le Studio).",
+                {"status": {"type": "string", "enum": ["pending", "accepted", "rejected", "superseded"]},
+                 "limit": {"type": "integer", "minimum": 1, "maximum": 200}, "offset": {"type": "integer", "minimum": 0}},
+                (), "list_pending_changes"),
+    CreatorTool("creator_list_conversation_writes", WHO + " Écritures de l'IA par conversation, annulables.",
+                {"conversation_id": CONV}, (), "list_conversation_writes"),
+    CreatorTool("creator_undo_conversation_writes", WHO + " Annuler, quand le créateur le demande, les dernières écritures "
+                "d'une conversation : request {conversation_id, count (nombre ou \"all\")}.",
+                {"request": {"type": "object"}}, ("request",), "undo_conversation_writes"),
 )
 CREATOR_BY_NAME = {t.name: t for t in CREATOR_TOOLS}
 INSTRUCTIONS = ("Profil créateur d'univers (outils creator_*) : lisez d'abord le guide (ressource "
                 f"{creator_guide.GUIDE_URI}/fr ou outil creator_get_guide), puis écrivez directement dans le codex, "
-                "un élément par appel, sans demander de confirmation ; seulement dans les univers du membre.")
+                "un élément par appel, sans demander de confirmation ; seulement dans les univers du membre. Après chaque "
+                "étape, donnez le bilan et les manques de creator_get_universe_dashboard (calculés par la plateforme).")
 PROMPT = types.Prompt(name="creer-un-univers", title="Créer un univers",
                       description="Démarrer la création (ou l'enrichissement) d'un univers guidée par le guide de la plateforme.",
                       arguments=[types.PromptArgument(name="universe_id", description="Univers existant à enrichir (facultatif)."),

@@ -24,12 +24,13 @@ from rpg_gm_agents.agents.narrator import Narrator, NarrationRequest
 from rpg_gm_agents.agents.router import classify
 from rpg_gm_agents.config import Limits, Settings
 from rpg_gm_agents.db import GameSession, Turn, TurnEvent, TurnModelSnapshot, utcnow
+from rpg_gm_agents.demo import is_demo
 from rpg_gm_agents.model_selection import resolve_models
 from rpg_gm_agents.dice import DiceRoller
 from rpg_gm_agents.errors import BudgetExceeded, Conflict, GMError, NotFound
 from rpg_gm_agents.llm.budget import SessionBudget, SessionBudgets
 from rpg_gm_agents.llm.client import LLMClient
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import bind, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext, ToolRegistry
 from rpg_gm_agents.memory import SessionMemory
 
@@ -109,7 +110,10 @@ class TurnService:
 
     # ---------- exécution ----------
     async def start(self, req: TurnRequest, viewer_role: str) -> AsyncIterator[StoredEvent]:
-        """Valide, réserve le tour (verrou + idempotence) puis lance la tâche ; retourne le flux filtré pour `viewer_role`."""
+        """Valide, réserve le tour (verrou + idempotence) puis lance la tâche ; retourne le flux filtré pour `viewer_role`.
+
+        La tâche du tour hérite du contexte d'action de l'appelant (request_id de la requête de la table)."""
+        bind(session_id=req.session_id)
         with Session(self.engine) as s:
             sess = s.get(GameSession, req.session_id)
             if sess is None:
@@ -317,11 +321,17 @@ class TurnService:
         limits_holder: dict[str, Any] = {}
         try:
             await self._authority(req,turn_id)
+            router = getattr(self.llm, "router", None)
+            if router is not None and not human:
+                # Relève (lot 4) : un tour du MJ IA interne après un passage de main veut dire que la table le lui a
+                # rendu ; la chaîne de l'hôte repart du fournisseur principal.
+                await router.reset(req.session_id)
             with Session(self.engine) as s:
                 sess = s.get(GameSession, req.session_id)
                 limits = Limits(self.settings.limits.max_tokens_per_turn, sess.budget_tokens,
                                 self.settings.limits.max_eur_per_turn, sess.budget_eur)
-                sb = self.budgets.get(req.session_id, limits, sess.spent_tokens, sess.spent_eur)
+                sb = self.budgets.get(req.session_id, limits, sess.spent_tokens, sess.spent_eur,
+                                      demo=is_demo(self.engine, sess.campaign_ref))
                 data = dict(campaign=sess.campaign_ref, universe=sess.universe_ref, edition=sess.edition_id,
                             seed=sess.seed, pcs=list(sess.character_ids), names=dict(sess.character_names))
                 model_snapshot = s.get(TurnModelSnapshot, turn_id)

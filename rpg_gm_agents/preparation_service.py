@@ -20,7 +20,7 @@ from rpg_gm_agents.agents.preparer import ROLE, error_element, plan, prepare_mat
 from rpg_gm_agents.config import Limits
 from rpg_gm_agents.errors import BudgetExceeded, GMError
 from rpg_gm_agents.llm.budget import SessionBudget
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import in_action, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 
 MAX_OWNERS_PER_RUN = 50
@@ -172,6 +172,7 @@ class PreparationService:
         media = {"input": want, "error": code, **({"job": job_id} if job_id else {})}
         return {**element, "status": "error", "error_code": code, "media": media}
 
+    @in_action  # un passage hors requête : son propre request_id
     async def run(self, *, lang: str = "fr", owners: list[tuple[str, str]] | None = None, limit: int = 10) -> dict[str, Any]:
         """Prépare `owners` ((univers, scène ou univers)), ou les `limit` premières demandes de la file du codex."""
         if not 1 <= limit <= MAX_OWNERS_PER_RUN or lang not in ("fr", "en"):

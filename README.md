@@ -38,7 +38,9 @@ Comportements depuis la migration (tâche rpg-kit 05) :
   URL et fichier ensemble (`jwks_misconfigured`), URL JWKS non HTTPS (`jwks_url_invalid`), URL du hub non HTTPS hors dev
   (`hub_url_insecure` ; l'ancienne copie acceptait `http://` pour l'appartenance).
   Aussi `claude_test_key_in_production` : `ANTHROPIC_API_KEY` (crédit Claude API de test) en production hors préprod
-  (`GM_AGENTS_DEPLOYMENT=preprod`), voir [docs/claude-api.md](docs/claude-api.md).
+  (`GM_AGENTS_DEPLOYMENT=preprod`), voir [docs/claude-api.md](docs/claude-api.md) ; `provider_key_file` :
+  `GM_AGENTS_PROVIDER_KEY_FILE` refusée ou mal formée ; `server_provider_in_production` : production hors préprod sans
+  `LLM_PROVIDER=none`, voir [docs/member-providers.md](docs/member-providers.md).
 - **URL du hub** (`GM_AGENTS_HUB_URL`) : une origine seule, sans chemin, requête, fragment ni identifiants ; HTTPS, sauf en
   `GM_AGENTS_ENV=dev` où HTTP n'est accepté que vers loopback (`localhost`, `127.0.0.1`, `::1`) — un nom de service Docker
   en `http://` est refusé même en dev (utiliser HTTPS, ou un port publié sur loopback). Raisons exactes au démarrage :
@@ -71,6 +73,15 @@ JSON sur stderr, un événement par ligne (`timestamp` UTC en `Z`, `level`, `ser
 fixe par événement (`logging_utils.MESSAGES`), jamais le texte libre d'un enregistrement ; champs en liste blanche.
 Tout autre enregistrement (bibliothèques, uvicorn via `LOG_CONFIG`) devient `library_event` / « Library event », comme
 dans codex et media.
+
+## Point de santé (page santé, lot 1)
+`GET /healthz` (sans authentification, toujours 200) rend `status`, `service`, `version` (`RPG_VERSION` de l'image, `null`
+sinon), `started_at` et `dependencies.database` (`SELECT 1`, résultat gardé 10 s ; base en panne : `down`, `status`
+global `degraded`). Avec l'en-tête `X-Sante-Token` égal à `RPG_SANTE_TOKEN` : `metrics.ai_providers` (appels, erreurs,
+appels de plus de 20 s et relèves par fournisseur, rôle et partie ; jamais de clé, de montant ni de texte) et
+`GET /healthz/journaux?after=<seq>&limit=<n>` (les 5 000 dernières lignes de log, déjà filtrées, sans les accès à
+`/healthz` ; 404 sans le jeton). Code : `rpg_gm_agents/sante.py` ; contrat : rpg-platform
+`docs/conventions-inter-services.md`, « Point de santé enrichi et collecte ».
 
 ## Agent traducteur des règles (lot 7)
 

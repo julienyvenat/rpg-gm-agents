@@ -16,6 +16,7 @@ Le codex met les tâches en file, sans action du créateur :
 | `npc_voice` | création d'un PNJ, relance de la voix | le modèle écrit une description de voix (voice design) et un extrait de 40 à 70 mots (10 à 30 s) dit par le PNJ ; media produit autant de voix candidates (WAV) |
 | `creature_cry` | relance du cri d'un type de créature | recherche dans les banques de sons de media (`category: cry`), source et licence gardées ; pas de modèle |
 | `npc_lines` | voix confirmée (du PNJ ou de son type), réplique réécrite par le créateur | le modèle écrit les répliques fétiches manquantes (dix clés du CDC) ; chacune est clonée de la voix confirmée |
+| `location_image` | lieu créé, « Lancer » de la liste de tâches (CDC « Créer un univers par chat », lot 4) | le modèle décrit le lieu (`PlaceDesign`), media génère une image au format scène ; la tâche est prête avec `{assets, description, prompt}`, sans bloc identité ni confirmation |
 
 Les candidats partent au codex par `propose_npc_identity`. **L'architecte ne confirme jamais** : seul le créateur
 humain retient un portrait, une voix ou un cri, dans le Studio (ID-3). Une description plus précise donnée par le

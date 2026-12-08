@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
 import time
@@ -11,9 +12,11 @@ from typing import Any, Awaitable, Callable, Optional, Type, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from rpg_gm_agents.config import Price, Settings
-from rpg_gm_agents.errors import BudgetExceeded, ConfigError, InvalidModelOutput, LLMUnavailable
+from rpg_gm_agents.errors import BudgetExceeded, ConfigError, HandedOver, InvalidModelOutput, LLMUnavailable
 from rpg_gm_agents.llm.budget import TurnBudget, cost_eur
+from rpg_gm_agents.llm.members import NO_RELIEF
 from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.sante import AI_PROVIDERS, SLOW_S
 from rpg_gm_agents.llm.types import LLMProvider, LLMRequest, LLMResponse, Message, ToolSpec, Usage
 
 T = TypeVar("T", bound=BaseModel)
@@ -55,6 +58,8 @@ class LLMClient:
     on_call: Optional[Callable[[CallRecord], None]] = None
     # Plafonds du crédit Claude API (llm/guard.ClaudeGuard) : au-delà, ou API en panne, le faux fournisseur réactif répond.
     guard: Any = None
+    # Fournisseur de la partie (llm/members.MemberRouter) : clé du membre désigné et accepté, plafonds vérifiés au hub.
+    router: Any = None
     _fake: Optional[LLMProvider] = field(default=None, init=False, repr=False)
     _free_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _free_next: float = field(default=0.0, init=False, repr=False)
@@ -69,7 +74,7 @@ class LLMClient:
 
     def _price(self, model: str, provider: LLMProvider | None = None) -> Optional[Price]:
         provider = provider or self.provider
-        if provider.name == "fake":
+        if provider.name in ("fake", "none"):
             return FREE
         price = self.settings.prices.get(model)
         if price is not None and provider.name == "anthropic":
@@ -108,20 +113,71 @@ class LLMClient:
         self.settings.validate_free_only()
         if budget.authorize:
             await budget.authorize()
-        model = budget.models[role] if budget.models is not None else self.settings.model_for(role)
-        if budget.models is not None and model != self.settings.model_for(role):
-            # The selection may have been withdrawn since this operation started. Fail closed; never fallback.
-            from rpg_gm_agents.model_selection import validate_selection
-            validate_selection(self.settings, model)
-        provider = self._fallback_provider() if fallback else self.provider
-        guard = self.guard if not fallback and provider.name == "anthropic" else None
-        price = self._price(model, provider)
+        demo = budget.session.demo
+        # Partie de démo du hub : toujours le faux fournisseur réactif, sans clé ni membre désigné (PRS-7). En production,
+        # c'est la seule partie qu'il sert, avec la bascule du crédit Claude API de la préprod (llm/guard.py).
+        route = None if fallback or demo or self.router is None else await self.router.route(budget.session.session_id)
+        while True:
+            try:
+                return await self._attempt(route, role, messages, budget, tools=tools, response_model=response_model,
+                                           max_tokens=max_tokens, temperature=temperature, fallback=fallback)
+            except LLMUnavailable as error:
+                if route is None or isinstance(error, HandedOver) or error.reason in NO_RELIEF:
+                    raise
+                # Relève (lot 4, FIP-17) : le même appel, avec le même état, part au maillon suivant de la chaîne de
+                # l'hôte ; le tour en cours se termine avec lui. Sans maillon : HandedOver, la table passe la main.
+                route = await self.router.relieve(budget.session.session_id, route, error.reason)
+
+    async def _attempt(self, route, role: str, messages: list[Message], budget: TurnBudget, *, tools, response_model,
+                       max_tokens: int, temperature: float, fallback: str) -> LLMResponse:
+        demo = budget.session.demo
+        if route is not None:
+            # Partie d'un membre : le modèle choisi par l'hôte pour tous les rôles (FIP-5), jamais de faux fournisseur.
+            # Son argent est protégé par ses plafonds au hub (en dollars) : le budget du tour ne garde que les jetons.
+            if route.price is None:
+                raise BudgetExceeded("Unknown model price: call refused", reason="unknown_price")
+            model, provider, guard, price = route.model, None, None, FREE
+        else:
+            model = budget.models[role] if budget.models is not None else self.settings.model_for(role)
+            if budget.models is not None and model != self.settings.model_for(role):
+                # The selection may have been withdrawn since this operation started. Fail closed; never fallback.
+                from rpg_gm_agents.model_selection import validate_selection
+                validate_selection(self.settings, model)
+            provider = self._fallback_provider() if fallback or demo else self.provider
+            if provider.name == "fake" and not (demo or fallback) and self.settings.env == "production":
+                raise LLMUnavailable("The fake provider only plays the demo in production", reason="fake_in_production")
+            guard = self.guard if not fallback and provider.name == "anthropic" else None
+            price = self._price(model, provider)
         schema = response_model.model_json_schema() if response_model else None
         est_input = estimate_input_tokens(messages, tools or [], schema)
         res = budget.reserve(price, est_input, max_tokens)
+        lease = None
+        if route is not None:
+            held = (res.est_input * route.price.worst_input + res.max_tokens * route.price.output) / 1_000_000
+            try:
+                lease = await self.router.lease(route, held)  # plafonds du membre vérifiés avant l'appel
+            except BaseException:
+                budget.cancel(res)
+                raise
+            provider = lease.provider
+        try:
+            return await self._call(role, model, provider, guard, lease, res, messages, budget, tools=tools,
+                                    response_model=response_model, schema=schema, max_tokens=max_tokens,
+                                    temperature=temperature, fallback=fallback)
+        finally:
+            if lease is not None:
+                await lease.close()  # la clé déchiffrée ne survit pas à l'appel
+
+    async def _call(self, role, model, provider, guard, lease, res, messages, budget, *, tools, response_model, schema,
+                    max_tokens, temperature, fallback) -> LLMResponse:
+        label = lease.label if lease is not None else provider.name
+        bill = lease.route.price if lease is not None else res.price  # clé d'un membre : son tarif, en dollars
+        # Page santé : compteurs par nom technique du fournisseur (jamais le libellé du membre), rôle et partie.
+        sante = functools.partial(AI_PROVIDERS.record, provider.name, role, budget.session.session_id)
         if guard is not None:
             reason = guard.admit(res.held_eur)
             if reason:
+                sante(relay=True)
                 budget.cancel(res)
                 return await self._fall_back(reason, role, model, messages, budget, tools=tools,
                                              response_model=response_model, max_tokens=max_tokens, temperature=temperature)
@@ -131,17 +187,21 @@ class LLMClient:
         try:
             resp = await provider.complete(req)
         except asyncio.CancelledError:
+            sante(call=True, slow=time.monotonic() - t0 > SLOW_S)
             budget.record_cancelled(res)  # la requête est partie : le fournisseur a pu facturer l'entrée
             estimate = Usage(res.est_input, 0)
-            billed = cost_eur(res.price, estimate)
-            self._notify(CallRecord(role, model, estimate, billed, int((time.monotonic() - t0) * 1000), provider.name,
+            billed = cost_eur(bill, estimate)
+            self._notify(CallRecord(role, model, estimate, billed, int((time.monotonic() - t0) * 1000), label,
                                     failed=True))
             self.failures.append((role, int((time.monotonic() - t0) * 1000)))
             if guard is not None:
                 guard.settle(res.held_eur, billed)
+            if lease is not None:
+                lease.settle_later(estimate, billed)
             raise
         except BaseException as error:
             self.failures.append((role, int((time.monotonic() - t0) * 1000)))
+            sante(call=True, error=True, slow=time.monotonic() - t0 > SLOW_S)
             if getattr(error, 'response_received', False):
                 usage = getattr(error, 'response_usage', None)
                 if not isinstance(usage, Usage) or not usage.valid():
@@ -149,19 +209,24 @@ class LLMClient:
                 log_event('llm.response.failed', role=role, model=model,
                           reason=getattr(error, 'response_stage', 'unknown'),
                           tokens_in=usage.input_tokens, tokens_out=usage.output_tokens)
-                billed = cost_eur(res.price, usage)
-                self._notify(CallRecord(role, model, usage, billed, int((time.monotonic() - t0) * 1000), provider.name,
+                billed = cost_eur(bill, usage)
+                self._notify(CallRecord(role, model, usage, billed, int((time.monotonic() - t0) * 1000), label,
                                         failed=True))
                 if guard is not None:
                     guard.settle(res.held_eur, billed)
                     guard.check_alerts()
+                if lease is not None:
+                    await lease.settle(usage, billed)
                 budget.record(res, usage)
             else:
                 budget.cancel(res)
+                if lease is not None:
+                    await lease.settle(Usage(0, 0), 0.0)
                 if guard is not None:
                     guard.settle(res.held_eur, 0.0)
                     reason = guard.api_failed(error)
                     if reason:
+                        sante(relay=True)
                         return await self._fall_back(reason, role, model, messages, budget, tools=tools,
                                                      response_model=response_model, max_tokens=max_tokens,
                                                      temperature=temperature)
@@ -171,15 +236,19 @@ class LLMClient:
             # Fournisseur muet sur la consommation : on impute le pire cas réservé (jamais zéro).
             usage = Usage(res.est_input, res.max_tokens)
         duration = int((time.monotonic() - t0) * 1000)
-        billed = cost_eur(res.price, usage)
+        sante(call=True, slow=duration > SLOW_S * 1000)
+        billed = cost_eur(bill, usage)
         if not fallback:  # le faux fournisseur de repli ne coûte rien : seule sa ligne de bascule entre au suivi
-            self._notify(CallRecord(role, model, usage, billed, duration, provider.name))
+            self._notify(CallRecord(role, model, usage, billed, duration, label))
         if guard is not None:
             guard.settle(res.held_eur, billed)
             guard.check_alerts()  # sans attente : la remise à Paperclip part en tâche de fond
+        if lease is not None:
+            await lease.settle(usage, billed)  # rapprochement : le coût réel remplace l'estimation au hub
         cost = budget.record(res, usage)
         resp.usage = usage
-        self.calls.append(CallRecord(role, model, resp.usage, cost, duration, provider.name, fallback=fallback))
+        self.calls.append(CallRecord(role, model, resp.usage, billed if lease is not None else cost, duration, label,
+                                     fallback=fallback))
         if budget.authorize:
             await budget.authorize()
         return resp
@@ -213,9 +282,11 @@ class LLMClient:
         raise InvalidModelOutput()
 
     async def run_tools(self, role: str, messages: list[Message], tools: list[ToolSpec], execute: ToolExecutor,
-                        budget: TurnBudget, *, max_rounds: int = 6, max_tokens: int = 1024) -> tuple[LLMResponse, list[Message]]:
+                        budget: TurnBudget, *, max_rounds: int = 6, max_tokens: int = 1024,
+                        finish_without_tools: bool = False) -> tuple[LLMResponse, list[Message]]:
         """Boucle appel de modèle ↔ outils. `execute` ne doit lever que des erreurs sûres ; une exception
-        d'outil est renvoyée au modèle sous forme de message générique, sans trace."""
+        d'outil est renvoyée au modèle sous forme de message générique, sans trace. `finish_without_tools` : des outils
+        qui n'aboutissent pas n'arrêtent pas l'appel, le modèle donne sa réponse sans outils (narrateur, YVE-301)."""
         msgs = list(messages)
         seen: set[str] = set()
         allowed = {t.name for t in tools}
@@ -257,5 +328,8 @@ class LLMClient:
                 msgs.append(Message("tool", out, tool_call_id=call.id, name=call.name))
             stalled = 0 if progress else stalled + 1
             if stalled >= 2:
-                raise InvalidModelOutput('Tool arguments did not make progress', reason='tool_no_progress')
+                if not finish_without_tools:
+                    raise InvalidModelOutput('Tool arguments did not make progress', reason='tool_no_progress')
+                msgs.append(Message("user", "Your tool calls did not succeed: give your final answer now, without tools."))
+                return await self.complete(role, msgs, budget, max_tokens=max_tokens), msgs
         raise InvalidModelOutput("Too many tool rounds", reason="tool_loop_exceeded")

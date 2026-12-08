@@ -16,14 +16,14 @@ import jsonschema
 
 from rpg_gm_agents.errors import ConfigError, Forbidden, GMError, UpstreamUnavailable
 from rpg_gm_agents.llm.types import ToolSpec
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import current_request_id, log_event
 from rpg_gm_agents.mcp_clients.backend import ToolBackend, ToolResult
 from rpg_gm_agents.mcp_clients.tokens import VIEWS, TokenProvider
 from rpg_gm_agents.refs import codex_universe_id, foreign_universe_ids
 
 ENGINE = "engine"  # le code du service (pas un LLM) : effets, médias, publication
 CACHED_READS = frozenset({"get_character"})  # lectures dédoublonnées dans un tour (cache invalidé par toute mutation du PJ)
-CHARACTER_MUTATIONS = frozenset({"apply_damage", "heal", "spend_slot", "add_condition"})
+CHARACTER_MUTATIONS = frozenset({"apply_damage", "heal", "spend_slot", "add_condition", "award_xp", "award_milestone"})
 LLM_ROLES = ("router", "arbiter", "narrator", "director", "architect")
 # Passerelle « Claude comme MJ » (claude_gateway) : le Claude d'un membre appelle ces outils, jamais un modèle du service.
 CLAUDE = ("claude_gm", "claude_player")
@@ -150,7 +150,7 @@ class CallContext:
     roller: Any = field(default=None, repr=False)  # DiceRoller du tour (outil local roll_dice)
     character_ids: frozenset[str] | None = None  # PJ de la session ; None : aucun accès à une fiche
     user_tokens: dict[str, str] = field(default_factory=dict, repr=False)  # audience -> jeton de l'utilisateur
-    request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    request_id: str = field(default_factory=lambda: current_request_id() or str(uuid.uuid4()))  # celui de l'action
     authorize: Any = field(default=None,repr=False)
     # Cache LECTURE du tour (voir ToolRegistry.call) : None = pas de cache. Propre à ce contexte, donc à ce tour ou cette consultation.
     read_cache: dict[str, Any] | None = field(default=None, repr=False)
@@ -178,6 +178,16 @@ class CallContext:
             return str(uuid.UUID(self.campaign_ref.removeprefix("campaign/")))
         except ValueError:
             raise GMError("Invalid stored campaign reference", reason="invalid_campaign_ref") from None
+
+    @property
+    def characters_campaign_id(self) -> str | None:
+        """Identifiant de campagne sans préfixe pour les routes de progression de rpg-characters (`campaign/<id>` → `<id>`)."""
+        if self.campaign_ref is None:
+            return None
+        slug = self.campaign_ref.removeprefix("campaign/")
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug) or len(slug) > 64:
+            raise GMError("Invalid stored campaign reference", reason="invalid_campaign_ref")
+        return slug
 
 
 @dataclass
@@ -353,6 +363,22 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"ident": _S, "ref": _S, "expected_version": _I, "operation_id": _S},
                  ["ident", "ref", "expected_version", "operation_id"]), (ENGINE,), {"lang": "lang"},
             character_arg="ident"),
+    # XP et montée de niveau (XP-4) : le MJ IA attribue l'XP des combats (calculée par rpg-rules via rpg-characters) et
+    # propose les jalons atteints ; le MJ humain les valide. Campagne injectée, jamais choisie par le modèle.
+    ToolDef("award_xp", "characters", "characters:state", "Award shared XP to the campaign party (encounter or manual).",
+            _obj({"operation_id": _S, "source": {"type": "string", "enum": ["encounter", "manual"]}, "reason": _S,
+                  "creatures": {"type": "array", "maxItems": 100, "items": {"type": "object"}},
+                  "amount": {"type": "integer", "minimum": 1}, "session_ref": _S,
+                  "present_character_ids": {"type": "array", "maxItems": 50, "items": _S}},
+                 ["operation_id", "source", "reason"]), (ENGINE, "claude_gm"),
+            {"campaign": "characters_campaign_id", "lang": "lang"}),
+    ToolDef("award_milestone", "characters", "characters:state", "Declare a reached milestone (proposed when a human GM leads).",
+            _obj({"operation_id": _S, "title": _S, "reason": _S, "milestone_ref": _S, "session_ref": _S,
+                  "present_character_ids": {"type": "array", "maxItems": 50, "items": _S}},
+                 ["operation_id", "title"]), (ENGINE, "claude_gm"),
+            {"campaign": "characters_campaign_id", "lang": "lang"}),
+    ToolDef("get_campaign_progression", "characters", "characters:read", "Read party XP, pending level-ups and award journal.",
+            _obj({}), (ENGINE, "claude_gm"), {"campaign": "characters_campaign_id", "lang": "lang"}),
     # IA de mémoire (lot 1) : relevé idempotent par clé stable ; une entrée corrigée par le MJ n'est jamais réécrite.
     ToolDef("record_memory", "hub", "hub:append", "Record a campaign memory observation.",
             _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), _HUB_INJECT, gm_only=True),
@@ -444,6 +470,21 @@ CATALOG: tuple[ToolDef, ...] = (
     ToolDef("delete_map", "codex", "codex:write", "Delete a map and its placements.",
             _obj({"map_id": _S, "expected_revision": _REV, **_CONV}, ["map_id", "expected_revision"]), (CREATOR,),
             _CREATOR_INJECT, user_token=True),
+    # Lots 3 à 5 : bilan et manques calculés par le codex (le même que dans le Studio), liste de tâches, modifications
+    # en attente (avant / après) et annulation des écritures d'une conversation.
+    ToolDef("get_universe_dashboard", "codex", "codex:read", "Universe dashboard: estimated play time, complexity, level, gaps.",
+            _obj({}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("get_universe_tasks", "codex", "codex:read", "Universe task list (portraits, voices, images, scenes) and state.",
+            _obj({"kind": _S, "state": _S}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("launch_universe_tasks", "codex", "codex:write", "Queue the universe tasks still to do or in error.",
+            _obj({"launch": _OBJ}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("list_pending_changes", "codex", "codex:read", "AI changes waiting for the creator (before / after).",
+            _obj({"status": _S, "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                  "offset": {"type": "integer", "minimum": 0}}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("list_conversation_writes", "codex", "codex:read", "AI conversations on the universe and their writes.",
+            _obj({"conversation_id": _S}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("undo_conversation_writes", "codex", "codex:write", "Undo the last writes of a conversation.",
+            _obj({"request": _OBJ}, ["request"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
 )
 BY_NAME: dict[str, ToolDef] = {t.name: t for t in CATALOG}
 LocalHandler = Callable[[dict[str, Any], CallContext], Awaitable[dict[str, Any]]]
@@ -481,8 +522,11 @@ class ToolRegistry:
         if role == ENGINE:
             return []
         defs = [*CATALOG, *(d for d, _ in self._local.values())]
+        # Vue joueur jamais servie (ni projection du codex, ni jeton joueur) : outil mort, refusé à chaque appel (YVE-301).
+        unserved = view == "player" and not self.codex_player_projection and not getattr(self._tokens, "player_view", True)
         return [d for d in defs if role in d.roles and (self.enable_planned or not d.planned)
                 and not (d.gm_only and view == "player")
+                and not (d.audience_view and unserved)
                 and not (d.service == "hub" and "hub" not in self._backends)]  # hub optionnel : pas d'outil mort
 
     def specs_for(self, role: str, view: str | None = None) -> list[ToolSpec]:

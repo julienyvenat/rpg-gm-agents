@@ -48,6 +48,8 @@ def main(argv: list[str] | None = None) -> int:
     costs.add_argument("--run", help="un seul test (libellé LLM_COST_RUN)")
     costs.add_argument("--json", action="store_true", help="sortie JSON")
     args = parser.parse_args(argv)
+    from rpg_gm_agents.logging_utils import propagate_request_id
+    propagate_request_id()  # serve, mcp, play et passages : X-Request-ID de l'action sur les appels sortants
 
     if args.cmd == "serve":
         import uvicorn

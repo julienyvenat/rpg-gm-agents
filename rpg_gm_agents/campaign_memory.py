@@ -25,6 +25,7 @@ from typing import Any
 from sqlalchemy import func
 from sqlmodel import Session, select
 
+from rpg_gm_agents.demo import is_demo
 from rpg_gm_agents.agents import next_session, recap
 from rpg_gm_agents.agents.memory_keeper import (KEY_PREFIX, MAX_PLANNED, Planned, codex_ref, missed_places,
                                                 observe, records)
@@ -33,7 +34,7 @@ from rpg_gm_agents.db import (CampaignMemoryCursor, CampaignRecap, GameSession, 
                               NextSessionPreparation, utcnow)
 from rpg_gm_agents.errors import GMError
 from rpg_gm_agents.llm.budget import SessionBudget
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import in_action, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.memory import MAX_WINDOW_CHARS, MemoryContext, clean
 from rpg_gm_agents.table_dice import TableLink
@@ -536,7 +537,8 @@ class CampaignMemoryService:
                 self._save(session_id)  # relu : le rattrapage attend `idle_s` avant de relire le journal
             return report
         cfg = self.settings
-        sb = SessionBudget(Limits(cfg.memory_max_tokens, cfg.memory_max_tokens, cfg.memory_max_eur, cfg.memory_max_eur))
+        sb = SessionBudget(Limits(cfg.memory_max_tokens, cfg.memory_max_tokens, cfg.memory_max_eur, cfg.memory_max_eur),
+                           demo=is_demo(self.engine, ctx.campaign_ref))
         budget = sb.open_turn()
         counts: dict[str, int] = {}
         try:
@@ -588,6 +590,7 @@ class CampaignMemoryService:
         return {**report, "outcome": outcome, "counts": counts, "upto_seq": upto, "final_done": final_done,
                 "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)}}
 
+    @in_action  # passage périodique sans action d'origine : son propre request_id
     async def catch_up(self, *, limit: int = 20, idle_s: float = IDLE_S) -> list[dict[str, Any]]:
         """Rattrapage : séance close (session du MJ IA ou du hub) sans passage de fin de séance, transcription restée en
         attente (IA de mémoire indisponible pendant la partie, lot sous le seuil depuis plus de `idle_s`). Une séance en

@@ -44,6 +44,7 @@ class Services:
     budgets: SessionBudgets
     table: Any = None
     architect: Any = None  # ArchitectService (posé par build_router)
+    studio_assistant: Any = None  # StudioAssistant : IA intégrée au Studio, clé du membre (posé par build_router)
     campaign_memory: Any = None  # CampaignMemoryService : IA de mémoire de campagne (CDC mémoire, lot 1)
 
 
@@ -83,6 +84,8 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
         jwks = make_jwks_cache(url=url, file=file, development=development) if url or file else None
         auth = Authenticator(jwks, issuer=issuer)
     engine = engine or make_engine()
+    from rpg_gm_agents.demo import DemoCampaign
+    DemoCampaign.__table__.create(engine, checkfirst=True)  # parties de démo du hub (CDC Parcours, lot 4)
     llm = llm or make_client(settings)
     if llm.on_call is None and llm.provider.name != "fake":
         from rpg_gm_agents.costs import CostLedger
@@ -93,6 +96,14 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
         llm.guard = ClaudeGuard(engine, run_budget=settings.run_cap(), daily_budget=settings.daily_budget,
                                 monthly_budget=settings.monthly_budget, notify=notifier_from_env(e),
                                 currency=settings.cost_currency)
+
+    if llm.router is None and e.get("GM_AGENTS_HUB_URL"):
+        from rpg_gm_agents.llm.members import HubProviders, MemberRouter, load_master_key
+        # Fournisseur de la partie choisi par l'hôte au hub (CDC Fournisseurs d'IA en production, lots 2 et 3). En
+        # production hors préprod, aucune partie n'utilise le fournisseur du serveur (FIP-3).
+        llm.router = MemberRouter(engine, HubProviders(e["GM_AGENTS_HUB_URL"], tokens),
+                                  load_master_key(e.get("GM_AGENTS_PROVIDER_KEY_FILE")), settings,
+                                  members_only=production and e.get("GM_AGENTS_DEPLOYMENT", "").strip().lower() != "preprod")
 
     def sink(tr: ToolTrace) -> None:
         with Session(engine) as s:
@@ -110,6 +121,9 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     budgets = SessionBudgets()  # un SessionBudget partagé par session : plafonds garantis en concurrence
     media = MediaDirector(llm, registry, engine, settings, budgets)
     table = TableDice(engine, settings, tokens, e.get('TABLE_MCP_URL'), backends.get('table'), offline=offline_dice)
+    if llm.router is not None and getattr(llm.router, "notify", False) is None:
+        # Relève (lot 4, FIP-18, FIP-19) : la table annonce la relève à tous et, sans relève, donne la main à l'hôte.
+        llm.router.notify = table.report_relief
     register_mode_tool(registry, table)
     register_private_tools(registry, table)
     register_rules_tools(registry, table)

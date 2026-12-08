@@ -18,12 +18,15 @@ from rpg_gm_agents.agents.architect import WorldDraft
 from rpg_gm_agents.architect_service import ArchitectService
 from rpg_gm_agents.consult import ConsultService
 from rpg_gm_agents.db import GameSession, MediaRequest, Turn, utcnow
+from rpg_gm_agents.demo import remember as remember_demo
 from rpg_gm_agents.errors import Conflict, Forbidden, GMError, NotFound, UpstreamUnavailable, ValidationFailed
 from rpg_gm_agents.mcp_clients.tokens import unverified_claims
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import bind, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.refs import UNIVERSE_REF_MAX, normalize_universe_ref
 from rpg_gm_agents.services import Services
+from rpg_gm_agents.studio_assistant import AssistantBody, StudioAssistant, codex_user
+from rpg_gm_agents.api.errors import request_id_var
 from rpg_gm_agents.table_dice import TableLink
 from rpg_gm_agents.table_bridge import TableBridge, BridgeSessionReceipt, BridgeTurn, RosterState, fingerprint
 from sqlalchemy.exc import IntegrityError
@@ -240,6 +243,7 @@ def build_router(svc: Services) -> APIRouter:
         return await svc.turns.safety.launch_check(ctx, body.scenario_ref.removeprefix('codex:'))
 
     def load(session_id: str) -> GameSession:
+        bind(session_id=session_id)
         with Session(svc.engine) as s:
             g = s.get(GameSession, session_id)
             if g is None:
@@ -260,6 +264,7 @@ def build_router(svc: Services) -> APIRouter:
         link=bridge.link(game.id)
         authority=await bridge.authorize(p,link.table_session_id,subject_sub,**kwargs)
         bridge.verify_binding(game,authority)
+        remember_demo(svc.engine,authority.context)  # partie de démo du hub (CDC Parcours, lot 4)
         return authority
 
     async def create_delegated(body,p):
@@ -278,6 +283,7 @@ def build_router(svc: Services) -> APIRouter:
                     raise Conflict('Creation operation changed')
                 return output(load(receipt.session_id))
         context=authority.context
+        remember_demo(svc.engine,context)
         if (body.campaign_ref!=context['campaign_ref'] or body.universe_ref!=normalize_universe_ref(context['universe_ref'])
                 or body.edition_id!=context['edition_id'] or set(body.character_refs)!=set(authority.owners)
                 or len(body.character_refs)!=len(set(body.character_refs))):
@@ -430,6 +436,9 @@ def build_router(svc: Services) -> APIRouter:
                 row.suspended, row.updated_by, row.operation_id, row.updated_at = value, subject, operation, utcnow()
                 s.add_all([row, SuspensionReceipt(session_id=session_id, operation_id=operation, suspended=value)])
                 s.commit()
+                router = getattr(svc.llm, "router", None)
+                if not value and router is not None:
+                    await router.reset(session_id)  # relève (lot 4) : l'hôte relance le MJ IA après lui avoir repris la main
         return output(load(session_id))
 
     @r.post("/sessions/{session_id}/suspend", response_model=SessionOut)
@@ -766,6 +775,16 @@ def build_router(svc: Services) -> APIRouter:
 
     architect = ArchitectService(svc)
     svc.architect = architect
+
+    # IA intégrée au Studio avec la clé du membre (CDC « Créer un univers par chat », lot 7) : appelé par le codex au
+    # nom du membre, avec son jeton utilisateur du codex (pas un jeton gm-agents) ; voir studio_assistant.
+    studio = StudioAssistant(svc.registry)
+    svc.studio_assistant = studio
+
+    @r.post("/studio/assistant")
+    async def studio_assistant(body: AssistantBody, request: Request):
+        token, sub = await codex_user(svc.auth, request)
+        return await studio.reply(token, sub, body, request_id_var.get() or str(uuid.uuid4()))
 
     async def gm_of(campaign_ref: str, p: Principal) -> None:
         p.require_scope("gm-agents:generate")

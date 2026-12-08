@@ -51,6 +51,17 @@ class LLMUnavailable(GMError):
         self.retry_after = retry_after  # private retry hint; never exposed in API details
 
 
+class HandedOver(LLMUnavailable):
+    """Relève du fournisseur d'une partie (lot 4, FIP-19) : plus de clé de membre utilisable pour le MJ IA interne ; la
+    table a été prévenue et passe la main (MJ humain ou Claude d'un membre). Code stable que la table reconnaît pour
+    ne montrer aucune erreur technique ; `reason` garde la cause d'origine (plafond, retrait…)."""
+
+    status, code = 409, "ai_gm_handed_over"
+
+    def __init__(self, reason: str):
+        super().__init__("The AI GM handed the game over", reason=reason)
+
+
 class UpstreamUnavailable(GMError):
     status, code = 503, "service_unavailable"
 
@@ -89,6 +100,10 @@ class Forbidden(GMError):
 
 class Unauthorized(GMError):
     status, code = 401, "unauthorized"
+
+
+class TooManyRequests(GMError):
+    status, code = 429, "rate_limited"
 
 
 class ValidationFailed(GMError):

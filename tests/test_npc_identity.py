@@ -458,3 +458,27 @@ def test_review_lines_that_media_cannot_clone_end_in_error_and_unreadable_jobs_d
         return original(tool, args, token)
     media.backend.handler = purged
     assert run(service)["counts"] == {"failed": 1} and codex.pending() == []
+
+
+def test_each_location_of_the_task_list_gets_an_image_without_creator_confirmation():
+    """CDC « Créer un univers par chat », lot 4 (UC-17, UC-18) : la liste de tâches lance aussi l'image de chaque lieu ;
+    le modèle décrit le lieu, rpg-media génère l'image (format scène), la tâche est prête avec ses références."""
+    codex, media, provider, tokens, service = setup()
+    codex.entities["location/port"] = {"id": "location/port", "type": "location", "name": {"fr": "Port-Sel"},
+                                       "body": {"fr": "Un port de pêcheurs envahi par les salines."}, "data": {}, "tags": [],
+                                       "revision": 1}
+    codex.request("location_image", "location/port")
+    first = run(service)
+    assert first["counts"] == {"in_progress": 1}
+    media.finish()
+    second = run(service)
+    assert second["counts"] == {"generated": 1} and codex.pending() == []
+    (tool, body), = media.submitted
+    assert tool == "generate_image" and body["provider"] == "default"
+    assert (body["image"]["type"], body["image"]["width"], body["image"]["height"]) == ("scene", 1536, 1024)
+    assert "Port-Sel" in body["image"]["prompt"]
+    result = codex.tasks[("location_image", "location/port")]["result"]
+    assert result["assets"] == ["media:asset/00000000-0000-4000-8000-000000000000"]
+    assert "Port-Sel" in result["description"] and result["prompt"] == body["image"]["prompt"]
+    assert not any(tool == "propose_npc_identity" for tool, _ in codex.calls)  # pas de bloc identité pour un lieu
+    assert [r.response_schema["title"] for r in provider.requests] == ["PlaceDesign"]

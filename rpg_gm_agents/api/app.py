@@ -9,10 +9,12 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.routing import Route
 
 from rpg_gm_agents.api.errors import install as install_errors
+from rpg_gm_agents.logging_utils import propagate_request_id
 from rpg_gm_agents.mcp.server import create_mcp
 
 
 def create_app(services=None, *, claude_gateway=None) -> FastAPI:
+    propagate_request_id()  # X-Request-ID de l'action sur chaque appel httpx sortant (idempotent)
     holder: dict = {}
     mcp = create_mcp(lambda: holder["app"])
     allowed_hosts = ["localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*", "[::1]", "[::1]:*"]
@@ -54,9 +56,8 @@ def create_app(services=None, *, claude_gateway=None) -> FastAPI:
     register_character_proposals(app, app.state.services)
     install_errors(app)
 
-    @app.get("/healthz", include_in_schema=False)
-    def healthz():
-        return {"status": "ok", "service": "rpg-gm-agents"}
+    from rpg_gm_agents.sante import install as install_sante
+    install_sante(app)  # /healthz enrichi et /healthz/journaux (page santé, lot 1)
 
     app.router.routes.append(Route("/mcp", endpoint=mcp_app, methods=["GET", "POST", "DELETE"]))
     from rpg_gm_agents.claude_gateway import create_gateway, mount

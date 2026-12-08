@@ -9,6 +9,7 @@ import httpx
 from rpg_gm_agents.config import key_rejected_message
 from rpg_gm_agents.errors import InvalidModelOutput, LLMUnavailable
 from rpg_gm_agents.llm.schema import gemini_schema
+from rpg_gm_agents.logging_utils import NO_REQUEST_ID
 from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, ToolCall, Usage
 
 DEFAULT_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -65,7 +66,8 @@ class GeminiProvider:
         try:
             # clé en en-tête (jamais dans l'URL, donc jamais dans une exception ou un log)
             resp = await self._client.post(f"{self._url}/models/{request.model}:generateContent",
-                                           json=self.build_body(request), headers={"x-goog-api-key": self._key})
+                                           json=self.build_body(request), headers={"x-goog-api-key": self._key},
+                                           extensions={NO_REQUEST_ID: True})  # fournisseur tiers : id interne
         except httpx.HTTPError:
             raise LLMUnavailable() from None
         if resp.status_code == 429 or resp.status_code >= 500:

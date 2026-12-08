@@ -212,7 +212,7 @@ class Narrator:
         context, stable = self._context_block(req, mem)
         msgs = [Message("system", system), Message("user", context, cache_split=stable)]
         resp, _ = await self.llm.run_tools("narrator", msgs, self.registry.specs_for("narrator", ctx.view), execute, budget,
-                                           max_rounds=self.max_rounds, max_tokens=900)
+                                           max_rounds=self.max_rounds, max_tokens=900, finish_without_tools=True)
         text = trim_to_sentence(resp.content or "")
         if not text:
             raise GMError("Empty narration", reason="empty_narration")

@@ -30,6 +30,7 @@ NARRATIONS = (
     "{name} agit sans hésiter. Une brise froide traverse les lieux, et quelque chose semble avoir changé.",
     "Le geste de {name} ne passe pas inaperçu ; au loin, une porte grince, comme une réponse discrète.",
 )
+SCENE = {"fr": "Autour d'eux, {title} garde le silence.", "en": "Around them, {title} stays silent."}
 QA_ANSWER = "Le MJ factice ne dispose pas de cette information : consultez la fiche du personnage ou les règles."
 ARBITER_NOTE = "Aucune règle à appliquer : l'action se résout par la narration."
 SHORT_TEXT = "Rien de notable : la partie continue."
@@ -135,9 +136,16 @@ def scenario_return(request: LLMRequest) -> ToolCall | None:
 
 
 def narration(request: LLMRequest, index: int = 0) -> str:
-    """Narration factice : les issues des jets cachés en fiction, puis une phrase d'ambiance (banc : élément de script)."""
+    """Narration factice : les issues des jets cachés en fiction, une phrase d'ambiance (banc : élément de script), puis le
+    titre de la scène en cours du scénario s'il y en a une."""
     hidden = hidden_narration(request)
-    return (hidden + " " if hidden else "") + NARRATIONS[index % len(NARRATIONS)].format(name=_actor(request))
+    text = (hidden + " " if hidden else "") + NARRATIONS[index % len(NARRATIONS)].format(name=_actor(request))
+    scenario = _facts(request).get("scenario")
+    current = scenario.get("current_scene") if isinstance(scenario, dict) else None
+    scene = current.get("title") if isinstance(current, dict) else None
+    if isinstance(scene, str) and scene.strip():  # le lieu de la scène en cours, comme l'écrirait un MJ (démo de recette)
+        text += " " + SCENE[_lang(request)].format(title=scene.strip()[:80])
+    return text
 
 
 def world_draft(request: LLMRequest) -> dict[str, Any]:
@@ -234,7 +242,7 @@ def covered_themes(request: LLMRequest) -> dict[str, Any]:
     return {"themes": [theme for theme in themes if theme.replace("-", " ") in limits]}
 
 
-IDENTITY_BLOCK = re.compile(r"<(character|creator_description|requested)>\n?(.*?)\n?</\1>", re.S)
+IDENTITY_BLOCK = re.compile(r"<(character|place|creator_description|requested)>\n?(.*?)\n?</\1>", re.S)
 
 
 def npc_identity(request: LLMRequest, title: str) -> dict[str, Any]:
@@ -246,10 +254,12 @@ def npc_identity(request: LLMRequest, title: str) -> dict[str, Any]:
             blocks[name] = json.loads(raw)
         except ValueError:
             blocks[name] = None
-    character = blocks.get("character") if isinstance(blocks.get("character"), dict) else {}
+    character = next((blocks[k] for k in ("character", "place") if isinstance(blocks.get(k), dict)), {})
     name = _label(character.get("name")) or "Le PNJ"
     hint = blocks.get("creator_description") if isinstance(blocks.get("creator_description"), str) else None
     about = hint or _words(character.get("body"), 12) or name
+    if title == "PlaceDesign":
+        return {"description": f"{name} : {about}.", "prompt": f"Wide establishing view of {name}, {about}, no text"}
     if title == "PortraitDesign":
         return {"description": f"{name} : {about}.", "prompt": f"Head and shoulders portrait of {name}, {about}, neutral background"}
     if title == "VoiceDesign":
@@ -449,7 +459,7 @@ class ReactiveFakeProvider:
             return scene_preparation(request)
         if title == "CoveredThemes":
             return covered_themes(request)
-        if title in ("PortraitDesign", "VoiceDesign", "SignatureLines"):
+        if title in ("PortraitDesign", "VoiceDesign", "SignatureLines", "PlaceDesign"):
             return npc_identity(request, title)
         if title == "MemoryObservations":
             return memory_observations(request)

@@ -198,7 +198,7 @@ fenêtre (`MEMORY_WINDOW`, défaut 20 messages) via le rôle `narrator`.
 | `GET /sessions/{id}/turns` | liste paginée (`limit/offset`, ordre `seq`, `id`) | `gm-agents:turn` |
 | `POST /consult/arbiter` (`session_id`, `actor_ref`, `text`) · `/consult/narrator` (`session_id`, `text`, `scene_context?`) · `/consult/scene` (`session_id`, `text`) | consultation MJ humain : propositions seulement (`applied:false`, `visibility:gm`), vue MJ du lore, jets d'un espace séparé des tours (graine, `-n`), rien d'écrit en mémoire ni au journal des tours, aucun appel à characters (écriture) ni à rpg-media ; la dépense compte dans la session ; `ConsultLog` ne garde que type, hash et coût | `gm-agents:consult` + MJ de la campagne (appartenance courante), session ouverte |
 | `POST /generate/universe` · `GET /generate/{job_id}` · `POST /generate/{job_id}/publish` | architecte, brouillon puis publication humaine | `gm-agents:generate` |
-| `GET /healthz` | sonde de vie, sans appel fournisseur | — |
+| `GET /healthz` | sonde de vie, sans appel fournisseur ; base contrôlée (`SELECT 1`, gardé 10 s) ; `metrics` avec `X-Sante-Token` | — |
 
 Conventions : `lang=en|fr` (défaut `en`), pagination `items/total/limit/offset`,
 enveloppe d'erreur unique `{error:{code,message,details},request_id}`,
@@ -236,8 +236,8 @@ résultat qui cite des règles ou du lore.
 | MCP stdio | local | idem, jeton lu dans `RPG_TOKEN_FILE` avant chaque outil protégé |
 | CLI | `rpg-gm-agents serve`, `mcp`, `play` (harnais de partie scriptée, tâche 06), `eval` (banc, tâche 10) | jetons dev |
 
-`GET /healthz` → `{"status": "ok", "service": "rpg-gm-agents"}`, sans appel
-fournisseur ni dépendance. Mêmes règles d'autorisation et mêmes erreurs
+`GET /healthz` → `{"status", "service", "version", "started_at", "dependencies": {"database"}}`, sans appel
+fournisseur (page santé, lot 1 : README, « Point de santé »). Mêmes règles d'autorisation et mêmes erreurs
 sur REST et MCP (logique partagée).
 
 ## 8. Identité et autorisation
@@ -300,8 +300,8 @@ au MJ, jamais appliquée automatiquement en v1.
 
 ## 10. Budget et configuration
 
-Variables : `LLM_PROVIDER` (`openrouter|openai|gemini|anthropic|fake` ; `anthropic` = Claude API direct, tests et
-préprod seulement, voir `docs/claude-api.md`),
+Variables : `LLM_PROVIDER` (`openrouter|openai|gemini|anthropic|fake|none` ; `anthropic` = Claude API direct, tests et
+préprod seulement, voir `docs/claude-api.md` ; `none` = aucun fournisseur du serveur, voir `docs/member-providers.md`),
 `<PROVIDER>_API_KEY`, `MODEL_ROUTER`, `MODEL_ARBITER`, `MODEL_NARRATOR`,
 `MODEL_DIRECTOR`, `MODEL_ARCHITECT`, `MAX_TOKENS_PER_TURN` (défaut 60000),
 `MAX_TOKENS_PER_SESSION` (1500000, voir `docs/budget.md`), `MAX_COST_EUR_PER_TURN` (0,10),
@@ -312,14 +312,25 @@ appel LLM ; dépassement → `budget_exceeded` (+ `scope` turn|session et `unit`
 
 `LLM_PROVIDER=fake` (dev seulement) branche le **faux fournisseur réactif** (`llm/reactive.py`) : sans clé ni réseau, il
 répond seul et de façon déterministe à chaque agent d'un tour (routeur → `roleplay`/`dialogue`, ou `system`/`question` si le
-texte du joueur contient « ? » ; arbitre non mécanique ; monteur de scène → `ignore` ; narration FR en rotation ; architecte d'univers → brouillon
+texte du joueur contient « ? » ; arbitre non mécanique ; monteur de scène → `ignore` ; narration FR en rotation, suivie du titre de la scène en cours du scénario s'il y en a une (démo de recette) ; architecte d'univers → brouillon
 d'exemple complet du banc, titre du lore repris de la consigne ; tout autre schéma → instance minimale valide), jamais d'appel d'outil, modèle `fake-reactive`, coût nul. Les tests unitaires et le banc
 gardent le `FakeProvider` scriptable ; le harnais l'utilise si le script fournit `llm`, le réactif sinon.
+
+**Mode démo** (CDC « Parcours jusqu'à la première séance », lot 4 ; PRS-7, exception à FIP-4) : la partie de démo du hub
+se joue toujours avec le faux fournisseur réactif, sans clé, **en production comme ailleurs**. Seul le hub la désigne :
+`demo: true` dans le contexte de séance (`GET /api/v1/sessions/{id}/context`, lu avec le jeton machine à chaque garde).
+gm-agents retient la campagne (`demo_campaign`, `rpg_gm_agents/demo.py`) pour les appels qui jouent hors d'un tour
+(médias, mémoire de campagne), et le drapeau n'est jamais retiré. En production, le faux fournisseur ne sert **aucune autre
+partie** : `LLM_PROVIDER=fake` reste refusé au démarrage, et un appel qui l'atteindrait hors démo est refusé
+(`fake_in_production`). Seule exception : la bascule du crédit Claude API de la préprod (`docs/claude-api.md`).
 
 Suivi des coûts : chaque appel facturé d'un vrai fournisseur est consigné dans `llm_cost` (test, agent, modèle, jetons
 dont cache, coût) ; `rpg-gm-agents costs` affiche le tableau du mois et le reste du budget (`docs/claude-api.md`).
 Prix par modèle : table de tarifs configurable ; coût inconnu → refus
 (cohérent avec media).
+
+Partie dont l'hôte a choisi le fournisseur au hub : le MJ IA appelle le modèle avec la clé du membre désigné et accepté,
+après réservation sous ses plafonds au hub (`docs/member-providers.md`, `GM_AGENTS_PROVIDER_KEY_FILE`).
 
 ## 11. Phases (tâches)
 
