@@ -98,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.action == "list":
                 for case in bc.listing(engine, None if args.all else "proposed"):
                     print(f"{case.id}  {case.status:9}  {case.created_at:%Y-%m-%d}  {case.correction[:80]}")
-            elif not args.case_id or (args.action == "validate" and not args.by):
+            elif not args.case_id or (args.action == "validate" and not (args.by or "").strip()):
                 print("bench-cases: id du cas requis (et --by pour valider)", file=sys.stderr)
                 return 2
             elif args.action == "show":
@@ -117,9 +117,14 @@ def main(argv: list[str] | None = None) -> int:
         from rpg_gm_agents.bench.scenarios import SCENARIOS
         extra = []
         if args.cases:
+            from sqlalchemy.exc import SQLAlchemyError
             from rpg_gm_agents.bench.cases import scenarios
             from rpg_gm_agents.db import make_engine
-            extra = scenarios(make_engine())
+            try:
+                extra = scenarios(make_engine())
+            except (SQLAlchemyError, OSError) as exc:  # base du service injoignable : message net, code 2
+                print(f"bench: cas du banc illisibles ({type(exc).__name__})", file=sys.stderr)
+                return 2
         if args.list:
             for s in [*SCENARIOS, *extra]:
                 print(f"{s.id:34} {s.area:10} {s.title}")

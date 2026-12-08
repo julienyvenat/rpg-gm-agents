@@ -635,6 +635,9 @@ class TurnService:
                        "gm"))
         if due:
             self._safe(reviewer.corrected, due[0], ctx.turn_id)
+            # Refus tardif de l'étage 2 corrigé dans ce tour : le journal de l'hôte le montre aussi (GF-24), codes seulement.
+            emit(Event("resolution.warning", {"code": "turn_review", "verdict": "late", "stage": 2,
+                                              "reasons": sorted(set(due[2])), "duration_ms": 0}, "gm"))
 
     def _launch_media(self, state, req, turn_id, seq, ctx, limits) -> None:
         """Après le tour (verrou relâché, flux fermé) : le directeur de scène tourne en tâche de fond, jamais attendu."""

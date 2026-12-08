@@ -62,10 +62,10 @@ def test_a_case_enters_the_bench_only_once_validated_and_its_checks_bite(tmp_pat
     monkeypatch.setenv("GM_AGENTS_DATABASE_URL", url)
     engine = make_engine(url)
     with Session(engine) as db:
-        db.add(BenchCase(turn_id="t1", lang="fr", faulty="A", correction="B"))
-        db.add(BenchCase(turn_id="t2", lang="fr", faulty="C", correction="D"))
+        db.add(BenchCase(turn_key="t1", lang="fr", faulty="A", correction="B"))
+        db.add(BenchCase(turn_key="t2", lang="fr", faulty="C", correction="D"))
         db.commit()
-        first, second = [row.id for row in db.exec(select(BenchCase).order_by(BenchCase.turn_id)).all()]
+        first, second = [row.id for row in db.exec(select(BenchCase).order_by(BenchCase.turn_key)).all()]
     assert main(["bench-cases"]) == 0 and first[:8] in capsys.readouterr().out
     assert main(["bench-cases", "validate", first, "--by", "agent-jdr", "--avoid", "A"]) == 0
     assert main(["bench-cases", "show", second]) == 0 and '"correction": "D"' in capsys.readouterr().out
@@ -74,3 +74,33 @@ def test_a_case_enters_the_bench_only_once_validated_and_its_checks_bite(tmp_pat
     with Session(engine) as db:
         (row,) = db.exec(select(BenchCase)).all()
         assert (row.id, row.status, row.validated_by, row.avoid) == (first, "validated", "agent-jdr", ["A"])
+
+
+def test_the_scrubber_also_removes_first_names_case_variants_and_never_fails():
+    scrub = cases.scrubber(["Lyra Ventebrise", "İlke", "ANA", "Ana", "Bo (le) Grand"])
+    assert scrub("Lyra arrive, LYRA VENTEBRISE aussi ; ventebrise rit.") == "PJ 1 arrive, PJ 1 aussi ; PJ 1 rit."
+    assert scrub("ilke et Ilke et İlke") == "PJ 2 et PJ 2 et PJ 2"
+    assert scrub("Ana salue ana.") == "PJ 3 salue PJ 3."  # même nom, même numéro
+    assert scrub("Bo (le) Grand et Grand.") == "PJ 4 et PJ 4."
+    assert scrub("Le loup.") == "Le loup."
+
+
+def test_the_case_remembers_who_corrected_and_ignores_a_summary_written_after_the_faulty_turn():
+    from rpg_gm_agents.db import MemorySummary
+    svc, _, pcs = services([ROLEPLAY, FAULTY, {"contradicts": False, "reason": ""}, "Le comptoir est vide."])
+    real = cases.propose
+    def summarized_then_propose(engine, session_id, *args):
+        with Session(engine) as db:  # résumé glissant refait après la narration fautive
+            db.add(MemorySummary(session_id=session_id, scope="all", upto_seq=99, text="Résumé : Garrick salue Lyra."))
+            db.commit()
+        real(engine, session_id, *args)
+    cases.propose = summarized_then_propose
+    try:
+        play(svc, pcs, [{"text": "J'entre.", "actor": 0},
+                        {"text": "Garrick est mort.", "actor": 0, "trigger": "correction"}])
+    finally:
+        cases.propose = real
+    (case,) = proposed(svc)
+    assert case.actor == "PJ 1" and case.summary == ""
+    assert case.history == [{"role": "player", "text": "PJ 1: J'entre."}]
+    assert len(case.turn_key) == 64 and not hasattr(case, "turn_id")  # pas de lien direct vers le tour et son joueur

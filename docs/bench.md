@@ -48,7 +48,9 @@ la règle lue). Les défauts (difficulté citée, difficulté de mémoire, issue
 Chaque correction appliquée pendant une partie (« Corriger » d'un joueur, ou « Appliquer quand même » de l'hôte) devient un
 cas **proposé** (table `bench_case`, code `bench/cases.py`) : résumé de séance et derniers messages que voyait le narrateur,
 narration fautive et correction. Les noms des personnages de la séance y deviennent « PJ 1 », « PJ 2 »… et tout sujet
-`user/…` « [joueur] » : aucun cas ne nomme un joueur. Une correction refusée par le MJ IA (et non forcée) ne propose rien.
+`user/…` « [joueur] » (chaque mot d'au moins 3 lettres d'un nom composé aussi, quelle que soit la casse) : aucun cas ne
+nomme un joueur. Le cas ne garde du tour qu'une empreinte (`turn_key`, sha256) pour n'être enregistré qu'une fois, et celui
+qui a corrigé (« PJ n ») joue la correction rejouée. Une correction refusée par le MJ IA (et non forcée) ne propose rien.
 
 ```sh
 rpg-gm-agents bench-cases                       # cas proposés (--all : validés aussi)

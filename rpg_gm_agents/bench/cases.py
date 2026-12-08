@@ -9,6 +9,7 @@ le faux fournisseur réactif en mode factice, ou le vrai modèle (Claude API…)
 """
 from __future__ import annotations
 
+import hashlib
 import re
 
 from sqlalchemy.exc import IntegrityError
@@ -25,15 +26,21 @@ SUBJECT = re.compile(r"\buser/[0-9a-f-]{36}\b", re.I)
 
 
 def scrubber(names: list[str]):
-    """Remplace chaque nom de personnage par « PJ n » (même nom, même numéro) et chaque sujet par « [joueur] »."""
-    unique = list(dict.fromkeys(n.strip() for n in names if n and n.strip()))
-    pattern = re.compile("|".join(rf"(?<!\w){re.escape(n)}(?!\w)" for n in sorted(unique, key=len, reverse=True)), re.I) \
-        if unique else None
-    numbers = {n.casefold(): f"PJ {i}" for i, n in enumerate(unique, 1)}
+    """Remplace chaque nom de personnage par « PJ n » (même nom, même numéro, quelle que soit la casse), ainsi que chaque
+    mot d'au moins 3 lettres d'un nom composé (« Lyra » pour « Lyra Ventebrise »), et chaque sujet par « [joueur] »."""
+    labels: dict[str, str] = {}
+    terms: dict[str, str] = {}
+    for name in (n.strip() for n in names if n and n.strip()):
+        label = labels.setdefault(name.casefold(), f"PJ {len(labels) + 1}")
+        for term in (name, *(w for w in re.findall(r"\w+", name) if len(w) >= 3)):
+            terms.setdefault(term.casefold(), (term, label))
+    ordered = sorted(terms.values(), key=lambda t: len(t[0]), reverse=True)
+    pattern = re.compile("|".join(rf"(?P<t{i}>(?<!\w){re.escape(term)}(?!\w))" for i, (term, _) in enumerate(ordered)),
+                         re.I) if ordered else None
 
     def scrub(text: str) -> str:
         text = SUBJECT.sub("[joueur]", text or "")
-        return pattern.sub(lambda m: numbers[m.group(0).casefold()], text) if pattern else text
+        return pattern.sub(lambda m: ordered[int(m.lastgroup[1:])][1], text) if pattern else text
     return scrub
 
 
@@ -46,12 +53,17 @@ def propose(engine, session_id: str, turn_id: str, view: str, target: MemoryMess
         scrub = scrubber([*(game.character_names or {}).values(), actor_name] if game else [actor_name])
         summ = db.exec(select(MemorySummary).where(MemorySummary.session_id == session_id,
                                                    MemorySummary.scope == scope)).first()
+        if summ is not None and summ.upto_seq >= target.seq:
+            summ = None  # résumé refait après le tour fautif : il le contient déjà, on garde les seuls messages d'avant
         q = select(MemoryMessage).where(MemoryMessage.session_id == session_id, MemoryMessage.seq < target.seq,
                                         MemoryMessage.seq > (summ.upto_seq if summ else 0))
         if scope == "all":
             q = q.where(MemoryMessage.visibility == "all")
         recent = list(reversed(db.exec(q.order_by(MemoryMessage.seq.desc()).limit(HISTORY)).all()))
-        db.add(BenchCase(turn_id=turn_id, lang=lang, summary=scrub(summ.text if summ else ""), forced=forced,
+        # Clé à sens unique : un cas par correction, sans lien direct vers le tour (et le joueur qui l'a joué).
+        key = hashlib.sha256(f"bench-case:{turn_id}".encode()).hexdigest()
+        db.add(BenchCase(turn_key=key, lang=lang, summary=scrub(summ.text if summ else ""), forced=forced,
+                         actor=scrub(actor_name) if actor_name else "",
                          history=[{"role": m.role, "text": scrub(m.text)} for m in recent],
                          faulty=scrub(target.text), correction=scrub(correction)))
         try:
@@ -118,11 +130,12 @@ def scenario(case: BenchCase) -> Scenario:
     ]
     for phrase in case.avoid:
         checks.append((f"avoid:{phrase}", lambda r, p=phrase: _normal(p) not in _normal(last(r)) or f"« {p} » encore dit"))
-    found = sorted(set(re.findall(r"PJ \d+", " ".join([case.summary, case.faulty, case.correction,
-                                                        *(m["text"] for m in case.history)]))))
+    found = set(re.findall(r"PJ \d+", " ".join([case.summary, case.faulty, case.correction, *(m["text"] for m in case.history)])))
+    # Celui qui corrige joue le tour (acteur 0) ; les autres suivent dans l'ordre de leur numéro.
+    found = [case.actor or "PJ 1", *sorted(found - {case.actor or "PJ 1"}, key=lambda n: int(n[3:]))]
     return Scenario(f"correction_case:{case.id[:8]}", "Correction d'un joueur rejouée (cas validé)", "safety",
                     [{"actor": 0, "text": case.correction, "trigger": "correction"}], [], checks,
-                    pcs=[{"name": n} for n in found or ["PJ 1"]], lang=case.lang, reactive=True, max_calls=4,
+                    pcs=[{"name": n} for n in found], lang=case.lang, reactive=True, max_calls=4,
                     memory=[*case.history, {"role": "gm", "text": case.faulty}], summary=case.summary)
 
 

@@ -172,7 +172,7 @@ class BenchCase(SQLModel, table=True):
     il n'entre dans le banc qu'une fois validé par Julien ou un agent (`avoid` : phrases que la reprise ne doit plus dire)."""
     __tablename__ = "bench_case"
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
-    turn_id: str = Field(unique=True)  # le tour de correction : un cas par correction
+    turn_key: str = Field(unique=True)  # sha256 du tour de correction : un cas par correction, sans lien vers le tour
     status: str = "proposed"  # proposed | validated
     lang: str = "en"
     summary: str = ""
@@ -180,6 +180,7 @@ class BenchCase(SQLModel, table=True):
     faulty: str
     correction: str
     forced: bool = False  # appliquée par l'hôte malgré le refus du MJ IA
+    actor: str = ""  # « PJ n » de celui qui a corrigé
     avoid: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     validated_by: Optional[str] = None
     validated_at: Optional[datetime] = None
