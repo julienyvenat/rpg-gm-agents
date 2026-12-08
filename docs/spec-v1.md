@@ -89,7 +89,10 @@ idempotente réécrit les `universe_ref` courts déjà en base
 
 ### 3.2 Événements émis (SSE, `text/event-stream`)
 
-Chaque événement : `id` (séquence du tour), `event`, `data` JSON. Ordre
+Chaque événement : `id` (séquence du tour), `event`, `data` JSON. Tant qu'aucun
+événement ne part (appel au modèle en cours), le flux envoie toutes les 5 s le
+commentaire SSE `: keepalive`, que les lecteurs ignorent : la table coupe un flux
+muet après 15 s. Ordre
 garanti :
 
 | `event` | Contenu |

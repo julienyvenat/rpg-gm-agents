@@ -1,5 +1,6 @@
 """Routes REST /api/v1 : sessions et tours (SSE). Autorisation : scope exact, rôle de campagne, appartenance courante."""
 
+import asyncio
 import secrets
 import time
 import uuid
@@ -33,6 +34,8 @@ from sqlalchemy.exc import IntegrityError
 from rpg_gm_agents.turns import StoredEvent, TurnRequest, character_id
 
 MAX_OPEN_SESSIONS = 5
+# Signe de vie du flux d'un tour : bien sous le délai de lecture de la table (15 s), qu'un appel au modèle dépasse.
+KEEPALIVE_SECONDS = 5
 CAMPAIGN = r"^campaign/[a-z0-9]+(?:[_-][a-z0-9]+)*$"
 EDITION = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 SCENARIO_REF = r"^(?:codex:)?scenario/[A-Za-z0-9][A-Za-z0-9_.:-]{0,150}$"
@@ -672,8 +675,30 @@ def build_router(svc: Services) -> APIRouter:
                           roster_revision=bridge.roster_revision(g.id) if authority else None, trigger=body.trigger or '')
         stream = await svc.turns.start(req, role)
 
+        async def with_keepalive():
+            # Un commentaire SSE (ignoré par les lecteurs) part si aucun événement n'est arrivé depuis KEEPALIVE_SECONDS.
+            events = stream.__aiter__()
+            pending = asyncio.ensure_future(events.__anext__())
+            try:
+                while True:
+                    done, _ = await asyncio.wait({pending}, timeout=KEEPALIVE_SECONDS)
+                    if not done:
+                        yield None
+                        continue
+                    try:
+                        ev = pending.result()
+                    except StopAsyncIteration:
+                        return
+                    yield ev
+                    pending = asyncio.ensure_future(events.__anext__())
+            finally:
+                pending.cancel()
+
         async def frames():
-            async for ev in stream:
+            async for ev in with_keepalive():
+                if ev is None:
+                    yield ": keepalive\n\n"
+                    continue
                 if guard:
                     try:
                         await guard()

@@ -274,6 +274,19 @@ def test_second_turn_during_a_running_turn_is_409_and_the_first_completes(tmp_pa
     assert second.status_code == 409 and second.json()["error"]["details"] == [{"code": "turn_in_progress"}]
 
 
+def test_a_silent_turn_sends_keepalive_comments_so_the_table_keeps_the_stream(tmp_path, monkeypatch):
+    # Un vrai modèle peut se taire plus longtemps que le délai de lecture de la table (15 s) : le flux envoie un
+    # commentaire SSE de signe de vie pendant l'attente, sans changer les événements ni leurs numéros.
+    from rpg_gm_agents.api import routes
+    monkeypatch.setattr(routes, "KEEPALIVE_SECONDS", 0.01)
+    e = action_env(tmp_path, delay=0.05)
+    sid = e.create_session().json()["id"]
+    r = e.turn(sid)
+    assert r.status_code == 200 and ": keepalive\n\n" in r.text
+    evs = parse_sse(r.text)
+    assert names(evs)[-1] == "turn.completed" and [x["id"] for x in evs] == list(range(1, len(evs) + 1))
+
+
 def test_client_disconnect_does_not_abort_the_turn(tmp_path):
     e = action_env(tmp_path, delay=0.03)
     sid = e.create_session().json()["id"]
