@@ -3,7 +3,8 @@
 Modes : `--fake` (modèle et MCP factices, sans réseau : non-régression) ; sinon vrais MCP (RULES_MCP_URL, …) et vrai
 modèle (LLM_PROVIDER, clés). Le script est un JSON :
   {"universe_ref", "edition_id", "lang", "seed", "characters": [{"name": ..., "ref"?}], "turns": [{"actor": 0, "text": "…"}],
-   "llm": [... réponses du faux modèle, pour --fake ; absent : fournisseur réactif, qui répond seul ...]}
+   "llm": [... réponses du faux modèle, pour --fake ; absent : fournisseur réactif, qui répond seul ...],
+   "summary"?, "memory"?: [{"role", "text"}] (séance déjà commencée : résumé et messages publics de départ)}
 """
 from __future__ import annotations
 
@@ -47,6 +48,12 @@ async def play_script(script: dict[str, Any], services, character_ids: list[str]
             from rpg_gm_agents.table_dice import TableLink
             s.add(TableLink(session_id=sid, table_session_id=script["table_session_id"], campaign_ref=g.campaign_ref))
             s.commit()
+        if script.get("summary"):
+            from rpg_gm_agents.db import MemorySummary
+            s.add(MemorySummary(session_id=sid, scope="all", text=script["summary"]))
+            s.commit()
+    for message in script.get("memory") or []:  # séance déjà commencée (cas du banc tiré d'une correction)
+        services.memory.append(sid, message["role"], message["text"], visibility="all")
     transcript: list[dict[str, Any]] = []
     for i, turn in enumerate(script["turns"]):
         if callable(turn.get("before")):

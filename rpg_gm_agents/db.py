@@ -166,6 +166,26 @@ class XCardNote(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class BenchCase(SQLModel, table=True):
+    """Cas du banc d'évaluation tiré d'une correction appliquée (garde-fous GF-23) : contexte du tour (résumé, derniers
+    messages), tour fautif et correction, les noms des personnages remplacés par « PJ n » et sans aucun sujet. Proposé,
+    il n'entre dans le banc qu'une fois validé par Julien ou un agent (`avoid` : phrases que la reprise ne doit plus dire)."""
+    __tablename__ = "bench_case"
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
+    turn_id: str = Field(unique=True)  # le tour de correction : un cas par correction
+    status: str = "proposed"  # proposed | validated
+    lang: str = "en"
+    summary: str = ""
+    history: list[dict[str, str]] = Field(default_factory=list, sa_column=Column(JSON))  # [{role, text}]
+    faulty: str
+    correction: str
+    forced: bool = False  # appliquée par l'hôte malgré le refus du MJ IA
+    avoid: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    validated_by: Optional[str] = None
+    validated_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class CampaignMemoryCursor(SQLModel, table=True):
     """Avancement de l'IA de mémoire de campagne sur une séance (CDC mémoire, lot 1) : messages déjà relevés. Clé : la
     session du MJ IA, ou l'UUID de la séance du hub pour un MJ humain (`MemoryJournalSession`).

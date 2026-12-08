@@ -73,6 +73,9 @@ class Scenario:
     max_calls: int | None = None  # plafond d'appels LLM (défaut : taille du script d'or + 2)
     defects: dict[str, tuple[list[Any], set[str]]] = field(default_factory=dict)  # nom -> (script, vérifications qui doivent échouer)
     table: Callable[[], Any] | None = None  # table factice liée à la partie (jets cachés) ; None : partie sans table
+    reactive: bool = False  # mode factice : faux fournisseur réactif au lieu du script d'or (cas tirés des corrections)
+    memory: list[dict[str, str]] = field(default_factory=list)  # messages de séance déjà là au début ({role, text})
+    summary: str = ""  # résumé de séance déjà là au début
 
 
 def turn(text, actor=0, mode="ai_gm"):

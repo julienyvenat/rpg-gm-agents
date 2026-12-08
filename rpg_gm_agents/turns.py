@@ -614,6 +614,9 @@ class TurnService:
         emit(Event("narration", {"text": narration.text, "lang": narration.lang, "visibility": narration.visibility},
                    narration.visibility))
         guard.replace_narration(self.engine, target.id, narration.text)
+        from rpg_gm_agents.bench import cases  # GF-23 : la correction devient un cas proposé du banc, sans nom
+        self._safe(cases.propose, self.engine, req.session_id, ctx.turn_id, ctx.view, target, req.text, req.lang,
+                   req.trigger == "correction_forced", req.actor_name)
 
     async def _review(self, reviewer, nreq, narration, ctx, budget, sb, known, due, emit) -> None:
         """Relit la narration avant envoi ; refusée : réécrite une fois, puis passage retiré (GF-17 à GF-20)."""
