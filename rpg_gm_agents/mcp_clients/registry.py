@@ -23,7 +23,7 @@ from rpg_gm_agents.refs import codex_universe_id, foreign_universe_ids
 
 ENGINE = "engine"  # le code du service (pas un LLM) : effets, médias, publication
 CACHED_READS = frozenset({"get_character"})  # lectures dédoublonnées dans un tour (cache invalidé par toute mutation du PJ)
-CHARACTER_MUTATIONS = frozenset({"apply_damage", "heal", "spend_slot", "add_condition"})
+CHARACTER_MUTATIONS = frozenset({"apply_damage", "heal", "spend_slot", "add_condition", "award_xp", "award_milestone"})
 LLM_ROLES = ("router", "arbiter", "narrator", "director", "architect")
 # Passerelle « Claude comme MJ » (claude_gateway) : le Claude d'un membre appelle ces outils, jamais un modèle du service.
 CLAUDE = ("claude_gm", "claude_player")
@@ -178,6 +178,16 @@ class CallContext:
             return str(uuid.UUID(self.campaign_ref.removeprefix("campaign/")))
         except ValueError:
             raise GMError("Invalid stored campaign reference", reason="invalid_campaign_ref") from None
+
+    @property
+    def characters_campaign_id(self) -> str | None:
+        """Identifiant de campagne sans préfixe pour les routes de progression de rpg-characters (`campaign/<id>` → `<id>`)."""
+        if self.campaign_ref is None:
+            return None
+        slug = self.campaign_ref.removeprefix("campaign/")
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug) or len(slug) > 64:
+            raise GMError("Invalid stored campaign reference", reason="invalid_campaign_ref")
+        return slug
 
 
 @dataclass
@@ -353,6 +363,22 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"ident": _S, "ref": _S, "expected_version": _I, "operation_id": _S},
                  ["ident", "ref", "expected_version", "operation_id"]), (ENGINE,), {"lang": "lang"},
             character_arg="ident"),
+    # XP et montée de niveau (XP-4) : le MJ IA attribue l'XP des combats (calculée par rpg-rules via rpg-characters) et
+    # propose les jalons atteints ; le MJ humain les valide. Campagne injectée, jamais choisie par le modèle.
+    ToolDef("award_xp", "characters", "characters:state", "Award shared XP to the campaign party (encounter or manual).",
+            _obj({"operation_id": _S, "source": {"type": "string", "enum": ["encounter", "manual"]}, "reason": _S,
+                  "creatures": {"type": "array", "maxItems": 100, "items": {"type": "object"}},
+                  "amount": {"type": "integer", "minimum": 1}, "session_ref": _S,
+                  "present_character_ids": {"type": "array", "maxItems": 50, "items": _S}},
+                 ["operation_id", "source", "reason"]), (ENGINE, "claude_gm"),
+            {"campaign": "characters_campaign_id", "lang": "lang"}),
+    ToolDef("award_milestone", "characters", "characters:state", "Declare a reached milestone (proposed when a human GM leads).",
+            _obj({"operation_id": _S, "title": _S, "reason": _S, "milestone_ref": _S, "session_ref": _S,
+                  "present_character_ids": {"type": "array", "maxItems": 50, "items": _S}},
+                 ["operation_id", "title"]), (ENGINE, "claude_gm"),
+            {"campaign": "characters_campaign_id", "lang": "lang"}),
+    ToolDef("get_campaign_progression", "characters", "characters:read", "Read party XP, pending level-ups and award journal.",
+            _obj({}), (ENGINE, "claude_gm"), {"campaign": "characters_campaign_id", "lang": "lang"}),
     # IA de mémoire (lot 1) : relevé idempotent par clé stable ; une entrée corrigée par le MJ n'est jamais réécrite.
     ToolDef("record_memory", "hub", "hub:append", "Record a campaign memory observation.",
             _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), _HUB_INJECT, gm_only=True),
