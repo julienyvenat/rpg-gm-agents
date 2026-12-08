@@ -82,6 +82,7 @@ def test_the_scrubber_also_removes_first_names_case_variants_and_never_fails():
     assert scrub("ilke et Ilke et İlke") == "PJ 2 et PJ 2 et PJ 2"
     assert scrub("Ana salue ana.") == "PJ 3 salue PJ 3."  # même nom, même numéro
     assert scrub("Bo (le) Grand et Grand.") == "PJ 4 et PJ 4."
+    assert scrub("Bo rit.") == "PJ 4 rit."  # prénom court seul
     assert scrub("Le loup.") == "Le loup."
 
 

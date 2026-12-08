@@ -27,12 +27,13 @@ SUBJECT = re.compile(r"\buser/[0-9a-f-]{36}\b", re.I)
 
 def scrubber(names: list[str]):
     """Remplace chaque nom de personnage par « PJ n » (même nom, même numéro, quelle que soit la casse), ainsi que chaque
-    mot d'au moins 3 lettres d'un nom composé (« Lyra » pour « Lyra Ventebrise »), et chaque sujet par « [joueur] »."""
+    prénom et de chaque autre mot d'au moins 3 lettres d'un nom composé (« Lyra » pour « Lyra Ventebrise »), et chaque sujet par « [joueur] »."""
     labels: dict[str, str] = {}
     terms: dict[str, str] = {}
     for name in (n.strip() for n in names if n and n.strip()):
         label = labels.setdefault(name.casefold(), f"PJ {len(labels) + 1}")
-        for term in (name, *(w for w in re.findall(r"\w+", name) if len(w) >= 3)):
+        words = re.findall(r"\w+", name)  # le prénom (premier mot) toujours, les autres mots dès 3 lettres
+        for term in (name, *words[:1], *(w for w in words[1:] if len(w) >= 3)):
             terms.setdefault(term.casefold(), (term, label))
     ordered = sorted(terms.values(), key=lambda t: len(t[0]), reverse=True)
     pattern = re.compile("|".join(rf"(?P<t{i}>(?<!\w){re.escape(term)}(?!\w))" for i, (term, _) in enumerate(ordered)),
