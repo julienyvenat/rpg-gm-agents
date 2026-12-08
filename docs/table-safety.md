@@ -59,3 +59,32 @@ Réponse : `{"status": "checked"|"unavailable", "warnings": [{"theme": "<id>"}],
 Un avertissement ne porte que le thème : jamais le texte libre, un nom ou un compte. Hub, codex ou modèle en panne : le
 lancement continue (`unavailable` ou `unchecked`). Journal `safety.launch_check` : nombre d'avertissements seulement.
 Le créateur adapte (passer le thème en voile ou le retirer dans le Studio) ou choisit un autre scénario.
+
+## Carte X, « Corriger » et retour en arrière du dernier tour (lots 2 et 3, GF-8 à GF-15)
+
+Seule la table liée envoie ces tours (`POST /sessions/{id}/turns`). Une partie sans table répond 403.
+
+**Carte X (GF-8 à GF-11)**
+- Quand un participant joue la carte X, la table pose `x_card: true` sur le **tour suivant** du MJ IA. Ce tour reste celui d'un joueur quelconque : il ne porte jamais l'auteur de la carte.
+- Le narrateur reçoit le bloc `X CARD` avec le dernier passage narré. Il change de direction dans cette narration même, sans demander pourquoi ni nommer qui que ce soit.
+- Le passage est gardé, sans auteur (`XCardNote`, les 5 derniers). Les tours suivants le reçoivent comme `REMOVED BY AN X CARD` : l'élément reste hors de la suite.
+- Un texte que le routeur ignorerait est quand même narré.
+- L'événement `x_card.applied` (public, sans donnée) dit à la table que la carte a été traitée. Un tour sans narration (question de règles) laisse la carte en attente pour le suivant.
+
+**« Corriger » (GF-12, GF-13)**
+- `trigger: "correction"` : le texte est la phrase du joueur. Pas de routeur, pas d'arbitre, aucun effet de jeu.
+- Un petit modèle oui/non (rôle `safety`, budget du tour) compare la correction aux faits établis de la séance : résumé, historique récent et lignes `[applied]` des règles.
+  - **Correction contraire aux faits** : `correction.refused {reason}`, puis une narration d'une phrase qui dit pourquoi. La mémoire ne change pas.
+  - **Sinon** : le narrateur réécrit sa dernière narration publique (bloc `CORRECTION`), puis émet `correction.applied {replaces_turn_id}` et `narration`. La mémoire de séance remplace l'ancienne narration par la nouvelle, au même rang.
+- `trigger: "correction_forced"` : l'hôte tranche, la vérification est sautée.
+- Si le modèle est en panne, lent (8 s) ou hors budget, la correction s'applique : jamais de blocage.
+- Faits établis : la mémoire de campagne du hub n'est pas relue ici. Le résumé de séance en garde l'essentiel pour la partie en cours.
+
+**Retour en arrière (GF-14, GF-15)**
+- Pour une partie liée à une table, chaque tour de jeu du MJ IA devient le **seul tour annulable** (`UndoPoint`). Une correction ne le déplace pas.
+- Ses messages restent hors du résumé glissant et des relevés de la mémoire de campagne jusqu'au tour suivant ou à la clôture.
+- `POST /sessions/{id}/turns/{turn_id}/rewind`, corps `{operation_id, subject_sub}` (table seulement, hôte MJ de la campagne) : efface la transcription de ce tour et de ses corrections.
+  - Rejouable : réponse `{turn_id, removed}`.
+  - 409 `turn_not_rewindable` pour un autre tour.
+  - 409 `turn_already_recorded` si la mémoire l'a déjà relevé.
+- La table restaure ensuite son propre état et les fiches.

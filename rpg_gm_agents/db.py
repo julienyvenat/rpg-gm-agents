@@ -128,6 +128,24 @@ class MemorySummary(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class UndoPoint(SQLModel, table=True):
+    """Seul tour annulable d'une séance (garde-fous GF-14, GF-15) : ses messages, à partir de `from_seq`, restent hors du
+    résumé glissant et de la mémoire de campagne tant qu'un autre tour ne l'a pas suivi."""
+
+    session_id: str = Field(foreign_key="game_session.id", primary_key=True)
+    turn_id: str
+    from_seq: int
+
+
+class XCardNote(SQLModel, table=True):
+    """Passage écarté par une carte X (garde-fous GF-9), sans auteur : il reste hors de la suite de la séance."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    session_id: str = Field(foreign_key="game_session.id", index=True)
+    excerpt: str
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class CampaignMemoryCursor(SQLModel, table=True):
     """Avancement de l'IA de mémoire de campagne sur une séance (CDC mémoire, lot 1) : messages déjà relevés. Clé : la
     session du MJ IA, ou l'UUID de la séance du hub pour un MJ humain (`MemoryJournalSession`).
