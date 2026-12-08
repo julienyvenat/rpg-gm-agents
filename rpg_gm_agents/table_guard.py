@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func
 from sqlmodel import Session, select
 
-from rpg_gm_agents.db import CampaignMemoryCursor, MemoryMessage, MemorySummary, UndoPoint, XCardNote
+from rpg_gm_agents.db import CampaignMemoryCursor, MemoryMessage, MemorySummary, TurnReview, UndoPoint, XCardNote
 from rpg_gm_agents.errors import Conflict
 from rpg_gm_agents.llm.types import Message
 from rpg_gm_agents.logging_utils import log_event
@@ -150,6 +150,10 @@ def rewind(engine, session_id: str, turn_id: str) -> dict:
         removed = db.execute(delete(MemoryMessage).where(MemoryMessage.session_id == session_id,
                                                       MemoryMessage.seq >= point.from_seq)).rowcount
         db.delete(point)
+        review = db.get(TurnReview, turn_id)
+        if review is not None and review.corrected_by is None:  # un refus tardif ne corrige pas un passage effacé (GF-19)
+            review.corrected_by = turn_id
+            db.add(review)
         db.commit()
     log_event("table_guard.rewind", session_id=session_id, turn_id=turn_id, rows=removed)
     return {"turn_id": turn_id, "removed": removed}

@@ -489,18 +489,18 @@ class TurnService:
         return scene_facts(await self.combat.snapshot(req.session_id), req.lang)
 
     async def _scenario(self, req):
-        """Scène en cours, scènes prévues et retour au scénario dû (PS-16), avec l'id du scénario (garde-fous) ; une table
-        muette n'empêche jamais de narrer."""
+        """Scène en cours, scènes prévues et retour au scénario dû (PS-16), avec l'id du scénario et la vue de la table
+        (garde-fous) ; une table muette n'empêche jamais de narrer."""
         scenes = getattr(self, "scenes", None)
         if scenes is None:
-            return None, None
+            return None, None, None
         from rpg_gm_agents.table_scenes import scenario_facts
         try:
             overview = await scenes.overview(req.session_id, req.lang)
         except GMError:
-            return None, None
+            return None, None, None
         scenario_id = overview.get("scenario_id") if isinstance(overview, dict) else None
-        return scenario_facts(overview, req.lang), scenario_id if isinstance(scenario_id, str) else None
+        return scenario_facts(overview, req.lang), scenario_id if isinstance(scenario_id, str) else None, overview
 
     async def _play(self, req, ctx: CallContext, budget, roller, emit, actor: str, names: dict[str, str], intent, sb,
                     state: dict[str, Any]) -> None:
@@ -538,16 +538,34 @@ class TurnService:
             # the pre-resolution snapshot as if it were still current.
             nreq.scene_context = await self._scene_context(req)
         hidden = self.hidden is not None and req.mode == "ai_gm" and intent.intent in ("action", "roleplay")
+        reviewer = known = due = None
         if req.mode == "ai_gm" and intent.intent in ("action", "roleplay"):
-            nreq.scenario, scenario_id = await self._scenario(req)
+            nreq.scenario, scenario_id, overview = await self._scenario(req)
             if getattr(self, "safety", None) is not None:
                 nreq.limits = await self.safety.block(ctx, scenario_id)
             nreq.steer = (guard.x_card(self.engine, req.session_id) if req.x_card else
                           guard.x_card_notes(self.engine, req.session_id))
+            reviewer = getattr(self, "reviewer", None) if ctx.view == "player" else None
+        if reviewer is not None:
+            # Relecture (garde-fous GF-16 à GF-20) : ses faits se lisent pendant que le narrateur écrit.
+            known = reviewer.prefetch(ctx, overview)
+            nreq.tool_check = reviewer.tool_check(known)
+            try:
+                due = reviewer.correction_due(req.session_id)
+            except Exception as exc:  # noqa: BLE001 - jamais bloquant
+                log_event("turn.review_failed", session_id=req.session_id, turn_id=ctx.turn_id, error_type=type(exc).__name__)
+            nreq.correction = due[1] if due else None
         if hidden:
             # Every known outcome of the AI GM's hidden rolls is narrated now, without its difficulty (IA-3, IA-6).
             nreq.hidden = await self.hidden.pending(req.session_id, names)
-        narration = await self.narrator.narrate(nreq, ctx, budget)
+        try:
+            narration = await self.narrator.narrate(nreq, ctx, budget)
+        except BaseException:
+            if known is not None:
+                known.task.cancel()
+            raise
+        if reviewer is not None:
+            await self._review(reviewer, nreq, narration, ctx, budget, sb, known, due, emit)
         await self._authority(req,ctx.turn_id)
         self._checkpoint(req.session_id, sb)
         if narration.corrected:
@@ -585,7 +603,7 @@ class TurnService:
             return
         nreq = NarrationRequest(actor_name=req.actor_name, player_text=req.text, intent="roleplay", lang=req.lang,
                                 view=ctx.view, scene_context=await self._scene_context(req))
-        nreq.scenario, scenario_id = await self._scenario(req)
+        nreq.scenario, scenario_id, _ = await self._scenario(req)
         if getattr(self, "safety", None) is not None:
             nreq.limits = await self.safety.block(ctx, scenario_id)
         nreq.steer = "\n\n".join(part for part in (guard.correction_block(target.text, req.text),
@@ -596,6 +614,24 @@ class TurnService:
         emit(Event("narration", {"text": narration.text, "lang": narration.lang, "visibility": narration.visibility},
                    narration.visibility))
         guard.replace_narration(self.engine, target.id, narration.text)
+
+    async def _review(self, reviewer, nreq, narration, ctx, budget, sb, known, due, emit) -> None:
+        """Relit la narration avant envoi ; refusée : réécrite une fois, puis passage retiré (GF-17 à GF-20)."""
+        from rpg_gm_agents.agents.narrator import FALLBACK
+        outcome = await reviewer.review(
+            narration, lambda reasons: self.narrator.rewrite(nreq, narration, reasons, ctx, budget), ctx, known, budget)
+        narration.text = outcome.text or FALLBACK.get(nreq.lang, FALLBACK["en"])
+        narration.cites = outcome.cites
+        self._safe(reviewer.record, ctx, outcome)
+        if outcome.late is not None:
+            reviewer.follow_late(ctx, outcome.late, sb)
+        if outcome.verdict in ("rewritten", "stripped"):
+            # Nom d'événement de la liste blanche de rpg-table ; MJ seul ; codes de refus, jamais un nom ni un thème.
+            emit(Event("resolution.warning", {"code": "turn_review", "verdict": outcome.verdict, "stage": outcome.stage,
+                                              "reasons": sorted(set(outcome.reasons)), "duration_ms": outcome.duration_ms},
+                       "gm"))
+        if due:
+            self._safe(reviewer.corrected, due[0], ctx.turn_id)
 
     def _launch_media(self, state, req, turn_id, seq, ctx, limits) -> None:
         """Après le tour (verrou relâché, flux fermé) : le directeur de scène tourne en tâche de fond, jamais attendu."""
@@ -613,15 +649,20 @@ class TurnService:
         try:
             await asyncio.wait_for(self.drain(), timeout)
         except asyncio.TimeoutError:
-            for task in list(self._tasks):
+            reviewer = getattr(self, "reviewer", None)
+            for task in [*self._tasks, *(reviewer._tasks if reviewer is not None else ())]:
                 task.cancel()
         if self.media is not None:
             self.media.cancel_watchers()  # suivi de jobs media : jamais attendu à l'arrêt
 
     async def drain(self) -> None:
         """Attend les tâches de fond (tests, arrêt propre), relevés de mémoire de campagne compris (lancés à la fin des tours)."""
-        while self._tasks or self.campaign_memory is not None and self.campaign_memory._tasks:
+        reviewer = getattr(self, "reviewer", None)
+        while (self._tasks or self.campaign_memory is not None and self.campaign_memory._tasks
+               or reviewer is not None and reviewer._tasks):
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            if reviewer is not None:
+                await reviewer.drain()  # relectures tardives (étage 2) lancées par les tours
             await asyncio.sleep(0)  # Python 3.13 : un gather de tâches finies ne cède pas la main ; laisse tourner les rappels de fin
             if self.campaign_memory is not None:
                 await self.campaign_memory.drain()

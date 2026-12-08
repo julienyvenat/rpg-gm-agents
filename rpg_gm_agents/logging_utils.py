@@ -28,7 +28,7 @@ LOGGER_NAME = "rpg_gm_agents"
 # Liste blanche : aucun header, corps, prompt ou secret ne passe.
 ALLOWED = {"grant", "request_id", "method", "route", "status", "duration_ms", "session_id", "turn_id", "role", "model",
            "tokens_in", "tokens_out", "cost_eur", "tool", "ok", "code", "upstream", "error_code", "error_type", "rows",
-           "reason", "scope", "unit", "limit", "spent", "cached"}
+           "reason", "scope", "unit", "limit", "spent", "cached", "stage"}
 MESSAGES = {
     "http.request": "HTTP request completed",
     "mcp.tool": "MCP invocation completed",
@@ -52,6 +52,8 @@ MESSAGES = {
     "safety.launch_check": "Launch check of the table limits processed",
     "table_guard.correction_check": "Correction check unavailable; the correction is applied",
     "table_guard.rewind": "Last AI GM turn rewound",
+    "turn.review": "AI GM turn reviewed before sending",
+    "turn.review_failed": "AI GM turn review unavailable; the turn goes on",
     "identity.task": "NPC identity task processed",
     "npc.voice": "NPC improvised voice processed",
     "campaign_memory.pass": "Campaign memory pass processed",

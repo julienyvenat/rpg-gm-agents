@@ -338,7 +338,8 @@ class CampaignMemoryService:
             location = data.get("location_id") or scene.get("location_id")
             npcs = data.get("npc_ids") or scene.get("npc_ids") or []
             planned.scenes.append({"id": scene["id"], "name": _label(scene.get("name"), ctx.lang),
-                                   "location_id": location if isinstance(location, str) else None})
+                                   "location_id": location if isinstance(location, str) else None,
+                                   "npc_ids": [n for n in npcs if isinstance(n, str) and n.startswith("npc/")]})
             if isinstance(location, str) and location.startswith("location/") and location not in place_ids:
                 place_ids[location] = (index, scene["id"])
             npc_ids.extend(n for n in npcs if isinstance(n, str) and n.startswith("npc/") and n not in npc_ids)
