@@ -89,6 +89,6 @@ Seule la table liée envoie ces tours (`POST /sessions/{id}/turns`). Une partie 
   - 409 `turn_already_recorded` si la mémoire l'a déjà relevé.
 - La table restaure ensuite son propre état et les fiches.
 - Restent après un retour en arrière : les passages écartés par carte X et les jets cachés déjà narrés.
-- Une fin de scène relève aussi le dernier tour : il n'est alors plus annulable (409 `turn_already_recorded`).
+- Une fin de scène ne relève pas le dernier tour : il reste annulable, et il sera relevé au passage suivant (sous la scène alors en cours).
 - Seul un tour de jeu (action ou rôle) devient annulable : une question de règles ou un texte ignoré laisse le précédent annulable.
 - `correction_forced` est refusé (403) si le sujet délégué n'est pas MJ de la campagne.
