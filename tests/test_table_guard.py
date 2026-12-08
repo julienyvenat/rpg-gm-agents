@@ -16,7 +16,7 @@ from rpg_gm_agents.llm.fake import FakeProvider
 from rpg_gm_agents.mcp_clients.tokens import StaticTokenProvider
 from rpg_gm_agents.services import build_services
 from rpg_gm_agents.testing.world import World
-from tests.support.env import Env
+from tests.support.env import CAMPAIGN, Env
 
 ROLEPLAY = {"intent": "roleplay", "summary": "écoute", "target": None, "action_type": "dialogue"}
 SPIDERS = "Des araignées géantes descendent du plafond de la crypte."
@@ -156,6 +156,11 @@ def test_only_the_linked_table_rewinds(tmp_path):
     body = {"operation_id": str(uuid.uuid4())}
     for who in ("mj", "ana"):
         assert e.client.post(f"/api/v1/sessions/{sid}/turns/x/rewind", json=body, headers=e.h(who)).status_code == 403
+    # La table, elle, atteint la route (identité de service autorisée) : seule l'absence de lien la refuse.
+    table = {"Authorization": "Bearer " + e.issuer.mint(sub="service/table", token_use="service", roles=["service"],
+                                                        scope=["gm-agents:run"], campaigns={CAMPAIGN: "gm"})}
+    refused = e.client.post(f"/api/v1/sessions/{sid}/turns/x/rewind", json=body, headers=table)
+    assert refused.status_code == 403 and "linked table" in refused.text
     # Carte X et corrections ne viennent que de la table liée.
     for over in (dict(x_card=True), dict(trigger="correction"), dict(trigger="correction_forced")):
         assert e.turn(sid, **over).status_code == 403, over
