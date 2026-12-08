@@ -496,3 +496,16 @@ def test_broken_stage2_never_blocks_the_turn(tmp_path):
     sid = play(env, ["Maître Oren lève la main.\n" + CITE % "[]"])
     assert narration_of(events(env, sid)[0]) == ["Maître Oren lève la main."]
     assert reviews(env, sid)[0].verdict == "unavailable"
+
+
+def test_a_rewound_turn_is_never_corrected_by_the_next_one(tmp_path):
+    from rpg_gm_agents import table_guard as guard
+    from rpg_gm_agents.db import UndoPoint
+    env = env_with(tmp_path, provider=SlowStage2([], 0.6))
+    sid = play(env, ["Maître Oren lève la main.\n" + CITE % "[]", {"answers": [{"question": 1, "yes": True}]}])
+    turn_id = reviews(env, sid)[0].turn_id
+    with Session(env.services.engine) as s:  # tour annulable (partie liée à une table), annulé par l'hôte (GF-14)
+        s.add(UndoPoint(session_id=sid, turn_id=turn_id, from_seq=1))
+        s.commit()
+    guard.rewind(env.services.engine, sid, turn_id)
+    assert env.services.turns.reviewer.correction_due(sid) is None  # le passage refusé n'existe plus
