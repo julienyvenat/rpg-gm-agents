@@ -23,7 +23,8 @@ et textes libres de tous les membres actifs, **regroupés sans nom ni compte**. 
   par un joueur ne doit jamais lui parvenir. Limite connue : les lignes en texte libre ne sont donc respectées que
   par le MJ IA intégré. Autre limite connue : les thèmes rendus sont ceux de la table au moment de
   l'appel ; un hôte qui relit l'outil avant et après l'arrivée d'un joueur peut en déduire les thèmes de ce joueur
-  (arbitrage demandé à Julien sur YVE-177 : figer les limites par séance ou garder cette limite).
+  (limite acceptée par Julien sur YVE-177 : le Claude MJ suit toujours les limites à jour ; la page « Mes limites »
+  du hub prévient les joueurs).
 - Contenu préparé en amont (narrations, images, musique, répliques, textes d'attente) : il suit les traitements du
   créateur (thème du scénario voilé ou retiré, bloc `treatments` du prompt de préparation). Ces traitements entrent
   dans l'empreinte de chaque partie de la scène, seulement quand un thème est voilé ou retiré : l'adaptation faite
