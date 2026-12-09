@@ -83,7 +83,7 @@ class LLMClient:
 
     async def complete(self, role: str, messages: list[Message], budget: TurnBudget, *,
                        tools: list[ToolSpec] | None = None, response_model: Type[BaseModel] | None = None,
-                       max_tokens: int = 1024, temperature: float = 0.2) -> LLMResponse:
+                       max_tokens: int = 1024, temperature: float = 0.2, route=None) -> LLMResponse:
         if self.settings.free_only:
             # Free OpenRouter variants share a 20 requests/minute account quota.
             # Serialize this process and space starts; reauthorize AFTER waiting
@@ -93,7 +93,7 @@ class LLMClient:
                     await asyncio.sleep(max(0.0, self._free_next-time.monotonic()))
                     try:
                         return await self._complete(role, messages, budget, tools=tools, response_model=response_model,
-                                                    max_tokens=max_tokens, temperature=temperature)
+                                                    max_tokens=max_tokens, temperature=temperature, route=route)
                     except LLMUnavailable as error:
                         if attempt or error.retry_after is None:
                             raise
@@ -105,24 +105,27 @@ class LLMClient:
                         # Space from completion so slow auth cannot bunch HTTP starts.
                         self._free_next = time.monotonic()+3.1
         return await self._complete(role, messages, budget, tools=tools, response_model=response_model,
-                                    max_tokens=max_tokens, temperature=temperature)
+                                    max_tokens=max_tokens, temperature=temperature, route=route)
 
     async def _complete(self, role: str, messages: list[Message], budget: TurnBudget, *,
                         tools: list[ToolSpec] | None = None, response_model: Type[BaseModel] | None = None,
-                        max_tokens: int = 1024, temperature: float = 0.2, fallback: str = "") -> LLMResponse:
+                        max_tokens: int = 1024, temperature: float = 0.2, fallback: str = "", route=None) -> LLMResponse:
         self.settings.validate_free_only()
         if budget.authorize:
             await budget.authorize()
         demo = budget.session.demo
         # Partie de démo du hub : toujours le faux fournisseur réactif, sans clé ni membre désigné (PRS-7). En production,
         # c'est la seule partie qu'il sert, avec la bascule du crédit Claude API de la préprod (llm/guard.py).
-        route = None if fallback or demo or self.router is None else await self.router.route(budget.session.session_id)
+        # `route` imposée : la clé d'un membre choisie par l'appelant (relecture de la passerelle, GF-21), sans relève.
+        fixed = route is not None
+        if not fixed:
+            route = None if fallback or demo or self.router is None else await self.router.route(budget.session.session_id)
         while True:
             try:
                 return await self._attempt(route, role, messages, budget, tools=tools, response_model=response_model,
                                            max_tokens=max_tokens, temperature=temperature, fallback=fallback)
             except LLMUnavailable as error:
-                if route is None or isinstance(error, HandedOver) or error.reason in NO_RELIEF:
+                if route is None or fixed or isinstance(error, HandedOver) or error.reason in NO_RELIEF:
                     raise
                 # Relève (lot 4, FIP-17) : le même appel, avec le même état, part au maillon suivant de la chaîne de
                 # l'hôte ; le tour en cours se termine avec lui. Sans maillon : HandedOver, la table passe la main.
@@ -266,12 +269,12 @@ class LLMClient:
         return await self._complete(role, messages, budget, fallback=reason, **kw)
 
     async def structured(self, role: str, messages: list[Message], model_cls: Type[T], budget: TurnBudget, *,
-                         max_tokens: int = 1024, temperature: float = 0.0, retries: int = 1) -> T:
+                         max_tokens: int = 1024, temperature: float = 0.0, retries: int = 1, route=None) -> T:
         """Sortie structurée validée par pydantic ; une relance avec rappel du schéma, puis InvalidModelOutput."""
         msgs = list(messages)
         for attempt in range(retries + 1):
             resp = await self.complete(role, msgs, budget, response_model=model_cls, max_tokens=max_tokens,
-                                       temperature=temperature)
+                                       temperature=temperature, route=route)
             try:
                 return model_cls.model_validate_json(resp.content or "")
             except ValidationError:

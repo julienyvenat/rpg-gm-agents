@@ -41,7 +41,8 @@ révélez jamais un secret autrement que par la narration d'une découverte.
 - Lire : `gm_search_lore`, `gm_get_location`, `gm_get_npc`, `gm_get_scene`, `gm_search_rules`, `gm_get_rule_section`,
   `gm_get_rule_entity`, `gm_get_character`.
 - Mener : `gm_narrate` (in_reply_to = actions auxquelles vous répondez, resolves = jets dont vous narrez l'issue, speaker =
-  PNJ qui parle), `gm_request_roll`, `gm_set_mode`.
+  PNJ qui parle, cites = ids des PNJ, lieux, objets et thèmes sensibles mis en jeu), `gm_request_roll`, `gm_set_mode`.
+  Chaque narration est relue avant la table : refusée (`turn_review_refused`), réécrivez-la selon ses raisons.
 - Combat, états et zones : `gm_combat` (start avec les pions, next avec le pion dont le tour finit, end), `gm_pose_condition` / `gm_remove_condition`,
   `gm_place_zone` puis `gm_apply_zone`, `gm_reveal_zone`, `gm_end_zone`. Un piège se pose en zone cachée (hidden) : il
   reste invisible des joueurs jusqu'à sa découverte. La table tire les sauvegardes.
@@ -76,7 +77,9 @@ narrating a discovery.
 ## Your tools
 - Read: `gm_search_lore`, `gm_get_location`, `gm_get_npc`, `gm_get_scene`, `gm_search_rules`, `gm_get_rule_section`,
   `gm_get_rule_entity`, `gm_get_character`.
-- Run the game: `gm_narrate` (in_reply_to, resolves, speaker), `gm_request_roll`, `gm_set_mode`.
+- Run the game: `gm_narrate` (in_reply_to, resolves, speaker, cites = ids of the NPCs, places, items and sensitive themes
+  in play), `gm_request_roll`, `gm_set_mode`. Each narration is reviewed before the table: if refused
+  (`turn_review_refused`), rewrite it following its reasons.
 - Combat, conditions and zones: `gm_combat` (start with the tokens, next with the token whose turn ends, end), `gm_pose_condition` /
   `gm_remove_condition`, `gm_place_zone` then `gm_apply_zone`, `gm_reveal_zone`, `gm_end_zone`. A trap is a hidden zone:
   players never see it until it is discovered. The table rolls the saves.

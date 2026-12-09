@@ -101,3 +101,35 @@ Seule la table liée envoie ces tours (`POST /sessions/{id}/turns`). Une partie 
 - **Banc d'évaluation** : chaque correction appliquée (`correction` acceptée ou `correction_forced`) devient un cas
   proposé, sans nom de joueur ; Julien ou un agent le valide avant qu'il entre dans le banc (`docs/bench.md`). Jamais
   bloquant : un enregistrement en échec laisse la correction se faire (`turn.finalize_failed`).
+
+## Relecture dans la passerelle MCP (lot 7, GF-21)
+
+Code : `rpg_gm_agents/claude_review.py`. Tests : `tests/test_claude_review.py`.
+
+Quand l'hôte confie la partie au Claude d'un membre (abonnement, passerelle `/claude/mcp`), chaque `gm_narrate` est relu
+avant de partir à la table, avec la relecture des lots 4 et 5 (`turn_review.py`) :
+
+- **Citations** : argument `cites` de `gm_narrate` (`npcs`, `mentioned`, `locations`, `items`, `themes`, `described` ;
+  mêmes règles que la ligne `CITE` du narrateur), sinon une ligne `CITE` du texte. Une ligne `CITE` n'est jamais publiée.
+- **Faits** : mémoire de campagne, scénario et scène en cours (`get_prepared_scenes`), jetons (`get_table_state`, jeton
+  de service gm-agents), limites regroupées. Ils sont lus dès que `gm_wait_for_event` rend un événement : les caches sont
+  chauds quand Claude narre.
+- **Étage 1** : PNJ mort ou absent, secret pas encore révélé, thème en ligne, voile décrit. La narration est refusée
+  (`turn_review_refused`, consigne et `reasons`), rien ne part à la table, et Claude réécrit. Si elle est encore refusée
+  au même tour (même curseur d'attente), les phrases en cause sont retirées et le tour part (`review: {verdict:
+  "stripped", reasons}`). Une réécriture acceptée rend `review: {verdict: "rewritten"}`.
+- **Étage 2** : seulement si une clé est disponible pour la partie.
+  - Ce peut être la clé d'un membre dans la chaîne de fournisseurs choisie par l'hôte au hub : premier maillon
+    `claude_api` ou `openrouter` utilisable et au tarif connu. L'appel est imposé à cette clé, sans relève.
+  - Hors production, sans choix de l'hôte, ce peut aussi être le fournisseur du serveur, s'il n'est pas le faux.
+  - L'abonnement Claude d'un membre n'en est jamais une.
+  - Sans clé (ou hub injoignable), le doute de l'étage 1 laisse partir le tour, sans appel au modèle.
+- **Délais** : la relecture garde son plafond de ~300 ms, et une relecture en panne laisse partir le tour. Un étage 2
+  tardif qui refuse ajoute `review_correction` (raisons) au prochain `gm_wait_for_event`, une seule fois. Claude corrige
+  alors dans la fiction.
+- **Anonymat** : les raisons rendues à Claude citent un PNJ (nom, id) ou l'id d'un thème de la liste. Elles ne citent
+  jamais un joueur ni un texte libre. Le journal `claude.review` ne garde que le verdict, l'étage, la durée et les codes.
+  Les tests par rôle (joueur, hôte qui mène avec son Claude, co-MJ) vérifient qu'aucune réponse de la passerelle ne
+  rattache une limite à un joueur.
+- **Hors de ce lot** : les refus de la passerelle ne vont pas encore au journal de la console de l'hôte (lot 6, MJ IA
+  intégré seulement).
