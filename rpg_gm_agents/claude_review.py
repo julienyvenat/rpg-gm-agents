@@ -124,7 +124,9 @@ class GatewayReview:
             facts = self.facts(ctx, session, read)
             deadline = t0 + self.reviewer.cap_s
             try:
-                party = await asyncio.wait_for(self.key(session), max(0.0, deadline - time.monotonic()))
+                # Abritée du délai : la lecture au hub va au bout et remplit le cache de la sélection pour les tours suivants.
+                party = await asyncio.wait_for(asyncio.shield(self._spawn(self.key(session))),
+                                               max(0.0, deadline - time.monotonic()))
             except asyncio.TimeoutError:
                 party = None
             found, late = await self.reviewer.check(

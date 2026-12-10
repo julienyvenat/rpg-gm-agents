@@ -8,15 +8,19 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
+from rpg_gm_agents.agents.narrator import FALLBACK
 from rpg_gm_agents.api.app import create_app
 from rpg_gm_agents.claude_gateway import ClaudeGateway, StaticIntrospector
 from rpg_gm_agents.claude_play import HINTS, ClaudeTable
-from rpg_gm_agents.claude_review import SERVER, GatewayReview
+from rpg_gm_agents.claude_review import REVIEW_LIMITS, SERVER, GatewayReview
 from rpg_gm_agents.config import Limits, Settings
+from rpg_gm_agents.errors import LLMUnavailable
+from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.llm.client import LLMClient
 from rpg_gm_agents.llm.fake import FakeProvider
 from rpg_gm_agents.llm.members import Route
 from rpg_gm_agents.mcp_clients.backend import CallableBackend
+from rpg_gm_agents.mcp_clients.registry import CallContext
 from rpg_gm_agents.mcp_clients.tokens import StaticTokenProvider
 from rpg_gm_agents.turn_review import Known, ReviewAnswers, TurnReviewer
 from tests.support.env import Env
@@ -256,3 +260,65 @@ def test_the_party_key_comes_from_the_hub_chain_and_never_from_a_subscription():
     assert key(Router({"configured": False})) is None  # production : aucun fournisseur par défaut
     assert key(Router(None)) is None  # hub injoignable : pas d'étage 2, jamais de blocage
     assert key(None) is None and key(None, "anthropic") is SERVER  # sans routeur : la clé du serveur, jamais le faux
+
+
+def test_a_second_refusal_with_nothing_to_strip_publishes_the_fallback(gate):
+    client, table, *_ = gate
+    text = "Le vieux maître se lève."  # cite Oren (mort) sans le nommer : aucune phrase à retirer
+    assert narrate(client, text, npcs=["npc/oren"])[0]
+    failed, body = narrate(client, text, npcs=["npc/oren"])
+    assert not failed and published(table) == [FALLBACK["fr"]]
+    assert body["review"] == {"verdict": "stripped", "reasons": ["npc_dead"]}
+
+
+def test_a_key_lookup_slower_than_the_cap_still_completes_for_the_next_turns(gate):
+    client, table, stage2, *_ = gate
+    review = client.app.state.claude_gateway.play.review
+    done = []
+
+    async def slow(session):  # hub lent : le cache de la sélection ne se remplit que si la lecture va au bout
+        await asyncio.sleep(0.5)
+        done.append(session)
+        return None
+    review.key = slow
+    assert not narrate(client, "Ilse attend au phare.", npcs=["npc/ilse"])[0]
+    import time
+    time.sleep(0.8)
+    assert done == [SESSION] and stage2.calls == []
+
+
+def test_the_table_state_read_by_the_gateway_gives_dead_and_present_npcs():
+    reviewer = TurnReviewer(engine=None, registry=None, llm=None)
+    state = {"tokens": [
+        {"source_ref": "codex:npc/ilse", "name": "Ilse", "visibility": "public", "rules": {"hit_points": {"current": 5}}},
+        {"source_ref": "codex:npc/oren", "name": "Oren", "visibility": "public", "rules": {"hit_points": {"current": 0}}},
+        {"source_ref": "codex:npc/varn", "name": "Varn", "visibility": "gm", "rules": {"hit_points": {"current": 3}}}]}
+
+    async def snapshot():
+        return state
+    ctx = CallContext(view="gm", session_id="claude:" + SESSION, lang="fr")
+    known = asyncio.run(reviewer.known(ctx, None, snapshot=snapshot))
+    assert known.dead == {"npc/oren"} and known.present == {"npc/ilse"} and "table" in known.sources
+    unreadable = asyncio.run(reviewer.known(ctx, None, snapshot=lambda: asyncio.sleep(0, {"error": "x"})))
+    assert "table" not in unreadable.sources  # état illisible : présence non vérifiée
+
+
+def test_a_failure_on_the_imposed_member_key_raises_without_relieving_the_chain():
+    class Router:
+        members_only, relieved = True, []
+
+        async def route(self, session_id):
+            raise AssertionError("route imposée : la chaîne n'est pas consultée")
+
+        async def relieve(self, session_id, route, reason):
+            self.relieved.append(reason)
+
+    llm = LLMClient(FakeProvider([]), Settings(provider="fake", limits=Limits()), router=Router())
+
+    async def attempt(route, *args, **kw):
+        raise LLMUnavailable("refus", reason="ai_provider_key_missing")
+    llm._attempt = attempt
+    route = Route("session/" + SESSION, "user/bob", "claude_api", "claude-haiku-5-5", 1)
+    with pytest.raises(LLMUnavailable):
+        asyncio.run(llm.complete("safety", [], SessionBudget(REVIEW_LIMITS).open_turn(), route=route))
+    assert Router.relieved == []

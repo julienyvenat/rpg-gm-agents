@@ -235,7 +235,7 @@ def strip_passages(text: str, problems: list[Problem]) -> str:
         return ""
     sentences = re.split(r"(?<=[.!?…»])\s+", text.strip())
     kept = [s for s in sentences if not any(names_in(n, s) for n in names)]
-    return " ".join(kept).strip()
+    return " ".join(kept).strip() if len(kept) < len(sentences) else ""  # rien de retiré : rien de localisé
 
 
 @dataclass
