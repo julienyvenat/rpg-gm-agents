@@ -151,3 +151,16 @@ def test_the_linked_table_receives_the_gm_events_of_a_player_turn(tmp_path):
     lookup=env.client.get(f'/api/v1/sessions/{sid}/turn-operations/{operation}',headers=auth,
         params={'subject_sub':subject}).json()
     assert ('resolution.warning','gm') in [(e['event'],e['visibility']) for e in lookup['events']]
+    # Un joueur qui appelle gm-agents avec son propre jeton, sur la même session liée, garde la vue joueur.
+    env.provider.push(intent('roleplay','regarde',None,'dialogue'),'Maître Oren parle.\n'+CITE%'["npc/oren"]',
+                      'Le vent tombe.\n'+CITE%'[]')
+    player=env.h('ana',scope=('gm-agents:run',))
+    operation=str(uuid4())
+    own=env.client.post(f'/api/v1/sessions/{sid}/turns',headers=player,json={'subject_sub':subject,
+        'actor':{'character_ref':ref,'name':'Elarion'},'text':'Je regarde encore','mode':'ai_gm','operation_id':operation})
+    env.drain()
+    assert own.status_code==200,own.text
+    assert [f for f in parse_sse(own.text) if f['data'].get('event_visibility')=='gm']==[]
+    mine=env.client.get(f'/api/v1/sessions/{sid}/turn-operations/{operation}',headers=player,
+        params={'subject_sub':subject}).json()
+    assert [e for e in mine['events'] if e['visibility']=='gm']==[]
