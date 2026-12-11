@@ -54,6 +54,8 @@ MESSAGES = {
     "table_guard.rewind": "Last AI GM turn rewound",
     "turn.review": "AI GM turn reviewed before sending",
     "turn.review_failed": "AI GM turn review unavailable; the turn goes on",
+    "claude.review": "Claude GM narration reviewed before sending",
+    "claude.review_failed": "Claude GM narration review unavailable; the narration goes on",
     "identity.task": "NPC identity task processed",
     "npc.voice": "NPC improvised voice processed",
     "campaign_memory.pass": "Campaign memory pass processed",

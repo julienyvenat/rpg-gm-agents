@@ -92,16 +92,19 @@ def split_citations(text: str) -> tuple[str, Citations | None]:
         data = json.loads(rest[start:end + 1]) if 0 <= start < end else None
     except ValueError:
         return narration, None
-    if not isinstance(data, dict):
-        return narration, None
+    return narration, citations(data) if isinstance(data, dict) else None
 
+
+def citations(data: dict) -> Citations:
+    """Citations lues d'un objet `{npcs, mentioned, locations, items, themes, described}` : ids mal formés et thèmes
+    inconnus ignorés."""
     def themes(key: str) -> list[str]:
         values = data.get(key)
         return [t for t in dict.fromkeys(v for v in values if isinstance(v, str)) if t in THEMES] \
             if isinstance(values, list) else []
-    return narration, Citations(_refs(data.get("npcs"), "npc"), _refs(data.get("mentioned"), "npc"),
-                                _refs(data.get("locations"), "location"), _refs(data.get("items"), "item"),
-                                themes("themes"), themes("described"))
+    return Citations(_refs(data.get("npcs"), "npc"), _refs(data.get("mentioned"), "npc"),
+                     _refs(data.get("locations"), "location"), _refs(data.get("items"), "item"),
+                     themes("themes"), themes("described"))
 
 
 def norm(text: str) -> str:
@@ -232,7 +235,7 @@ def strip_passages(text: str, problems: list[Problem]) -> str:
         return ""
     sentences = re.split(r"(?<=[.!?…»])\s+", text.strip())
     kept = [s for s in sentences if not any(names_in(n, s) for n in names)]
-    return " ".join(kept).strip()
+    return " ".join(kept).strip() if len(kept) < len(sentences) else ""  # rien de retiré : rien de localisé
 
 
 @dataclass
@@ -272,12 +275,13 @@ class TurnReviewer:
         task.add_done_callback(self._tasks.discard)
         return Facts(task, partial)
 
-    async def known(self, ctx: CallContext, overview: dict | None, into: Known | None = None) -> Known:
-        """Chaque source complète `known` d'un bloc, sans attente au milieu : une source lente ne retient pas les autres."""
+    async def known(self, ctx: CallContext, overview: dict | None, into: Known | None = None, snapshot=None) -> Known:
+        """Chaque source complète `known` d'un bloc, sans attente au milieu : une source lente ne retient pas les autres.
+        `snapshot()` : état de la table lu par l'appelant (passerelle, sans séance liée de gm-agents)."""
         known, gm = into if into is not None else Known(), self._gm(ctx)
         await asyncio.gather(self._from_memory(gm, known), self._from_scene(gm, overview, known),
-                             self._from_table(ctx.session_id, ctx.lang, known), self._from_limits(gm, overview, known),
-                             return_exceptions=True)
+                             self._from_table(ctx.session_id, ctx.lang, known, snapshot),
+                             self._from_limits(gm, overview, known), return_exceptions=True)
         return known
 
     async def _from_memory(self, gm: CallContext, known: Known) -> None:
@@ -336,13 +340,17 @@ class TurnReviewer:
             known.scene_refs |= set(scene.get("npc_ids") or []) | ({scene["location_id"]} if scene.get("location_id") else set())
         known.sources.append("scenario")
 
-    async def _from_table(self, session_id: str, lang: str, known: Known) -> None:
+    async def _from_table(self, session_id: str, lang: str, known: Known, read=None) -> None:
         """Jetons de PNJ sur la carte : publics et debout = présents ; morts quand tous leurs jetons sont à 0 PV (plusieurs
         jetons partagent l'id d'un même PNJ, ex. trois gobelins ; un PNJ n'a pas de jets contre la mort)."""
-        if self.combat is None or not self.combat.linked(session_id):  # pas de carte : aucun jeton à attendre
+        if read is not None:
+            snapshot = await read()
+            snapshot = snapshot if isinstance(snapshot, dict) and isinstance(snapshot.get("tokens"), list) else None
+        elif self.combat is None or not self.combat.linked(session_id):  # pas de carte : aucun jeton à attendre
             known.sources.append("table")
             return
-        snapshot = await self.combat.snapshot(session_id)
+        else:
+            snapshot = await self.combat.snapshot(session_id)
         if snapshot is None:  # table liée mais illisible : carte inconnue, présence non vérifiée
             return
         from rpg_gm_agents.table_combat import display_name
@@ -416,9 +424,11 @@ class TurnReviewer:
 
     # --- la relecture ---
     async def check(self, text: str, cites: Citations | None, ctx: CallContext, facts: Facts | None,
-                    budget: TurnBudget, deadline: float) -> tuple[Verdict, asyncio.Task | None]:
+                    budget: TurnBudget, deadline: float, *, stage2: bool = True,
+                    route=None) -> tuple[Verdict, asyncio.Task | None]:
         """Étages 1 puis 2 avant `deadline`, avec les faits arrivés à temps ; l'étage 2 qui dépasse est rendu en tâche
-        (verdict `unsure`). Aucune source lue : `unavailable`."""
+        (verdict `unsure`). Aucune source lue : `unavailable`. `stage2=False` (passerelle sans clé, GF-21) : le doute de
+        l'étage 1 est rendu tel quel, sans appel au modèle ; `route` : la clé du membre à utiliser."""
         if facts is None:
             return Verdict("pass", 0), None
         known = await facts.get(deadline - time.monotonic())
@@ -431,9 +441,9 @@ class TurnReviewer:
         except asyncio.TimeoutError:  # vue joueur trop lente : secrets non vérifiés, le reste l'est
             revealed = {}
         verdict = stage1(text, cites, known, revealed)
-        if verdict.verdict != "unsure":
+        if verdict.verdict != "unsure" or not stage2:
             return verdict, None
-        task = asyncio.create_task(self.stage2(text, verdict.unsure, budget))
+        task = asyncio.create_task(self.stage2(text, verdict.unsure, budget, route))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         try:
@@ -441,11 +451,11 @@ class TurnReviewer:
         except asyncio.TimeoutError:
             return verdict, task
 
-    async def stage2(self, text: str, unsure: list[Problem], budget: TurnBudget) -> Verdict:
+    async def stage2(self, text: str, unsure: list[Problem], budget: TurnBudget, route=None) -> Verdict:
         """Petit modèle oui/non ; budget du tour : modèles choisis pour la partie, autorisation et plafonds du tour et de la
         session (même client, même fournisseur que le narrateur)."""
         out = await self.llm.structured(REVIEW_ROLE, stage2_messages(text, unsure[:20]), ReviewAnswers, budget,
-                                        max_tokens=200, retries=0)
+                                        max_tokens=200, retries=0, **({"route": route} if route is not None else {}))
         yes = {a.question for a in out.answers if a.yes}
         problems = [p for i, p in enumerate(unsure[:20], 1) if i in yes]
         return Verdict("refused" if problems else "pass", 2, problems)

@@ -233,6 +233,12 @@ PLAYER = "[Aide du joueur]"
 _IDS = lambda prefix: {"type": "array", "maxItems": 6, "uniqueItems": True,  # noqa: E731
                        "items": {"type": "string", "pattern": rf"^{prefix}/[0-9a-f-]{{36}}$"}}
 _TEXT = {"type": "string", "minLength": 1, "maxLength": 8000}
+_REFS = lambda kind: {"type": "array", "maxItems": 30, "items": {"type": "string", "maxLength": 200,  # noqa: E731
+                                                                 "pattern": rf"^(codex:)?{kind}/"}}
+_THEMES = {"type": "array", "maxItems": 30, "items": {"type": "string", "maxLength": 64}}
+_CITES = {"type": "object", "additionalProperties": False,
+          "properties": {"npcs": _REFS("npc"), "mentioned": _REFS("npc"), "locations": _REFS("location"),
+                         "items": _REFS("item"), "themes": _THEMES, "described": _THEMES}}
 
 
 def _play() -> list[GatewayTool]:
@@ -265,9 +271,14 @@ def _play() -> list[GatewayTool]:
         GatewayTool("gm_narrate", "gm", f"{LEAD} Narrer à toute la table (CM-11) : le texte s'affiche sur les écrans et la TV le lit "
                     "à voix haute. in_reply_to = actions des joueurs (action/…) auxquelles vous répondez ; resolves = jets lancés "
                     "(hidden-roll/…) dont vous narrez l'issue. Narrez toujours l'issue d'un jet, JAMAIS sa difficulté (aucun DD, "
-                    "seuil ou nombre à battre : refusé). speaker = nom du PNJ qui parle, pour une réplique. Un seul MJ narre.",
+                    "seuil ou nombre à battre : refusé). speaker = nom du PNJ qui parle, pour une réplique. Un seul MJ narre. "
+                    "cites = ce que la narration met en jeu, ids du codex : PNJ qui agissent ou sont là (npcs), PNJ seulement "
+                    "évoqués (mentioned), lieux, objets, thèmes sensibles abordés (themes, ids de gm_table_limits) et parmi "
+                    "eux ceux décrits (described). La passerelle relit la narration avant la table : PNJ mort ou absent, "
+                    "secret pas encore révélé, ligne ou voile décrit sont refusés (turn_review_refused) ; réécrivez selon les "
+                    "raisons, encore refusée les phrases en cause sont retirées.",
                     {"text": _TEXT, "speaker": {"type": "string", "minLength": 1, "maxLength": 80},
-                     "in_reply_to": _IDS("action"), "resolves": _IDS("hidden-roll")}, ("text",)),
+                     "in_reply_to": _IDS("action"), "resolves": _IDS("hidden-roll"), "cites": _CITES}, ("text",)),
         GatewayTool("gm_request_roll", "gm", f"{LEAD} Demander un jet à la table (CM-7) : vous ne lancez JAMAIS les dés. Jet demandé "
                     "à un joueur (character_ref, difficulty cachée obligatoire) : son téléphone affiche la demande, il lance, "
                     "gm_wait_for_event vous apporte le total et l'issue. Jet secret du MJ (secret=true, sans joueur) : la table "
@@ -558,7 +569,7 @@ class ClaudeGateway:
             if lang not in ("fr", "en"):
                 code = "validation_error"
                 return error(code, rid)
-            play = PlayContext(principal.sub, grant.ref, lang, rid)
+            play = PlayContext(principal.sub, grant.ref, lang, rid, grant.universe_ref, grant.edition_id)
             if tool.name in PLAY:
                 code, payload = await self.play_tool(tool, play, arguments, rid)
                 return result(payload, code != "ok")
@@ -622,7 +633,10 @@ class ClaudeGateway:
         try:
             data = await PLAY[tool.name](self.play, ctx, arguments)
         except PlayRefused as refusal:
-            return refusal.reason, refusal_payload(refusal.reason, rid)
+            payload = refusal_payload(refusal.reason, rid)
+            if getattr(refusal, "reasons", None):  # relecture des garde-fous : raisons pour Claude seul (lot 7)
+                payload["error"]["reasons"] = refusal.reasons
+            return refusal.reason, payload
         if defeated and data.get("applied"):
             data = data | {"xp": await self.combat_xp(ctx, defeated, reason, data, rid)}
         return "ok", data | {"request_id": rid}

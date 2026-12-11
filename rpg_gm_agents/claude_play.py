@@ -32,7 +32,7 @@ WAIT_DEFAULT_S = 50  # sous les ~60 s d'un appel d'outil côté client MCP ; la 
 SESSION_CACHE_S = 10.0
 MODES = ("narration", "exploration", "combat")
 READ_TOOLS = frozenset({"claude_find_sessions", "claude_wait_for_event", "claude_current_state", "claude_session_summary",
-                        "get_table_state", "list_hidden_rolls", "claude_log_tool"})
+                        "get_table_state", "list_hidden_rolls", "claude_log_tool", "get_prepared_scenes"})
 HINTS = {  # consignes rendues à Claude avec les refus de la table (codes stables)
     "hidden_difficulty_cited": "Ne citez jamais une difficulté (DD, seuil, nombre à battre) : narrez seulement l'issue.",
     "ai_gm_suspended": "L'hôte a suspendu le MJ IA ou repris la main : n'écrivez rien, rappelez gm_wait_for_event.",
@@ -51,6 +51,9 @@ HINTS = {  # consignes rendues à Claude avec les refus de la table (codes stabl
     "session_ended": "La partie est terminée : écrivez le résumé de session si ce n'est pas fait.",
     "human_gm_required": "Seul le MJ peut faire cela.",
     "validation_error": "Arguments refusés par la table : relisez la description de l'outil.",
+    "turn_review_refused": ("Narration refusée par la relecture des garde-fous, rien n'est parti à la table : réécrivez-la "
+                            "sans ce que disent les raisons (reasons), en donnant ses citations (cites). Encore refusée à "
+                            "ce tour, les phrases en cause seront retirées."),
 }
 
 
@@ -72,14 +75,18 @@ class PlayContext:
     campaign_ref: str
     lang: str
     request_id: str
+    universe_ref: str | None = None
+    edition_id: str | None = None
 
 
 class ClaudeTable:
     """Client MCP de rpg-table pour la passerelle : jeton de service gm-agents, sujet du membre, délais propres à l'attente."""
 
-    def __init__(self, tokens, backend, *, wait_backend=None, clock: Callable[[], float] = time.monotonic, router=None):
+    def __init__(self, tokens, backend, *, wait_backend=None, clock: Callable[[], float] = time.monotonic, router=None,
+                 review=None):
         self.tokens, self.backend, self.clock = tokens, backend, clock
         self.router = router  # llm/members.MemberRouter : fournisseur choisi par l'hôte au hub (façon « abonnement Claude »)
+        self.review = review  # claude_review.GatewayReview : relecture des narrations (garde-fous, lot 7)
         self.wait_backend = wait_backend or backend
         self.sessions: dict[tuple[str, str], tuple[float, str | None, str]] = {}  # (expiration, table, rôle)
         self.turns: dict[tuple[str, str], int] = {}  # curseur du dernier appel d'attente : distingue deux tours d'un retry
@@ -93,7 +100,10 @@ class ClaudeTable:
         url = env.get("TABLE_MCP_URL")
         wait_backend = HttpMcpBackend(url, timeout=float(env.get("GM_AGENTS_CLAUDE_WAIT_S", WAIT_DEFAULT_S)) + 20) \
             if url and isinstance(backend, HttpMcpBackend) else None
-        return cls(services.tokens, backend, wait_backend=wait_backend, router=getattr(services.llm, "router", None))
+        reviewer = getattr(getattr(services, "turns", None), "reviewer", None)
+        from rpg_gm_agents.claude_review import GatewayReview
+        return cls(services.tokens, backend, wait_backend=wait_backend, router=getattr(services.llm, "router", None),
+                   review=GatewayReview(reviewer, services.llm) if reviewer is not None else None)
 
     async def call(self, tool: str, arguments: dict[str, Any], *, timeout: float = 15.0) -> dict[str, Any]:
         scopes = ["table:read"] if tool in READ_TOOLS else ["table:state", "table:write"]
@@ -168,8 +178,15 @@ class ClaudeTable:
         body = {k: args[k] for k in ("timeout_s", "since_seq") if k in args}
         body["timeout_s"] = body.get("timeout_s") or WAIT_DEFAULT_S  # la table n'attend jamais plus que la passerelle
         result = await self.at_table(ctx, "claude_wait_for_event", body, timeout=float(body["timeout_s"]) + 20)
+        session = await self.session(ctx)
         if isinstance(result.get("cursor"), int):
-            self.turns[(ctx.operator_sub, await self.session(ctx))] = result["cursor"]
+            self.turns[(ctx.operator_sub, session)] = result["cursor"]
+        if self.review is not None:
+            correction = self.review.correction(ctx.operator_sub, session)
+            if correction:  # refus tardif de la relecture : à corriger dans la fiction, sans en parler
+                result = result | {"review_correction": correction}
+            if result.get("events"):  # Claude va narrer : faits lus maintenant, caches chauds à la relecture
+                self.review.facts(ctx, session, self.call)
         return result
 
     async def current(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -197,15 +214,20 @@ class ClaudeTable:
     async def narrate(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         session = await self.lead(ctx)
         replies, resolves = sorted(args.get("in_reply_to") or []), sorted(args.get("resolves") or [])
+        turn = self.turns.get((ctx.operator_sub, session))
         content = {"text": args["text"], "speaker": args.get("speaker"), "in_reply_to": replies, "resolves": resolves,
-                   "turn": self.turns.get((ctx.operator_sub, session))}
+                   "turn": turn}
         # Même narration rejouée (coupure, relance) : même opération, donc publiée et répondue une seule fois ; les mêmes
         # mots après un nouvel appel d'attente sont une nouvelle narration.
         operation = str(uuid5(NAMESPACE_URL, f"claude-narrate:{ctx.operator_sub}:{session}:{_digest(content)}"))
-        body = {"operation_id": operation, "text": args["text"], "lang": ctx.lang, "in_reply_to": replies, "resolves": resolves}
+        text, report = args["text"], None
+        if self.review is not None:  # garde-fous (lot 7) : relue avant de partir, refusée ou passages retirés
+            text, report = await self.review.narrate(ctx, session, turn, args, self.call)
+        body = {"operation_id": operation, "text": text, "lang": ctx.lang, "in_reply_to": replies, "resolves": resolves}
         if args.get("speaker"):
             body["speaker"] = args["speaker"]
-        return await self.at_table(ctx, "claude_narrate", body)
+        data = await self.at_table(ctx, "claude_narrate", body)
+        return data | {"review": report} if report else data
 
     async def write_summary(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         session = await self.lead(ctx)

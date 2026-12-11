@@ -104,6 +104,7 @@ def test_strip_passages_removes_the_sentences_of_the_npc_or_everything_for_a_the
     text = "La brume monte. Maître Oren murmure un nom. Lyra frissonne."
     assert strip_passages(text, [Problem("npc_dead", "npc/oren", "Maître Oren")]) == "La brume monte. Lyra frissonne."
     assert strip_passages(text, [Problem("theme_line", "torture")]) == ""
+    assert strip_passages("Le vieux maître se lève.", [Problem("npc_dead", "npc/oren", "Maître Oren")]) == ""
 
 
 def test_memory_keeper_records_a_dead_npc_apart_for_the_review():
