@@ -108,6 +108,20 @@ def test_each_start_instruction_states_the_role_the_tools_and_the_rules(play, ve
     assert english != text and "dice" in english.lower()
 
 
+@pytest.mark.parametrize("lang,musts", [
+    ("fr", ("## pièges et zones d'effet", "avant", "gm_place_zone", "hidden", "gm_reveal_zone", "discovered",
+            "sort de zone", "gm_apply_zone", "jamais en narration seule")),
+    ("en", ("## traps and area effects", "before", "gm_place_zone", "hidden", "gm_reveal_zone", "discovered",
+            "area spell", "gm_apply_zone", "never by narration alone")),
+])
+def test_lead_instruction_says_when_to_place_a_trap_and_an_area(play, lang, musts):
+    """Recette avec un vrai Claude (lot 7) : sans règle explicite, il résolvait un piège par un simple jet caché et un sort de
+    zone par la narration ; la consigne dit quand poser la zone, pas seulement quels outils existent."""
+    client, _ = play
+    lowered = read(client, GINA, claude_consignes.uri("mj-principal", lang))["result"]["contents"][0]["text"].lower()
+    assert [m for m in musts if m.lower() not in lowered] == []
+
+
 def test_a_principal_turned_assistant_is_refused_at_once_despite_the_cache(crew):
     """Écrire à la table relit le rôle sans cache : un principal devenu assistant (relève, choix de l'hôte) n'écrit plus."""
     client, table = crew
