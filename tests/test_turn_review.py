@@ -456,6 +456,19 @@ def test_beyond_300ms_the_turn_goes_and_the_correction_follows(tmp_path):
     assert '"correction_due"' not in [m.content for m in env.provider.requests[-1].messages if m.role == "user"][-1]
 
 
+def test_a_reviewed_turn_leaves_no_correction_due_for_the_next(tmp_path, caplog):
+    """Une relecture sans refus tardif n'enregistre aucune correction (JSON `null` en base, pas SQL NULL) : le tour
+    suivant n'en attend aucune et la relecture ne passe pas pour en panne (recette des garde-fous, YVE-188)."""
+    env = env_with(tmp_path)
+    sid = play(env, ["Le vent souffle.\n" + CITE % "[]"])
+    caplog.set_level(logging.INFO)
+    assert env.services.turns.reviewer.correction_due(sid) is None
+    env.provider.push(intent("roleplay", "attend", None, "dialogue"), "La brume monte.\n" + CITE % "[]")
+    assert env.turn(sid, text="J'attends").status_code in (200, 202)
+    env.drain()
+    assert not [r for r in caplog.records if getattr(r, "event", "") == "turn.review_failed"]
+
+
 def test_broken_review_never_blocks_the_turn(tmp_path, caplog):
     env = Env(tmp_path)
 
