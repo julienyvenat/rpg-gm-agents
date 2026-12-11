@@ -609,8 +609,8 @@ def build_router(svc: Services) -> APIRouter:
     async def lookup_turn_operation(session_id:str,operation_id:uuid.UUID,p:P,subject_sub:str|None=None):
         game=load(session_id)
         if svc.table.linked(session_id):
-            authority=await delegated(game,p,subject_sub)
-            role=authority.role
+            await delegated(game,p,subject_sub)
+            role="gm"  # la table liée reçoit tout le tour (voir post_turn)
         else:
             if not p.is_user: raise Forbidden('A linked table is required')
             p.require_scope('gm-agents:turn')
@@ -693,7 +693,9 @@ def build_router(svc: Services) -> APIRouter:
                           authority_hash=authority.stamp if authority else '',authorize=guard,
                           roster_revision=bridge.roster_revision(g.id) if authority else None, trigger=body.trigger or '',
                           x_card=body.x_card)
-        stream = await svc.turns.start(req, role)
+        # La table liée range chaque événement à sa visibilité (événements MJ pour la seule console de l'hôte, refus de la
+        # relecture compris, GF-24) : elle reçoit tout le tour, même celui d'un joueur.
+        stream = await svc.turns.start(req, "gm" if authority else role)
 
         async def with_keepalive():
             # Un commentaire SSE (ignoré par les lecteurs) part si aucun événement n'est arrivé depuis KEEPALIVE_SECONDS.
