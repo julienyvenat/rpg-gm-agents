@@ -101,8 +101,8 @@ def test_action_refreshes_table_after_effects_and_combat_start(tmp_path):
         assert 'IN PROGRESS' in prompt and 'round 4' in prompt
         assert 'PRIVATE_ACTIVE_TOKEN' not in prompt and 'token/' not in prompt
         tools = [call['tool'] for call in table.backend.calls]
-        assert tools[-1] == 'get_table_state'
-        assert tools.index('start_combat') < len(tools) - 1
+        # The table is read again after the combat starts (with the vision of each character, MV-29).
+        assert 'get_table_state' in tools[tools.index('start_combat') + 1:]
     finally:
         env.client.__exit__(None, None, None)
 

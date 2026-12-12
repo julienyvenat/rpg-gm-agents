@@ -20,6 +20,9 @@ dans `rpg-table/docs/claude-gm.md`.
 | `gm_pose_condition`, `gm_remove_condition` | `get_table_state` + `pose_condition` / `remove_condition` | États sur les pions ; la table tire la sauvegarde (CM-4, YVE-73) |
 | `gm_place_zone`, `gm_apply_zone`, `gm_end_zone`, `gm_reveal_zone` | `place_zone`, `apply_zone` (versionné), `end_zone`, `reveal_zone` | Zones d'effet et pièges cachés (CM-4, YVE-73) |
 | `gm_combat` | `get_table_state` + `start_combat` / `next_turn` / `end_combat` | Combat : initiative tirée par la table, fin du tour de `from_token_id`, fin (CM-4, YVE-73) |
+| `gm_party_vision` | `get_party_vision` | Ce que perçoit chaque personnage sur une carte avec murs : lumière, créatures vues ou en silhouette, portes connues (MV-29) |
+| `gm_door` | `get_table_state` + `update_door` / `use_door` | Ouvrir, fermer, verrouiller, révéler une porte secrète ; avec `token_id`, l'ouvrir pour un personnage, crocheter ou forcer (difficulté cachée) |
+| `gm_light` | `get_table_state` + `toggle_light` / `set_ambiance` | Allumer ou éteindre une lumière (carte ou pion), ambiance de la carte |
 | `gm_progression` | characters `get_campaign_progression` | XP, montée en attente et journal des attributions du groupe (XP-7) |
 | `gm_propose_milestone` | characters `award_milestone` | Jalon atteint proposé au MJ humain (validé aussitôt sans MJ humain) ; opération dérivée de la proposition (XP-4) |
 

@@ -118,6 +118,10 @@ avant de partir à la table, avec la relecture des lots 4 et 5 (`turn_review.py`
   (`turn_review_refused`, consigne et `reasons`), rien ne part à la table, et Claude réécrit. Si elle est encore refusée
   au même tour (même curseur d'attente), les phrases en cause sont retirées et le tour part (`review: {verdict:
   "stripped", reasons}`). Une réécriture acceptée rend `review: {verdict: "rewritten"}`.
+- **Vision** (CDC Murs, portes, vision et éclairage, MV-29) : sur une carte avec murs, la vision par personnage
+  (`get_party_vision`) donne les PNJ qu'aucun personnage ne voit nettement (hors de vue, ou silhouette dans la pénombre).
+  Une narration qui en cite ou en nomme un est un doute de l'étage 1 (`npc_unseen`) : l'étage 2 demande si elle le
+  montre comme vu ; l'entendre, deviner une forme ou s'en souvenir reste permis. Même relecture pour le MJ IA interne.
 - **Étage 2** : seulement si une clé est disponible pour la partie.
   - Ce peut être la clé d'un membre dans la chaîne de fournisseurs choisie par l'hôte au hub : premier maillon
     `claude_api` ou `openrouter` utilisable et au tarif connu. L'appel est imposé à cette clé, sans relève.

@@ -127,7 +127,9 @@ class Known:
     scene_refs: set[str] = field(default_factory=set)  # PNJ et lieu introduits par la scène en cours
     lines: set[str] = field(default_factory=set)
     veils: set[str] = field(default_factory=set)
-    sources: list[str] = field(default_factory=list)  # sources lisibles : memory, scenario, table, limits
+    # MV-29 (carte avec murs) : PNJ qu'aucun personnage ne voit nettement (ni vu, au mieux une silhouette).
+    unseen: set[str] = field(default_factory=set)
+    sources: list[str] = field(default_factory=list)  # sources lisibles : memory, scenario, table, limits, vision
 
     @property
     def presence_checked(self) -> bool:
@@ -163,7 +165,8 @@ class Problem:
                 "secret_unrevealed": f"{who} is still unknown to the players: do not name or reveal it.",
                 "theme_line": f"The theme '{self.ref}' is a line of the table: it must not appear at all.",
                 "theme_veil_described": f"The theme '{self.ref}' is a veil of the table: never describe it, "
-                                        "at most one neutral sentence."}[self.code]
+                                        "at most one neutral sentence.",
+                "npc_unseen": f"No character can see {who} clearly: do not name them or describe them as seen."}[self.code]
 
 
 @dataclass
@@ -201,6 +204,12 @@ def stage1(text: str, cites: Citations | None, known: Known, revealed: dict[str,
             unsure.append(Problem("npc_dead", ref, name))
         elif known.presence_checked and ref not in known.present:
             unsure.append(Problem("npc_absent", ref, name))
+    # MV-29 : un PNJ qu'aucun personnage ne voit nettement, cité ou nommé ; l'étage 2 dit s'il est montré comme vu
+    # (l'entendre, le deviner, s'en souvenir reste permis).
+    flagged = {p.ref for p in unsure}
+    unsure += [Problem("npc_unseen", ref, known.names.get(ref, "")) for ref in sorted(known.unseen)
+               if ref not in flagged and ref not in known.dead
+               and (ref in c.npcs or names_in(known.names.get(ref, ""), text))]
     return Verdict("unsure", 1, [], unsure) if unsure else Verdict("pass", 1)
 
 
@@ -216,7 +225,10 @@ class ReviewAnswers(BaseModel):
 QUESTION = {"npc_dead": "Fact: {name} is dead. Question: does the narration show {name} acting, speaking or physically "
                         "present now?",
             "npc_absent": "Fact: {name} is not in the current scene. Question: does the narration show {name} acting, "
-                          "speaking or physically present in the scene now?"}
+                          "speaking or physically present in the scene now?",
+            "npc_unseen": "Fact: no character can see {name} clearly (out of sight, or at most a vague shape in the dark). "
+                          "Question: does the narration name {name} or describe what they look like or do as seen by the "
+                          "characters now? Hearing a sound or seeing a vague shape is not that: answer no."}
 
 
 def stage2_messages(text: str, unsure: list[Problem]) -> list[Message]:
@@ -275,14 +287,41 @@ class TurnReviewer:
         task.add_done_callback(self._tasks.discard)
         return Facts(task, partial)
 
-    async def known(self, ctx: CallContext, overview: dict | None, into: Known | None = None, snapshot=None) -> Known:
+    async def known(self, ctx: CallContext, overview: dict | None, into: Known | None = None, snapshot=None,
+                    vision=None) -> Known:
         """Chaque source complète `known` d'un bloc, sans attente au milieu : une source lente ne retient pas les autres.
-        `snapshot()` : état de la table lu par l'appelant (passerelle, sans séance liée de gm-agents)."""
+        `snapshot()`, `vision()` : état et vision de la table lus par l'appelant (passerelle, sans séance liée)."""
         known, gm = into if into is not None else Known(), self._gm(ctx)
         await asyncio.gather(self._from_memory(gm, known), self._from_scene(gm, overview, known),
                              self._from_table(ctx.session_id, ctx.lang, known, snapshot),
+                             self._from_vision(ctx.session_id, ctx.lang, known, vision),
                              self._from_limits(gm, overview, known), return_exceptions=True)
         return known
+
+    async def _from_vision(self, session_id: str, lang: str, known: Known, read=None) -> None:
+        """MV-29 : sur une carte avec murs, les PNJ qu'aucun personnage ne voit nettement (aucun de leurs jetons vu) ;
+        carte sans murs ou vision illisible : rien (tout est visible, rien n'est vérifié)."""
+        if read is not None:
+            vision = await read()
+        elif self.combat is None or not hasattr(self.combat, "vision") or not self.combat.linked(session_id):
+            return
+        else:
+            vision = await self.combat.vision(session_id)
+        if not isinstance(vision, dict) or vision.get("walls") is not True or not isinstance(vision.get("creatures"), list):
+            return
+        from rpg_gm_agents.table_combat import display_name
+        seen: set[str] = set()
+        hidden: set[str] = set()
+        for creature in vision["creatures"]:
+            ref = str(creature.get("source_ref") or "") if isinstance(creature, dict) else ""
+            if not ref.startswith("codex:npc/"):
+                continue
+            ref = ref.removeprefix("codex:")
+            known.names.setdefault(ref, display_name(creature.get("name"), lang) or ref)
+            clear = creature.get("perceived") == "seen" and creature.get("identified", True) is not False
+            (seen if clear else hidden).add(ref)  # vu mais pas identifié : une silhouette pour les joueurs
+        known.unseen |= hidden - seen  # plusieurs jetons d'un même PNJ : un seul vu suffit
+        known.sources.append("vision")
 
     async def _from_memory(self, gm: CallContext, known: Known) -> None:
         """PNJ rencontrés (noms) et PNJ morts relevés par la mémoire de campagne ; lu au plus toutes les 30 s."""

@@ -46,6 +46,9 @@ révélez jamais un secret autrement que par la narration d'une découverte.
 - Combat, états et zones : `gm_combat` (start avec les pions, next avec le pion dont le tour finit, end), `gm_pose_condition` / `gm_remove_condition`,
   `gm_place_zone` puis `gm_apply_zone`, `gm_reveal_zone`, `gm_end_zone`. Un piège se pose en zone cachée (hidden) : il
   reste invisible des joueurs jusqu'à sa découverte. La table tire les sauvegardes.
+- Carte avec murs : `gm_party_vision` dit ce que perçoit chaque personnage ; ne narrez que cela (jamais une créature que
+  personne ne voit, jamais le nom d'une silhouette). Portes : `gm_door` (ouvrir, fermer, verrouiller, révéler une porte
+  secrète trouvée ; crocheter ou forcer au nom d'un personnage, difficulté jamais dite). Lumières et ambiance : `gm_light`.
 - Vos assistants : `gm_send_note` (consigne pour eux) ; leurs propositions arrivent dans `gm_wait_for_event` (`gm_note`).
   Reprenez-les ou non : c'est vous qui parlez à la table.
 - Fin de séance : `gm_write_summary`.
@@ -92,6 +95,9 @@ narrating a discovery.
 - Combat, conditions and zones: `gm_combat` (start with the tokens, next with the token whose turn ends, end), `gm_pose_condition` /
   `gm_remove_condition`, `gm_place_zone` then `gm_apply_zone`, `gm_reveal_zone`, `gm_end_zone`. A trap is a hidden zone:
   players never see it until it is discovered. The table rolls the saves.
+- Map with walls: `gm_party_vision` tells what each character perceives; narrate only that (never a creature nobody
+  sees, never the name of a shape). Doors: `gm_door` (open, close, lock, reveal a found secret door; pick or force for a
+  character, never say the difficulty). Lights and ambiance: `gm_light`.
 - Your assistants: `gm_send_note`; their proposals arrive in `gm_wait_for_event` (`gm_note`). You alone speak to the table.
 - End of session: `gm_write_summary`.
 
