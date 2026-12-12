@@ -112,3 +112,55 @@ def test_guard_failing_mid_stream_sends_a_final_error_frame(tmp_path):
     assert final['data']['error']['code']=='not_found' and final['data']['event_visibility']=='all'
     assert final['id']==final['data']['seq'] and final['id']>max([0]+[frame['id'] for frame in frames[:-1]])
     assert 'narration' not in [frame['event'] for frame in frames]  # rien de ce que le joueur ne peut plus voir
+
+
+def test_the_linked_table_receives_the_gm_events_of_a_player_turn(tmp_path):
+    """Garde-fous GF-24 (recette YVE-188) : la table range chaque événement à sa visibilité ; elle reçoit donc aussi les
+    événements du MJ (refus de la relecture) d'un tour de joueur, pour le journal de la console de l'hôte."""
+    from sqlmodel import Session
+    from rpg_gm_agents.table_bridge import Authority
+    from rpg_gm_agents.table_dice import TableLink
+    from tests.support.env import CAMPAIGN
+    from tests.test_turn_review import CITE, KNOWN
+    env=Env(tmp_path)
+
+    async def facts(ctx,overview,into=None):
+        return KNOWN
+    env.services.turns.reviewer.known=facts
+    env.provider.push(intent('roleplay','regarde',None,'dialogue'),'Maître Oren parle.\n'+CITE%'["npc/oren"]',
+                      'Le vent souffle.\n'+CITE%'[]')
+    sid=env.create_session().json()['id']
+    with Session(env.services.engine) as db:
+        db.add(TableLink(session_id=sid,table_session_id=str(uuid4()),campaign_ref=CAMPAIGN));db.commit()
+    subject='user/'+str(uuid4())
+    ref='characters:character/'+env.pc
+    context={'campaign_ref':CAMPAIGN,'universe_ref':'codex:universe/aria','edition_id':'dnd5e-srd-5.2.1'}
+
+    async def authorize(principal,table_id,subject_sub=None,**kwargs):
+        return Authority(subject_sub,'player',context,{ref:subject},'stamp','Elarion')
+    env.services.bridge.authorize=authorize
+    auth={'Authorization':'Bearer '+env.issuer.mint(sub='service/table',token_use='service',roles=['service'],
+        scope=['gm-agents:run'],campaigns={CAMPAIGN:'gm'})}
+    operation=str(uuid4())
+    response=env.client.post(f'/api/v1/sessions/{sid}/turns',headers=auth,json={'subject_sub':subject,
+        'actor':{'character_ref':ref,'name':'Elarion'},'text':'Je regarde','mode':'ai_gm','operation_id':operation})
+    env.drain()
+    assert response.status_code==200,response.text
+    warnings=[f for f in parse_sse(response.text) if f['event']=='resolution.warning']
+    assert [(f['data']['code'],f['data']['event_visibility']) for f in warnings]==[('turn_review','gm')]
+    lookup=env.client.get(f'/api/v1/sessions/{sid}/turn-operations/{operation}',headers=auth,
+        params={'subject_sub':subject}).json()
+    assert ('resolution.warning','gm') in [(e['event'],e['visibility']) for e in lookup['events']]
+    # Un joueur qui appelle gm-agents avec son propre jeton, sur la même session liée, garde la vue joueur.
+    env.provider.push(intent('roleplay','regarde',None,'dialogue'),'Maître Oren parle.\n'+CITE%'["npc/oren"]',
+                      'Le vent tombe.\n'+CITE%'[]')
+    player=env.h('ana',scope=('gm-agents:run',))
+    operation=str(uuid4())
+    own=env.client.post(f'/api/v1/sessions/{sid}/turns',headers=player,json={'subject_sub':subject,
+        'actor':{'character_ref':ref,'name':'Elarion'},'text':'Je regarde encore','mode':'ai_gm','operation_id':operation})
+    env.drain()
+    assert own.status_code==200,own.text
+    assert [f for f in parse_sse(own.text) if f['data'].get('event_visibility')=='gm']==[]
+    mine=env.client.get(f'/api/v1/sessions/{sid}/turn-operations/{operation}',headers=player,
+        params={'subject_sub':subject}).json()
+    assert [e for e in mine['events'] if e['visibility']=='gm']==[]

@@ -456,6 +456,35 @@ def test_beyond_300ms_the_turn_goes_and_the_correction_follows(tmp_path):
     assert '"correction_due"' not in [m.content for m in env.provider.requests[-1].messages if m.role == "user"][-1]
 
 
+def test_a_reviewed_turn_leaves_no_correction_due_for_the_next(tmp_path, caplog):
+    """Une relecture sans refus tardif n'enregistre aucune correction (JSON `null` en base, pas SQL NULL) : le tour
+    suivant n'en attend aucune et la relecture ne passe pas pour en panne (recette des garde-fous, YVE-188)."""
+    env = env_with(tmp_path)
+    sid = play(env, ["Le vent souffle.\n" + CITE % "[]"])
+    caplog.set_level(logging.INFO)
+    assert env.services.turns.reviewer.correction_due(sid) is None
+    env.provider.push(intent("roleplay", "attend", None, "dialogue"), "La brume monte.\n" + CITE % "[]")
+    assert env.turn(sid, text="J'attends").status_code in (200, 202)
+    env.drain()
+    assert not [r for r in caplog.records if getattr(r, "event", "") == "turn.review_failed"]
+
+
+def test_a_late_refusal_stays_due_behind_a_newer_reviewed_turn(tmp_path):
+    """Refus tardif du tour N, tour N+1 relu ensuite (sans correction, JSON `null`) : la correction reste due."""
+    env = env_with(tmp_path)
+    sid = play(env, ["Le vent souffle.\n" + CITE % "[]"])
+    env.provider.push(intent("roleplay", "attend", None, "dialogue"), "La brume monte.\n" + CITE % "[]")
+    assert env.turn(sid, text="J'attends").status_code in (200, 202)
+    env.drain()
+    first, second = reviews(env, sid)
+    with Session(env.services.engine) as s:  # le premier tour a reçu un refus tardif de l'étage 2
+        row = s.get(TurnReview, first.turn_id)
+        row.verdict, row.correction, row.reasons = "late", ["Oren is dead"], ["npc_dead"]
+        s.add(row)
+        s.commit()
+    assert env.services.turns.reviewer.correction_due(sid) == (first.turn_id, ["Oren is dead"], ["npc_dead"])
+
+
 def test_broken_review_never_blocks_the_turn(tmp_path, caplog):
     env = Env(tmp_path)
 

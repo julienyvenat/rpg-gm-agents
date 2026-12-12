@@ -549,9 +549,11 @@ class TurnReviewer:
         from sqlmodel import select
         from rpg_gm_agents.db import TurnReview
         with Session(self.engine) as s:
-            row = s.exec(select(TurnReview).where(TurnReview.session_id == session_id, TurnReview.correction != None,  # noqa: E711
-                                                  TurnReview.corrected_by == None)  # noqa: E711
-                         .order_by(TurnReview.created_at.desc())).first()
+            # Sans correction, la colonne JSON garde `null` (pas SQL NULL) : `correction != None` ne l'écarte pas.
+            rows = s.exec(select(TurnReview).where(TurnReview.session_id == session_id,
+                                                   TurnReview.corrected_by == None)  # noqa: E711
+                          .order_by(TurnReview.created_at.desc()).limit(20)).all()
+            row = next((r for r in rows if r.correction), None)
             return (row.turn_id, list(row.correction), list(row.reasons or [])) if row is not None else None
 
     def corrected(self, turn_id: str, by_turn: str) -> None:
