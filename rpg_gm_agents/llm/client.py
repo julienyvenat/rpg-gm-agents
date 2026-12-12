@@ -139,6 +139,7 @@ class LLMClient:
                             raise
                         # Only explicit HTTP rejection is retryable. _complete
                         # reauthorizes and reserves again AFTER this wait.
+                        signal("provider.retrying")
                         await asyncio.sleep(error.retry_after)
                     finally:
                         # Authorization may take longer than the pacing window.
@@ -166,7 +167,7 @@ class LLMClient:
                 return await self._attempt(route, role, messages, budget, tools=tools, response_model=response_model,
                                            max_tokens=max_tokens, temperature=temperature, fallback=fallback)
             except LLMUnavailable as error:
-                if not retried and error.reason in RETRY and not isinstance(error, HandedOver):
+                if not retried and self._retries_now(error):
                     # ME-11 : fournisseur muet ou en panne passagère : un nouvel essai, annoncé, avant la relève.
                     retried = True
                     signal("provider.retrying")
@@ -176,6 +177,13 @@ class LLMClient:
                 # Relève (lot 4, FIP-17) : le même appel, avec le même état, part au maillon suivant de la chaîne de
                 # l'hôte ; le tour en cours se termine avec lui. Sans maillon : HandedOver, la table passe la main.
                 route = await self.router.relieve(budget.session.session_id, route, error.reason)
+
+    def _retries_now(self, error: LLMUnavailable) -> bool:
+        """Nouvel essai immédiat (ME-11) d'une panne passagère. En mode gratuit, une panne HTTP n'est réessayée que par
+        `complete`, après le délai `Retry-After` et sous le quota partagé ; seul le silence l'est ici."""
+        if isinstance(error, HandedOver) or error.reason not in RETRY:
+            return False
+        return not self.settings.free_only or isinstance(error, ProviderSilent)
 
     async def _attempt(self, route, role: str, messages: list[Message], budget: TurnBudget, *, tools, response_model,
                        max_tokens: int, temperature: float, fallback: str) -> LLMResponse:
