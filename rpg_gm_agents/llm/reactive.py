@@ -22,7 +22,7 @@ PLAYER_TEXT = re.compile(r"<player_text>(.*?)</player_text>", re.S)
 ACTOR = re.compile(r"^PLAYER (.{1,60}) \(data\):$", re.M)
 INSTRUCTION = re.compile(r"<instruction>(.*?)</instruction>", re.S)
 RULE_BLOCK = re.compile(r"<(target|current_recipe|unparsed|examples)>(.*?)</\1>", re.S)
-PREP_BLOCK = re.compile(r"<(world|scenario|scene|location|npcs|requested)>(.*?)</\1>", re.S)
+PREP_BLOCK = re.compile(r"<(world|scenario|scene|location|npcs|encounters|requested)>(.*?)</\1>", re.S)
 
 NARRATIONS = (
     "{name} s'avance ; la scène retient son souffle un instant avant de reprendre son cours.",
@@ -226,6 +226,17 @@ def scene_preparation(request: LLMRequest) -> dict[str, Any]:
             f"{name} ({index + 1}) : « {_words(npc.get('body'), 12) or 'Bienvenue'}. »" for index in range(int(item.get("count", 0)))]})
     count = wanted.get("waiting_texts") or 0
     out["waiting_texts"] = [f"{where} : un instant passe ({index + 1})." for index in range(int(count))]
+    # Butin (lot 2) : un titre et un objet par source demandée, une pièce d'or par créature de la rencontre.
+    encounters = {e.get("id"): e for e in blocks.get("encounters") or [] if isinstance(e, dict)}
+    out["loot"] = []
+    for item in wanted.get("loot") or []:
+        source = item.get("source") if isinstance(item, dict) else None
+        found = encounters.get(source) or {}
+        creatures = sum(int(c.get("count", 1)) for c in found.get("creatures") or [] if isinstance(c, dict))
+        out["loot"].append({"source": source, "title": f"Butin : {_label(found.get('name')) or where}",
+                            "discovery": "En fouillant", "items": [{"name": "Dague ébréchée", "quantity": 1},
+                                                                    {"name": "Fiole trouble", "unknown": True}],
+                            "coins": {"gp": creatures or 1}})
     # Garde-fous (GF-5) : un thème est proposé quand son identifiant figure dans le texte du scénario ou de la scène.
     told = json.dumps([blocks.get("scenario"), scene], ensure_ascii=False).lower()
     out["sensitive_themes"] = [theme for theme in wanted.get("sensitive_themes") or [] if isinstance(theme, str)

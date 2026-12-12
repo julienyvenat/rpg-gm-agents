@@ -51,7 +51,7 @@ class TableScenes:
         digest = hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         operation = str(uuid5(NAMESPACE_URL, f'rpg-table-{tool}:{table_id}:{turn_id}:{digest}'))
         data = await self.table.call(tool, {'session_id': table_id, 'operation_id': operation, **body}, write=True, retry=True)
-        return {'applied': True} | {k: data.get(k) for k in ('scene_id', 'resource_id', 'reintegrated', 'off_script', 'event_id',
+        return {'applied': True} | {k: data.get(k) for k in ('scene_id', 'resource_id', 'element_id', 'reintegrated', 'off_script', 'event_id',
                                                              'voice', 'wait_ms', 'private', 'text') if k in data}
 
 

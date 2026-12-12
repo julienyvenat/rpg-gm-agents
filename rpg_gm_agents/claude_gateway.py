@@ -227,6 +227,9 @@ def _rules(prefix: str, profile: str, who: str) -> list[GatewayTool]:
     ]
 
 
+SCENE_ID = {"type": "string", "pattern": r"^scene/[a-z0-9]+(?:[_-][a-z0-9]+)*$", "maxLength": 200}
+PREPARED_ID = {"type": "string", "pattern": r"^prepared/[a-z0-9]+(?:[_-][a-z0-9]+)*$", "maxLength": 200}
+LOOT = ("gm_scene_loot", "gm_give_loot", "gm_share_loot")
 GM = "[MJ principal ou assistant]"
 LEAD = "[MJ principal]"
 PLAYER = "[Aide du joueur]"
@@ -393,6 +396,20 @@ TOOLS: tuple[GatewayTool, ...] = (
                 # Même proposition le même jour (UTC) = un seul jalon (réponse perdue puis renvoyée) ; un autre jour, une nouvelle.
                 lambda a: a | {"operation_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "claude-milestone:" + time.strftime("%Y-%m-%d", time.gmtime())
                                                               + json.dumps(a, sort_keys=True)))}),
+    # Butin, lot 2 (BU-8) : le Claude MJ lit l'inventaire du groupe et le butin préparé d'une scène (objets inconnus sans
+    # leurs propriétés), donne au groupe le butin trouvé (une seule fois par campagne) et le partage. MJ principal pour écrire.
+    GatewayTool("gm_party_inventory", "gm", f"{GM} Inventaire du groupe : sac commun et porteur, caisse commune, butins trouvés "
+                "(loot/<uuid>), objets portés, journal des mouvements.", {}, (), "get_party_inventory"),
+    GatewayTool("gm_scene_loot", "gm", f"{GM} Butin préparé d'une scène (MJ seul, pas encore trouvé) : rencontres, lieu, "
+                "cachettes, comment le trouver et s'il a déjà été donné. Un objet inconnu ne montre que le nom vu des joueurs.",
+                {"scene_id": SCENE_ID}, ("scene_id",)),
+    GatewayTool("gm_give_loot", "gm", f"{LEAD} Les joueurs TROUVENT un butin préparé (element_id de gm_scene_loot) : il entre "
+                "dans l'inventaire du groupe, visible de tous et noté au journal. Donné une seule fois ; narrez ce qu'ils "
+                "trouvent sans révéler les propriétés cachées.", {"scene_id": SCENE_ID, "element_id": PREPARED_ID},
+                ("scene_id", "element_id")),
+    GatewayTool("gm_share_loot", "gm", f"{LEAD} Seulement si les joueurs mettent en commun un butin trouvé (loot/<uuid>) : ses "
+                "objets vont au sac commun, ses pièces à la caisse commune.",
+                {"loot_id": {"type": "string", "pattern": r"^loot/[0-9a-f-]{36}$"}}, ("loot_id",)),
     GatewayTool("gm_get_character", "gm", f"{GM} Lire la fiche d'un personnage joueur de la campagne (characters:character/<id> "
                 "rendu par list_my_campaigns).", {"character_ref": _S}, ("character_ref",), "get_character",
                 lambda a: {"ident": _character_id(a.pop("character_ref"))} | a),
@@ -588,6 +605,9 @@ class ClaudeGateway:
                 code = "validation_error"
                 return error(code, rid)
             play = PlayContext(principal.sub, grant.ref, lang, rid, grant.universe_ref, grant.edition_id)
+            if tool.name in LOOT:
+                code, payload = await self.loot_tool(tool, play, arguments, rid)
+                return result(payload, code != "ok")
             if tool.name in PLAY:
                 code, payload = await self.play_tool(tool, play, arguments, rid)
                 return result(payload, code != "ok")
@@ -657,6 +677,37 @@ class ClaudeGateway:
             return refusal.reason, payload
         if defeated and data.get("applied"):
             data = data | {"xp": await self.combat_xp(ctx, defeated, reason, data, rid)}
+        return "ok", data | {"request_id": rid}
+
+    async def loot_tool(self, tool: GatewayTool, ctx: PlayContext, arguments: dict[str, Any], rid: str):
+        """Butin, lot 2 : lu et donné en vue MJ par le code partagé avec le MJ IA (table_loot) ; donner ou partager est
+        réservé au MJ principal de la table."""
+        from rpg_gm_agents import table_loot
+        if self.play is None:
+            return "table_not_configured", refusal_payload("table_not_configured", rid)
+        schema = {k: v for k, v in tool.schema().items() if k != "required"} | {
+            "required": list(tool.required), "properties": tool.properties}
+        try:
+            jsonschema.validate(arguments, schema)
+        except jsonschema.ValidationError:
+            return "validation_error", refusal_payload("validation_error", rid)
+        context = CallContext(view="gm", campaign_ref=ctx.campaign_ref, universe_ref=ctx.universe_ref,
+                              edition_id=ctx.edition_id, lang=ctx.lang, request_id=rid)
+        try:
+            if tool.name == "gm_scene_loot":
+                data = await table_loot.scene_loot(self.registry, context, arguments["scene_id"])
+            else:
+                await self.play.lead(ctx)
+                if tool.name == "gm_give_loot":
+                    data = await table_loot.give_prepared(self.registry, context, arguments["scene_id"], arguments["element_id"])
+                else:
+                    data = await table_loot.share(self.registry, context, arguments["loot_id"])
+        except PlayRefused as refusal:
+            return refusal.reason, refusal_payload(refusal.reason, rid)
+        except GMError as exc:
+            code = exc.reason or exc.code
+            return code, refusal_payload(code, rid)
+        self.play.log(ctx, tool.name, arguments, "ok")  # CM-12
         return "ok", data | {"request_id": rid}
 
     async def combat_xp(self, ctx: PlayContext, defeated: list[dict[str, Any]], reason: str | None, ended: dict[str, Any],

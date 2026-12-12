@@ -25,6 +25,9 @@ dans `rpg-table/docs/claude-gm.md`.
 | `gm_light` | `get_table_state` + `toggle_light` / `set_ambiance` | Allumer ou éteindre une lumière (carte ou pion), ambiance de la carte |
 | `gm_progression` | characters `get_campaign_progression` | XP, montée en attente et journal des attributions du groupe (XP-7) |
 | `gm_propose_milestone` | characters `award_milestone` | Jalon atteint proposé au MJ humain (validé aussitôt sans MJ humain) ; opération dérivée de la proposition (XP-4) |
+| `gm_party_inventory` | characters `get_party_inventory` | Sac commun, caisse commune, butins trouvés, journal des mouvements (butin, lot 2) |
+| `gm_scene_loot` | codex `list_prepared_elements` (kind `loot`) | Butin préparé d'une scène, MJ seul ; un objet inconnu ne montre que son nom (BU-8) |
+| `gm_give_loot`, `gm_share_loot` | characters `prepare_loot` (trouvé) / `share_loot` | MJ principal seul : donner au groupe le butin trouvé (une seule fois par campagne), le mettre en commun |
 
 Les outils d'états, de zones et de combat manquaient au CM-4 : la recette du lot 7 l'a relevé (YVE-73). Ce sont les
 outils MJ de la table, ceux du MJ IA interne, au MJ principal seul. Claude ne fournit jamais de dés (ni `dice`, ni
