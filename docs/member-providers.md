@@ -78,17 +78,19 @@ que le fournisseur est en cause, ou la partie n'a pas de chaîne pour le MJ IA i
 
 Pendant un tour, chaque appel de modèle est surveillé (`llm/client.py`, `_answer`) :
 
-1. Sans réponse après `LLM_WAITING_S` (15 s), le tour émet `provider.waiting` : la table affiche « Le narrateur reprend
+1. Sans réponse après `LLM_WAITING_S` (10 s), le tour émet `provider.waiting` : la table affiche « Le narrateur reprend
    son souffle… ».
-2. Sans réponse après `LLM_SILENCE_S` (40 s), l'appel est abandonné comme une panne passagère (`llm_unavailable`, rien
-   n'est facturé au membre).
+2. Sans réponse après `LLM_SILENCE_S` (25 s), l'appel est abandonné comme une panne passagère (`llm_unavailable`).
+   La requête est partie : elle est comptée comme un appel annulé (entrée estimée au membre, comme une annulation).
 3. Une panne passagère (`llm_unavailable`, fournisseur muet compris) a droit à **un nouvel essai** du même appel, avec les
    mêmes messages ; le tour émet `provider.retrying` (« Le narrateur cherche ses mots… »).
 4. Encore en échec : la relève habituelle ci-dessus (annoncée à la table), puis le passage de main (MJ humain).
 
 Les trames `provider.waiting` et `provider.retrying` sont publiques (`visibility: all`) et **vides** : ni fournisseur, ni
-raison, ni durée. Hors tour (préparation, architecte, relectures), personne n'écoute ces signaux et aucun appel n'est
-coupé : seul le délai du fournisseur (`LLM_TIMEOUT_S`) s'applique. Une partie jouée avec le fournisseur du serveur a le même
+raison, ni durée. Hors tour (préparation, architecte, relectures), et dans les tâches de fond lancées par un tour déjà
+terminé (médias, mémoire de campagne), personne n'écoute ces signaux et aucun appel n'est coupé : seul le délai du
+fournisseur (`LLM_TIMEOUT_S`) s'applique. Délais : deux maillons muets, essais compris, passent la main en moins de
+100 s, sous le délai d'un tour de la table (120 s par défaut). Une partie jouée avec le fournisseur du serveur a le même
 nouvel essai, sans relève : le tour finit par une trame `error`, et l'hôte choisit la suite (réessayer ou reprendre en MJ
 humain).
 
@@ -96,7 +98,9 @@ humain).
 par la table liée avec l'identité de l'hôte déléguée, comme `/suspend`). Le maillon courant est relevé tout de suite
 (raison `host`, annoncée à la table comme toute relève). Réponse `{outcome: key}` (un autre membre continue) ou
 `{outcome: human}` (plus de relève : la table a été prévenue et l'hôte a la main). 409 `relief_unavailable` sans chaîne
-de fournisseurs. Une opération rejouée rend la même réponse sans relever une seconde fois (`provider_relief_receipt`).
+de fournisseurs. Une opération rejouée rend la même réponse sans relever une seconde fois (`provider_relief_receipt`,
+sous un verrou par séance) ; si la lecture de la route vient déjà de relever un maillon devenu inutilisable, la
+demande s'arrête là (aucun membre sauté).
 
 Après un passage de main, la chaîne repart du fournisseur principal (ligne `resumed`) dès que le MJ IA interne reprend la
 partie : l'hôte le relance depuis sa console (`POST /sessions/{id}/resume`), ou la table lui confie de nouveau un tour
@@ -120,7 +124,7 @@ plateforme.
 |---|---|
 | `GM_AGENTS_HUB_URL` | active la sélection par partie (toujours présent en production) |
 | `GM_AGENTS_PROVIDER_KEY_FILE` | clé maître Fernet, fichier privé 0600 ; refusée (droits, lien) ou mal formée = démarrage refusé (`provider_key_file`) ; fichier absent = démarrage, journal `llm.member.keys_disabled`, aucune clé de membre utilisable |
-| `LLM_WAITING_S`, `LLM_SILENCE_S` | pendant un tour : signal d'attente (15 s) puis fournisseur muet (40 s), voir ME-11 ci-dessus |
+| `LLM_WAITING_S`, `LLM_SILENCE_S` | pendant un tour : signal d'attente (10 s) puis fournisseur muet (25 s), voir ME-11 ci-dessus |
 | `LLM_PROVIDER=none` | aucun fournisseur du serveur : seule une partie d'un membre appelle un modèle |
 | `GM_AGENTS_ENV=production` sans `GM_AGENTS_DEPLOYMENT=preprod` | `LLM_PROVIDER=none` **obligatoire** (sinon démarrage refusé, `server_provider_in_production`) et aucune partie sans fournisseur choisi n'appelle un modèle (FIP-3) ; `LLM_PROVIDER=fake` refusé (FIP-4) |
 

@@ -29,7 +29,7 @@ from rpg_gm_agents.model_selection import resolve_models
 from rpg_gm_agents.dice import DiceRoller
 from rpg_gm_agents.errors import BudgetExceeded, Conflict, GMError, NotFound
 from rpg_gm_agents.llm.budget import SessionBudget, SessionBudgets
-from rpg_gm_agents.llm.client import LLMClient, provider_signal
+from rpg_gm_agents.llm.client import LLMClient, TurnSignals, provider_signal
 from rpg_gm_agents.logging_utils import bind, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext, ToolRegistry
 from rpg_gm_agents.memory import SessionMemory
@@ -321,7 +321,8 @@ class TurnService:
             self._emit(turn_id, queue, counter, ev, "gm" if human and ev.event not in ("turn.started", "turn.completed") else None)
 
         # Messages d'erreur guidés, lot 1 (ME-11) : attente et nouvel essai du fournisseur, montrés à la table sans détail.
-        provider_signal.set(lambda name: emit(Event(name, {})))
+        signals = TurnSignals(lambda name: emit(Event(name, {})))
+        provider_signal.set(signals)
 
         ctx_holder: dict[str, Any] = {}
         limits_holder: dict[str, Any] = {}
@@ -402,6 +403,7 @@ class TurnService:
         except Exception as exc:  # noqa: BLE001 - jamais de détail interne vers le client
             self._safe(self._fail, emit, "internal_error", "Internal error", [], req, type(exc).__name__)
         finally:
+            signals.live = False
             self._safe(self._finish, req.session_id, turn_id, state["status"], state["intent"], state["sb"], state["budget"])
             queue.put_nowait(_DONE)  # toujours : le flux SSE se termine
             lock.release()  # toujours : la session n'est jamais bloquée

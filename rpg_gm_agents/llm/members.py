@@ -256,7 +256,9 @@ class MemberRouter:
         self.notify = notify  # annonce de relève à la table (outil MCP report_provider_relief) ; ne casse jamais un tour
         self._cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._host_locks: dict[str, asyncio.Lock] = {}  # « Passer à la relève » (relieve_on_request)
         ProviderRelief.__table__.create(engine, checkfirst=True)
+        HostReliefReceipt.__table__.create(engine, checkfirst=True)
 
     def __repr__(self) -> str:
         return "MemberRouter()"
@@ -340,26 +342,31 @@ class MemberRouter:
         """« Passer à la relève » (ME-5) : l'hôte relève tout de suite le fournisseur courant de la chaîne. Rend `key`
         (un autre membre continue), `human` (plus de relève : la table a été prévenue et passe la main, comme FIP-19),
         ou None quand la partie n'a pas de chaîne de fournisseurs (fournisseur du serveur). Rejouée : même réponse."""
-        with Session(self.engine) as s:
-            old = s.get(HostReliefReceipt, (session_id, operation_id))
-        if old is not None:
-            return old.outcome
-        try:
-            route = await self.route(session_id)
-            if route is None:
+        # Un verrou par séance, distinct de celui de `relieve` : une même demande rejouée pendant l'annonce attend son reçu.
+        async with self._host_locks.setdefault(session_id, asyncio.Lock()):
+            with Session(self.engine) as s:
+                old = s.get(HostReliefReceipt, (session_id, operation_id))
+            if old is not None:
+                return old.outcome
+            last = self.last_relief(session_id)
+            before = last.position if last is not None else 0
+            try:
+                route = await self.route(session_id)
+                if route is None:
+                    return None
+                if route.position == before:  # sinon `route` vient de relever un maillon devenu inutilisable
+                    await self.relieve(session_id, route, "host_request")
+                outcome = "key"
+            except HandedOver:
+                outcome = "human"
+            except LLMUnavailable as error:
+                if error.reason not in NO_RELIEF:
+                    raise
                 return None
-            await self.relieve(session_id, route, "host_request")
-            outcome = "key"
-        except HandedOver:
-            outcome = "human"
-        except LLMUnavailable as error:
-            if error.reason not in NO_RELIEF:
-                raise
-            return None
-        with Session(self.engine) as s:
-            s.merge(HostReliefReceipt(session_id=session_id, operation_id=operation_id, outcome=outcome))
-            s.commit()
-        return outcome
+            with Session(self.engine) as s:
+                s.merge(HostReliefReceipt(session_id=session_id, operation_id=operation_id, outcome=outcome))
+                s.commit()
+            return outcome
 
     async def _relieve(self, session_id: str, route: Route, cause: str) -> tuple[int, dict[str, Any]] | None:
         """Écrit la relève au journal et l'annonce ; rend le maillon suivant (position, élément) ou None (MJ humain)."""

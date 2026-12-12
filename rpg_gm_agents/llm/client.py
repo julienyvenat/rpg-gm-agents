@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import json
 import re
@@ -24,20 +25,41 @@ from rpg_gm_agents.llm.types import LLMProvider, LLMRequest, LLMResponse, Messag
 T = TypeVar("T", bound=BaseModel)
 ToolExecutor = Callable[[str, dict], Awaitable[str]]
 FREE = Price(0.0, 0.0)
-# Messages d'erreur guidés, lot 1 (ME-11) : le tour en cours écoute les signaux du fournisseur (`provider.waiting`,
-# `provider.retrying`) pour les montrer à la table. Hors tour (préparation, architecte…), personne n'écoute : aucun
-# signal et aucun appel coupé pour silence.
-provider_signal: ContextVar[Optional[Callable[[str], None]]] = ContextVar("provider_signal", default=None)
+
+
+@dataclass
+class TurnSignals:
+    """Messages d'erreur guidés, lot 1 (ME-11) : le tour en cours écoute les signaux du fournisseur (`provider.waiting`,
+    `provider.retrying`) pour les montrer à la table. `live` retombe à la fin du tour : les tâches de fond nées du tour
+    (médias, mémoire de campagne) héritent du contexte mais ne sont plus surveillées."""
+    emit: Callable[[str], None]
+    live: bool = True
+
+
+# Hors tour (préparation, architecte…), personne n'écoute : aucun signal et aucun appel coupé pour silence.
+provider_signal: ContextVar[Optional[TurnSignals]] = ContextVar("provider_signal", default=None)
 # Pannes passagères (réseau, fournisseur muet ou surchargé) : un nouvel essai du même appel avant toute relève.
 RETRY = ("llm_unavailable",)
 
 
-def signal(name: str) -> None:
+class ProviderSilent(LLMUnavailable):
+    """Appel abandonné après `silence_s` sans réponse : panne passagère, mais la requête est partie (facturable)."""
+
+    def __init__(self):
+        super().__init__("LLM provider silent")
+
+
+def watched() -> Optional[TurnSignals]:
     hook = provider_signal.get()
+    return hook if hook is not None and hook.live else None
+
+
+def signal(name: str) -> None:
+    hook = watched()
     if hook is None:
         return
     try:
-        hook(name)
+        hook.emit(name)
     except Exception as error:  # noqa: BLE001 - un signal perdu ne casse jamais le tour
         log_event("llm.signal_failed", logging.WARNING, signal=name, error_type=type(error).__name__)
 
@@ -213,8 +235,10 @@ class LLMClient:
         t0 = time.monotonic()
         try:
             resp = await self._answer(provider.complete(req))
-        except asyncio.CancelledError:
-            sante(call=True, slow=time.monotonic() - t0 > SLOW_S)
+        except (asyncio.CancelledError, ProviderSilent) as stopped:
+            # Annulé, ou abandonné pour silence : la requête est partie, le fournisseur a pu facturer l'entrée.
+            silent = isinstance(stopped, ProviderSilent)
+            sante(call=True, error=silent, slow=silent or time.monotonic() - t0 > SLOW_S)
             budget.record_cancelled(res)  # la requête est partie : le fournisseur a pu facturer l'entrée
             estimate = Usage(res.est_input, 0)
             billed = cost_eur(bill, estimate)
@@ -283,7 +307,7 @@ class LLMClient:
     async def _answer(self, call: Awaitable[LLMResponse]) -> LLMResponse:
         """Pendant un tour (ME-11) : un appel lent est signalé, un appel muet est abandonné (panne passagère, sans
         facturation connue) ; hors tour, l'appel garde le seul délai du fournisseur."""
-        if provider_signal.get() is None:
+        if watched() is None:
             return await call
         task = asyncio.ensure_future(call)
         try:
@@ -292,11 +316,13 @@ class LLMClient:
                 signal("provider.waiting")
                 done, _ = await asyncio.wait({task}, timeout=max(0.0, self.settings.silence_s - self.settings.waiting_s))
             if not done:
-                raise LLMUnavailable("LLM provider silent")
+                raise ProviderSilent()
             return task.result()
         finally:
             if not task.done():
                 task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task  # la requête abandonnée est close avant que la clé du membre le soit
 
     def _fallback_provider(self) -> LLMProvider:
         if self._fake is None:

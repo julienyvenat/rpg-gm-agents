@@ -9,7 +9,7 @@ import json
 import pytest
 
 from rpg_gm_agents.errors import HandedOver, LLMUnavailable
-from rpg_gm_agents.llm.client import provider_signal
+from rpg_gm_agents.llm.client import TurnSignals, provider_signal
 from rpg_gm_agents.llm.fake import FakeProvider
 from rpg_gm_agents.llm.types import Message
 from tests.support.env import Env, action_script, parse_sse
@@ -85,7 +85,7 @@ def signals_of(coro):
     seen = []
 
     async def run():
-        token = provider_signal.set(seen.append)
+        token = provider_signal.set(TurnSignals(seen.append))
         try:
             return await coro()
         finally:
@@ -196,3 +196,63 @@ def test_the_host_relief_route_is_for_the_campaign_gm_through_the_table(tmp_path
     Router.relieve_on_request = lambda self, s, o: asyncio.sleep(0, None)
     r = e.client.post(f"/api/v1/sessions/{sid}/provider-relief", json={"operation_id": op}, headers=e.h())
     assert r.status_code == 409 and r.json()["error"]["details"] == [{"code": "relief_unavailable"}]
+
+
+def test_a_silent_call_is_accounted_as_sent_and_the_end_of_the_turn_stops_the_watch():
+    engine, llm, hub, providers, table, turn, sid = setup([entry(MARC, "marc")])
+    llm.settings = dataclasses.replace(llm.settings, **QUICK)
+    records = []
+    llm.on_call = records.append
+    real = providers.factory
+    hangs = [1]
+
+    def factory(kind, key, settings, http):
+        inner = real(kind, key, settings, http)
+        call = inner.complete
+
+        async def complete(request):
+            if hangs:
+                hangs.pop()
+                await asyncio.sleep(30)
+            return await call(request)
+        inner.complete = complete
+        return inner
+    llm.router.factory = factory
+    signals = TurnSignals(lambda name: None)
+
+    async def run(live):
+        signals.live = live
+        token = provider_signal.set(signals)
+        try:
+            return await turn_of(llm, turn(), calls=1)
+        finally:
+            provider_signal.reset(token)
+    assert asyncio.run(run(True)) == ["Réponse (0001)"]
+    # La requête abandonnée est partie : comptée comme un appel annulé (entrée estimée), jamais comme gratuite.
+    cut = [r for r in records if r.failed]
+    assert len(cut) == 1 and cut[0].cost_eur > 0
+    # Tâche de fond née d'un tour fini (médias, mémoire) : plus surveillée, un appel lent n'est jamais coupé.
+    hangs.append(1)
+    llm.router.factory = real
+    slow = real
+
+    def patient(kind, key, settings, http):
+        inner = slow(kind, key, settings, http)
+        call = inner.complete
+
+        async def complete(request):
+            await asyncio.sleep(0.5)
+            return await call(request)
+        inner.complete = complete
+        return inner
+    llm.router.factory = patient
+    assert asyncio.run(run(False)) == ["Réponse (0001)"]
+
+
+def test_the_host_relief_never_skips_a_member_when_the_current_one_was_already_relieved():
+    paul = entry("user/44444444-4444-4444-8444-444444444444", "paul", "openrouter", "anthropic/claude-haiku-5.5")
+    engine, llm, hub, providers, table, turn, sid = setup([entry(MARC, "marc"),
+                                                          entry(LEA, "lea", "openrouter", "anthropic/claude-haiku-5.5"), paul])
+    hub.accepted[MARC] = False  # Marc a retiré son accord : la lecture de la route relève déjà vers Léa
+    assert asyncio.run(llm.router.relieve_on_request(sid, "op-1")) == "key"
+    assert [row.to_user for row in reliefs(engine, sid)] == [LEA]
