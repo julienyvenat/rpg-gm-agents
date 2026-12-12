@@ -29,7 +29,7 @@ from rpg_gm_agents.model_selection import resolve_models
 from rpg_gm_agents.dice import DiceRoller
 from rpg_gm_agents.errors import BudgetExceeded, Conflict, GMError, NotFound
 from rpg_gm_agents.llm.budget import SessionBudget, SessionBudgets
-from rpg_gm_agents.llm.client import LLMClient
+from rpg_gm_agents.llm.client import LLMClient, provider_signal
 from rpg_gm_agents.logging_utils import bind, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext, ToolRegistry
 from rpg_gm_agents.memory import SessionMemory
@@ -319,6 +319,9 @@ class TurnService:
         def emit(ev: Event) -> None:
             # mode MJ humain : tout le contenu du tour est réservé au MJ (propositions à relire avant partage)
             self._emit(turn_id, queue, counter, ev, "gm" if human and ev.event not in ("turn.started", "turn.completed") else None)
+
+        # Messages d'erreur guidés, lot 1 (ME-11) : attente et nouvel essai du fournisseur, montrés à la table sans détail.
+        provider_signal.set(lambda name: emit(Event(name, {})))
 
         ctx_holder: dict[str, Any] = {}
         limits_holder: dict[str, Any] = {}

@@ -5,7 +5,9 @@ import asyncio
 import functools
 import json
 import re
+import logging
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional, Type, TypeVar
 
@@ -22,6 +24,22 @@ from rpg_gm_agents.llm.types import LLMProvider, LLMRequest, LLMResponse, Messag
 T = TypeVar("T", bound=BaseModel)
 ToolExecutor = Callable[[str, dict], Awaitable[str]]
 FREE = Price(0.0, 0.0)
+# Messages d'erreur guidés, lot 1 (ME-11) : le tour en cours écoute les signaux du fournisseur (`provider.waiting`,
+# `provider.retrying`) pour les montrer à la table. Hors tour (préparation, architecte…), personne n'écoute : aucun
+# signal et aucun appel coupé pour silence.
+provider_signal: ContextVar[Optional[Callable[[str], None]]] = ContextVar("provider_signal", default=None)
+# Pannes passagères (réseau, fournisseur muet ou surchargé) : un nouvel essai du même appel avant toute relève.
+RETRY = ("llm_unavailable",)
+
+
+def signal(name: str) -> None:
+    hook = provider_signal.get()
+    if hook is None:
+        return
+    try:
+        hook(name)
+    except Exception as error:  # noqa: BLE001 - un signal perdu ne casse jamais le tour
+        log_event("llm.signal_failed", logging.WARNING, signal=name, error_type=type(error).__name__)
 
 
 def estimate_input_tokens(messages: list[Message], tools: list[ToolSpec], schema: dict | None) -> int:
@@ -120,11 +138,17 @@ class LLMClient:
         fixed = route is not None
         if not fixed:
             route = None if fallback or demo or self.router is None else await self.router.route(budget.session.session_id)
+        retried = False
         while True:
             try:
                 return await self._attempt(route, role, messages, budget, tools=tools, response_model=response_model,
                                            max_tokens=max_tokens, temperature=temperature, fallback=fallback)
             except LLMUnavailable as error:
+                if not retried and error.reason in RETRY and not isinstance(error, HandedOver):
+                    # ME-11 : fournisseur muet ou en panne passagère : un nouvel essai, annoncé, avant la relève.
+                    retried = True
+                    signal("provider.retrying")
+                    continue
                 if route is None or fixed or isinstance(error, HandedOver) or error.reason in NO_RELIEF:
                     raise
                 # Relève (lot 4, FIP-17) : le même appel, avec le même état, part au maillon suivant de la chaîne de
@@ -188,7 +212,7 @@ class LLMClient:
                          max_tokens=res.max_tokens, response_schema=schema)
         t0 = time.monotonic()
         try:
-            resp = await provider.complete(req)
+            resp = await self._answer(provider.complete(req))
         except asyncio.CancelledError:
             sante(call=True, slow=time.monotonic() - t0 > SLOW_S)
             budget.record_cancelled(res)  # la requête est partie : le fournisseur a pu facturer l'entrée
@@ -255,6 +279,24 @@ class LLMClient:
         if budget.authorize:
             await budget.authorize()
         return resp
+
+    async def _answer(self, call: Awaitable[LLMResponse]) -> LLMResponse:
+        """Pendant un tour (ME-11) : un appel lent est signalé, un appel muet est abandonné (panne passagère, sans
+        facturation connue) ; hors tour, l'appel garde le seul délai du fournisseur."""
+        if provider_signal.get() is None:
+            return await call
+        task = asyncio.ensure_future(call)
+        try:
+            done, _ = await asyncio.wait({task}, timeout=self.settings.waiting_s)
+            if not done:
+                signal("provider.waiting")
+                done, _ = await asyncio.wait({task}, timeout=max(0.0, self.settings.silence_s - self.settings.waiting_s))
+            if not done:
+                raise LLMUnavailable("LLM provider silent")
+            return task.result()
+        finally:
+            if not task.done():
+                task.cancel()
 
     def _fallback_provider(self) -> LLMProvider:
         if self._fake is None:

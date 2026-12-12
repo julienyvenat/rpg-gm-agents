@@ -107,6 +107,7 @@ garanti :
 | `effect.applied` / `effect.rejected` | `effect_id`, `receipt` du MCP characters (+ `at_zero_hp` et `concentration_dc` pour des dégâts) ou `code` (`version_conflict`, `slot_unavailable`, `prerequisite_failed`, `state_not_initialized`…) |
 | `narration` | `text` (un seul événement final en v1 ; le flux `narration.delta` est reporté), `lang`, `visibility` |
 | `media.requested` (journal du tour, ajouté APRÈS `turn.completed`) | `job_id`, `kind` (`image`/`speech`), `status`. Le directeur de scène tourne en tâche de fond une fois le tour terminé : il n'est jamais attendu et n'apparaît donc pas dans le flux SSE ; il se relit par `GET /sessions/{id}/turns/{turn_id}` et `GET /sessions/{id}/media[/{job_id}]` (relai de `get_job`, état final mémorisé, fichier chez rpg-media). `media.failed` (`kind`, `code`, `job_id` si le job a été créé ; visibilité `gm`) sinon, y compris quand rpg-media refuse le job EN DIFFÉRÉ (suivi en tâche de fond, voir `docs/media-policy.md`) |
+| `provider.waiting`, `provider.retrying` | aucun champ (visibilité `all`) : un appel de modèle tarde, puis un nouvel essai part après un fournisseur muet ou en panne passagère (Messages d'erreur guidés, ME-11, voir `docs/member-providers.md`) |
 | `turn.completed` | `turn_id`, `usage` (jetons, coût estimé), `duration_ms` |
 | `error` | enveloppe d'erreur commune (§6) ; le flux se termine |
 

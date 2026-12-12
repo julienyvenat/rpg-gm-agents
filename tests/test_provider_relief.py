@@ -238,9 +238,10 @@ def test_the_relief_takes_over_with_the_same_game_state():
                                                           entry(LEA, "lea", "openrouter", "anthropic/claude-haiku-5.5")])
     providers.fail[KEYS[MARC]] = "llm_unavailable"
     asyncio.run(turn_of(llm, turn(), calls=1))
-    (marc, refused), (lea, relieved) = providers.calls
+    # Panne passagère : un nouvel essai avec la même clé (Messages d'erreur guidés, ME-11), puis la relève.
+    (marc, refused), (again, _), (lea, relieved) = providers.calls
     # FIP-20 : mêmes consignes, même mémoire et même contexte transmis au fournisseur suivant.
-    assert (marc, lea) == (KEYS[MARC], KEYS[LEA]) and refused.messages == relieved.messages
+    assert (marc, again, lea) == (KEYS[MARC], KEYS[MARC], KEYS[LEA]) and refused.messages == relieved.messages
     assert table.reports[0][1]["reason"] == "provider_error"
 
 

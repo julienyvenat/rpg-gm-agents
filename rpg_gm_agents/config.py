@@ -97,6 +97,10 @@ class Settings:
     limits: Limits = field(default_factory=Limits)
     env: str = "dev"
     timeout_s: float = 60.0
+    # Messages d'erreur guidés, lot 1 (ME-11) : pendant un tour, un appel sans réponse après `waiting_s` est signalé
+    # (« Le narrateur reprend son souffle… ») ; après `silence_s`, le fournisseur est muet : nouvel essai, puis relève.
+    waiting_s: float = 15.0
+    silence_s: float = 40.0
     base_urls: Mapping[str, str] = field(default_factory=dict)
     free_only: bool = False
     model_choices: tuple[tuple[str, str], ...] = ()  # administrator-reviewed tools + JSON compatible free models
@@ -373,6 +377,7 @@ class Settings:
             api_keys={p: e[f"{p.upper()}_API_KEY"] for p in KEYED_PROVIDERS if e.get(f"{p.upper()}_API_KEY")},
             prices=prices, limits=limits, env=env,
             timeout_s=float(e.get("LLM_TIMEOUT_S", "60")),
+            waiting_s=float(e.get("LLM_WAITING_S", "15")), silence_s=float(e.get("LLM_SILENCE_S", "40")),
             base_urls={p: e[f"{p.upper()}_BASE_URL"] for p in KEYED_PROVIDERS if e.get(f"{p.upper()}_BASE_URL")},
         )
         settings.validate_free_only()

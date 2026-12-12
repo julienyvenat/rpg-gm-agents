@@ -54,7 +54,8 @@ SELECTION_CACHE_S = 15.0
 # Raison de relève (journal de l'hôte, annonce) d'après le refus d'un appel ; tout autre refus du fournisseur (réseau,
 # limite d'usage, réponse inexploitable) est une erreur du fournisseur (« provider_error »).
 RELIEF = {"provider_session_cap": "cap", "provider_month_cap": "cap", "ai_provider_not_accepted": "withdrawn",
-          "ai_provider_key_missing": "key_refused", "provider_keys_disabled": "key_refused", "llm_rejected": "key_refused"}
+          "ai_provider_key_missing": "key_refused", "provider_keys_disabled": "key_refused", "llm_rejected": "key_refused",
+          "host_request": "host"}
 # Refus sans relève : le hub injoignable ne dit rien du fournisseur (la chaîne est inconnue), une partie sans choix de
 # l'hôte ou jouée par la passerelle n'a pas de chaîne pour le MJ IA interne.
 NO_RELIEF = ("ai_provider_hub_unavailable", "no_ai_provider", "ai_provider_subscription")
@@ -68,7 +69,7 @@ class ProviderRelief(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     session_id: str = Field(index=True, foreign_key="game_session.id")
     at: datetime = Field(default_factory=utcnow)
-    reason: str  # cap | withdrawn | key_refused | provider_error | resumed
+    reason: str  # cap | withdrawn | key_refused | provider_error | host | resumed
     cause: str = ""  # raison technique d'origine (journal de l'hôte)
     from_user: Optional[str] = None
     from_name: Optional[str] = None
@@ -88,6 +89,14 @@ class ProviderRelief(SQLModel, table=True):
                                           "provider": getattr(self, prefix + "_mode"),
                                           "model": getattr(self, prefix + "_model"),
                                           "model_name": getattr(self, prefix + "_model_name")}
+
+
+class HostReliefReceipt(SQLModel, table=True):
+    """Relève demandée par l'hôte (Messages d'erreur guidés, lot 1, ME-5) : une opération n'est appliquée qu'une fois."""
+    __tablename__ = "provider_relief_receipt"
+    session_id: str = Field(foreign_key="game_session.id", primary_key=True)
+    operation_id: str = Field(primary_key=True)
+    outcome: str  # key | human
 
 
 def relief_reason(cause: str) -> str:
@@ -326,6 +335,31 @@ class MemberRouter:
         item = following[1]
         return Route(route.hub_session, str(item["user_id"]), str(item["mode"]), str(item.get("model") or ""),
                      following[0])
+
+    async def relieve_on_request(self, session_id: str, operation_id: str) -> str | None:
+        """« Passer à la relève » (ME-5) : l'hôte relève tout de suite le fournisseur courant de la chaîne. Rend `key`
+        (un autre membre continue), `human` (plus de relève : la table a été prévenue et passe la main, comme FIP-19),
+        ou None quand la partie n'a pas de chaîne de fournisseurs (fournisseur du serveur). Rejouée : même réponse."""
+        with Session(self.engine) as s:
+            old = s.get(HostReliefReceipt, (session_id, operation_id))
+        if old is not None:
+            return old.outcome
+        try:
+            route = await self.route(session_id)
+            if route is None:
+                return None
+            await self.relieve(session_id, route, "host_request")
+            outcome = "key"
+        except HandedOver:
+            outcome = "human"
+        except LLMUnavailable as error:
+            if error.reason not in NO_RELIEF:
+                raise
+            return None
+        with Session(self.engine) as s:
+            s.merge(HostReliefReceipt(session_id=session_id, operation_id=operation_id, outcome=outcome))
+            s.commit()
+        return outcome
 
     async def _relieve(self, session_id: str, route: Route, cause: str) -> tuple[int, dict[str, Any]] | None:
         """Écrit la relève au journal et l'annonce ; rend le maillon suivant (position, élément) ou None (MJ humain)."""

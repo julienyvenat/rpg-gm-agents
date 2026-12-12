@@ -321,7 +321,8 @@ def test_placebo_note_for_prompt_variants_in_fake_mode_and_failed_calls_are_coun
     c = LLMClient(FakeProvider([LLMUnavailable()]), Settings(provider="fake"))
     with pytest.raises(LLMUnavailable):
         asyncio.run(c.complete("router", [Message("user", "x")], SessionBudget(Settings(provider="fake").limits).open_turn()))
-    assert len(c.failures) == 1 and c.failures[0][0] == "router"
+    # Panne passagère : le nouvel essai automatique (ME-11) compte aussi comme appel échoué.
+    assert [role for role, _ in c.failures] == ["router", "router"]
 
 
 def test_cli_rejects_a_bad_variants_file_without_a_traceback(tmp_path, capsys):

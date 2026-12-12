@@ -457,6 +457,25 @@ def build_router(svc: Services) -> APIRouter:
     async def resume_session(session_id: str, body: SuspensionBody, p: P):
         return await suspension(session_id, body, p, False)
 
+    @r.post("/sessions/{session_id}/provider-relief")
+    async def host_provider_relief(session_id: str, body: SuspensionBody, p: P):
+        """« Passer à la relève » (Messages d'erreur guidés, lot 1, ME-5) : l'hôte relève le fournisseur courant de la
+        partie, par la table liée (identité déléguée) ou directement ; même garde que la suspension. 409
+        `relief_unavailable` sans chaîne de fournisseurs (partie jouée avec le fournisseur du serveur)."""
+        p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
+        g = load(session_id)
+        if svc.table.linked(session_id):
+            await delegated(g, p, body.subject_sub, need_gm=True)
+        else:
+            if body.subject_sub is not None:
+                raise Forbidden('Delegation requires the table identity')
+            await require_member(p, g.campaign_ref, svc.membership, need_gm=True)
+        router = getattr(svc.llm, "router", None)
+        outcome = await router.relieve_on_request(session_id, str(body.operation_id)) if router is not None else None
+        if outcome is None:
+            raise Conflict("No provider relief for this game", reason="relief_unavailable")
+        return {"outcome": outcome}
+
     @r.post("/sessions/{session_id}/close", response_model=SessionOut)
     async def close_session(session_id: str, p: P):
         p.require_scope("gm-agents:run" if svc.table.linked(session_id) else "gm-agents:turn")
