@@ -241,7 +241,7 @@ def test_a_provider_refusal_after_a_response_settles_its_billed_cost():
     engine, llm, hub, member, server, turn, _ = setup(member=Member(network))
     with pytest.raises(LLMUnavailable):
         say(llm, turn())
-    assert list(hub.settled.values()) == [0.0]
+    assert list(hub.settled.values()) == [0.0, 0.0]  # panne passagère : un nouvel essai (ME-11), rien de facturé
 
 
 def test_a_claude_api_key_gets_a_client_of_its_own_closed_after_the_call():

@@ -196,3 +196,26 @@ def test_free_spacing_survives_slow_authorization(monkeypatch):
             await client.complete('router', [], budget)
     asyncio.run(exercise())
     assert starts[1]-starts[0] >= 3.1-1e-9
+
+
+def test_free_transient_retry_waits_retry_after_and_is_announced_once(monkeypatch):
+    """ME-11 en mode gratuit : la panne HTTP n'est réessayée qu'une fois, après `Retry-After`, et le tour l'annonce."""
+    from rpg_gm_agents.llm.budget import SessionBudget
+    from rpg_gm_agents.llm.client import TurnSignals, provider_signal
+    bodies, waits, signals = [], [], []
+    def handler(request):
+        bodies.append(1)
+        if len(bodies) == 1:
+            return httpx.Response(502, headers={'Retry-After':'5'})
+        return httpx.Response(200,json={'choices':[{'message':{'content':'ok'}}],
+                                       'usage':{'prompt_tokens':1,'completion_tokens':1,'cost':0}})
+    async def wait(delay):
+        waits.append(delay)
+    monkeypatch.setattr('rpg_gm_agents.llm.client.asyncio.sleep',wait)
+    provider = make_provider(SETTINGS,http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    client = make_client(SETTINGS,provider=provider)
+    async def run():
+        provider_signal.set(TurnSignals(emit=signals.append))
+        return await client.complete('router',REQUEST.messages,SessionBudget(SETTINGS.limits).open_turn())
+    assert asyncio.run(run()).content == 'ok'
+    assert len(bodies) == 2 and 5 in waits and signals == ['provider.retrying']
