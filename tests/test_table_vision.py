@@ -30,8 +30,11 @@ VISION = {'walls': True, 'ambiance': 'night', 'characters': [
 def test_the_narrator_learns_what_each_character_perceives():
     facts = vision_facts(VISION, 'fr')
     assert 'Lyra (light dim) sees Gobelin' in facts and 'makes out 1 unclear shape(s) (never name them)' in facts
-    assert 'knows 1 door(s) (closed)' in facts and 'Perceived by no character' in facts and 'Chef orque' in facts
-    assert 'Ombre rôdeuse' not in facts.split('Perceived by no character')[0]  # a silhouette is never named to the narrator's players
+    assert 'knows 1 door(s) (closed)' in facts and '1 creature(s) on the map are perceived by no character' in facts
+    assert 'Chef orque' not in facts and 'Ombre rôdeuse' not in facts  # unseen or a silhouette: never named
+    unknown = {**VISION, 'characters': [{**VISION['characters'][0], 'creatures': [
+        {'token_id': 'token/l', 'name': {'fr': 'Liche'}, 'perception': 'seen', 'identified': False}]}]}
+    assert 'Liche' not in vision_facts(unknown, 'fr') and 'makes out 1 unclear shape' in vision_facts(unknown, 'fr')
     assert vision_facts({'walls': False, 'characters': []}) == '' and vision_facts(None) == '' and vision_facts({'walls': True}) == ''
 
 
@@ -52,6 +55,17 @@ def test_the_review_asks_whether_an_unperceived_creature_is_shown_as_seen():
     question = stage2_messages('x', [Problem('npc_unseen', 'npc/orc-chef', 'Chef orque')])[1].content
     assert 'no character can see Chef orque clearly' in question and 'Hearing a sound' in QUESTION['npc_unseen']
     assert 'clearly' in Problem('npc_unseen', 'npc/orc-chef', 'Chef orque').reason()
+
+
+def test_a_seen_but_unidentified_creature_counts_as_unseen_for_the_review():
+    known = Known()
+    vision = {'walls': True, 'characters': [], 'creatures': [
+        {'token_id': 'token/l', 'source_ref': 'codex:npc/liche', 'name': {'fr': 'Liche'}, 'perceived': 'seen', 'identified': False}]}
+
+    async def read():
+        return vision
+    asyncio.run(TurnReviewer(engine=None, registry=None, llm=None)._from_vision('s', 'fr', known, read))
+    assert known.unseen == {'npc/liche'}
 
 
 def test_without_walls_or_vision_nothing_is_checked():

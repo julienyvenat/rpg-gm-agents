@@ -149,8 +149,8 @@ durées écoulées dans les outils et les faits de scène, modèle scripté qui 
 
 Le MJ IA connaît toute la carte mais ne raconte que ce que perçoivent les personnages (MV-29). Sur une carte avec murs,
 le contexte de scène du narrateur et de l'arbitre reçoit la vision de chaque personnage (`get_party_vision` de la
-table) : lumière, créatures vues, silhouettes comptées sans nom, portes connues, et les créatures que personne ne perçoit
-(à ne jamais décrire). La relecture des narrations (garde-fous, `docs/table-safety.md`) demande à l'étage 2 si une
+table) : lumière, créatures vues et identifiées, silhouettes (ou créatures vues non identifiées) comptées sans nom,
+portes connues, et le nombre de créatures que personne ne perçoit, jamais leurs noms (à ne jamais décrire). La relecture des narrations (garde-fous, `docs/table-safety.md`) demande à l'étage 2 si une
 créature qu'aucun personnage ne voit nettement est montrée comme vue (`npc_unseen`) ; l'entendre ou deviner une
 silhouette reste permis. Carte sans murs : rien ne change.
 

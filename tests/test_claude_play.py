@@ -311,5 +311,8 @@ def test_claude_reads_the_party_vision_and_handles_doors_lights_and_ambiance(pla
         "wall_id": "gate", "door": "locked", "expected_version": 3}
     assert called(table, "use_door")[0]["token_id"] == HERO and called(table, "use_door")[0]["method"] == "pick"
     assert called(table, "toggle_light")[0]["on"] is False and called(table, "set_ambiance")[0]["ambiance"] == "night"
-    failed, body = rpc.call("gm_door", campaign_ref=MINE, wall_id="gate")  # rien à changer
+    for args in ({"wall_id": "gate"}, {"wall_id": "gate", "token_id": HERO, "door": "open"}):  # rien, ou deux intentions
+        failed, body = rpc.call("gm_door", campaign_ref=MINE, **args)
+        assert failed and body["error"]["code"] == "validation_error"
+    failed, body = rpc.call("gm_light", campaign_ref=MINE, light_id="brazier")  # sans on : refusé, jamais éteint
     assert failed and body["error"]["code"] == "validation_error"

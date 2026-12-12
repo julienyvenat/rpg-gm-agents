@@ -318,7 +318,8 @@ class TurnReviewer:
                 continue
             ref = ref.removeprefix("codex:")
             known.names.setdefault(ref, display_name(creature.get("name"), lang) or ref)
-            (seen if creature.get("perceived") == "seen" else hidden).add(ref)
+            clear = creature.get("perceived") == "seen" and creature.get("identified", True) is not False
+            (seen if clear else hidden).add(ref)  # vu mais pas identifié : une silhouette pour les joueurs
         known.unseen |= hidden - seen  # plusieurs jetons d'un même PNJ : un seul vu suffit
         known.sources.append("vision")
 

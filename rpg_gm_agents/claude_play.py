@@ -337,6 +337,8 @@ class ClaudeTable:
         """Porte (lot 5) : ouvrir, fermer, verrouiller, révéler une porte secrète (update_door), ou l'ouvrir au nom d'un
         personnage adjacent, crocheter ou forcer (use_door : jet du moteur, difficulté cachée)."""
         if args.get("token_id"):
+            if "door" in args or "discovered" in args:  # deux intentions : refusé plutôt qu'une moitié ignorée
+                raise PlayRefused("validation_error")
             body = {"wall_id": args["wall_id"], "token_id": str(args["token_id"]).removeprefix("token/")}
             body |= {"method": args["method"]} if args.get("method") else {}
             return await self.command(ctx, "use_door", body, versioned=True)
@@ -349,7 +351,9 @@ class ClaudeTable:
         """Lumières (lot 4) : allumer ou éteindre (light_id de la carte, token_id d'un porteur), ou l'ambiance."""
         if "ambiance" in args:
             return await self.command(ctx, "set_ambiance", {"ambiance": args["ambiance"]}, versioned=True)
-        body = {"on": bool(args.get("on"))}
+        if not isinstance(args.get("on"), bool):
+            raise PlayRefused("validation_error")
+        body = {"on": args["on"]}
         if args.get("light_id"):
             body["light_id"] = args["light_id"]
         elif args.get("token_id"):

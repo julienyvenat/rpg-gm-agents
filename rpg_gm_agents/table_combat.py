@@ -139,8 +139,10 @@ def vision_facts(vision: dict | None, lang: str = 'en') -> str:
         if not isinstance(character, dict):
             continue
         creatures = [c for c in character.get('creatures') or [] if isinstance(c, dict)][:20]
-        seen = [display_name(c.get('name'), lang)[:60] for c in creatures if c.get('perception') == 'seen']
-        spotted = sum(1 for c in creatures if c.get('perception') == 'spotted')
+        # A creature seen but not identified (CB-DA-4) is, for the players, an unknown shape: never named either.
+        clear = [c for c in creatures if c.get('perception') == 'seen' and c.get('identified', True) is not False]
+        seen = [display_name(c.get('name'), lang)[:60] for c in clear]
+        spotted = len(creatures) - len(clear)
         doors = [str(d.get('door')) for d in character.get('doors') or [] if isinstance(d, dict)][:10]
         text = f"{display_name(character.get('name'), lang)[:60]} (light {str(character.get('light'))[:10]}) sees " + (
             ", ".join(seen) if seen else "no creature")
@@ -149,11 +151,11 @@ def vision_facts(vision: dict | None, lang: str = 'en') -> str:
         if doors:
             text += f", knows {len(doors)} door(s) ({', '.join(doors)})"
         parts.append(text)
-    unseen = sorted({display_name(c.get('name'), lang)[:60] for c in vision.get('creatures') or []
-                     if isinstance(c, dict) and c.get('perceived') is None})[:20]
+    # Counted, never named: hidden creatures stay out of the narrator's context (as in scene_facts).
+    unseen = sum(1 for c in vision.get('creatures') or [] if isinstance(c, dict) and c.get('perceived') is None)
     facts = "Vision (narrate only what the characters perceive): " + "; ".join(parts) + "." if parts else ""
     if unseen:
-        facts += " Perceived by no character (never describe them nor what they do): " + "; ".join(unseen) + "."
+        facts += f" {unseen} creature(s) on the map are perceived by no character: never describe them nor what they do."
     return facts.strip()
 
 
