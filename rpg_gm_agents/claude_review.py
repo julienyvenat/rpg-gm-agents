@@ -85,7 +85,8 @@ class GatewayReview:
             except Exception:  # noqa: BLE001 - scènes illisibles : présence non vérifiée, le reste l'est
                 overview = None
             return await self.reviewer.known(call, overview, partial,
-                                             snapshot=lambda: read("get_table_state", {"session_id": session}))
+                                             snapshot=lambda: read("get_table_state", {"session_id": session}),
+                                             vision=lambda: read("get_party_vision", {"session_id": session}))
         return Facts(self._spawn(run()), partial)
 
     async def key(self, session: str) -> Route | str | None:

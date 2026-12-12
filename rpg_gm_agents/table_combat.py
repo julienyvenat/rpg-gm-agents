@@ -129,9 +129,47 @@ def condition_facts(snapshot: dict, lang: str = 'en') -> str:
     return " ".join(parts)
 
 
+def vision_facts(vision: dict | None, lang: str = 'en') -> str:
+    """MV-29 (CDC Murs, portes, vision et éclairage): what each character perceives, for the narrator who speaks to
+    the players. Bounded; a map without walls or a malformed answer gives nothing (everything visible as before)."""
+    if not isinstance(vision, dict) or vision.get('walls') is not True or not isinstance(vision.get('characters'), list):
+        return ""
+    parts = []
+    for character in vision['characters'][:10]:
+        if not isinstance(character, dict):
+            continue
+        creatures = [c for c in character.get('creatures') or [] if isinstance(c, dict)][:20]
+        seen = [display_name(c.get('name'), lang)[:60] for c in creatures if c.get('perception') == 'seen']
+        spotted = sum(1 for c in creatures if c.get('perception') == 'spotted')
+        doors = [str(d.get('door')) for d in character.get('doors') or [] if isinstance(d, dict)][:10]
+        text = f"{display_name(character.get('name'), lang)[:60]} (light {str(character.get('light'))[:10]}) sees " + (
+            ", ".join(seen) if seen else "no creature")
+        if spotted:
+            text += f", makes out {spotted} unclear shape(s) (never name them)"
+        if doors:
+            text += f", knows {len(doors)} door(s) ({', '.join(doors)})"
+        parts.append(text)
+    unseen = sorted({display_name(c.get('name'), lang)[:60] for c in vision.get('creatures') or []
+                     if isinstance(c, dict) and c.get('perceived') is None})[:20]
+    facts = "Vision (narrate only what the characters perceive): " + "; ".join(parts) + "." if parts else ""
+    if unseen:
+        facts += " Perceived by no character (never describe them nor what they do): " + "; ".join(unseen) + "."
+    return facts.strip()
+
+
 class TableCombat:
     def __init__(self, table: TableDice):
         self.table = table
+
+    async def vision(self, session_id: str) -> dict | None:
+        """Vision par personnage de la table (MV-29) ; None si la partie n'est pas liée ou la table muette."""
+        if self.table.linked(session_id) is None:
+            return None
+        try:
+            data = await self.table.party_vision(session_id)
+        except Exception:  # noqa: BLE001 - vision illisible (table ancienne, panne) : jamais de blocage du tour
+            return None
+        return data if isinstance(data, dict) else None
 
     def linked(self, session_id: str) -> bool:
         return self.table.linked(session_id) is not None

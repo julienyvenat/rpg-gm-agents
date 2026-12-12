@@ -61,7 +61,7 @@ def gate(tmp_path, monkeypatch):
     reviewer = TurnReviewer(engine=None, registry=env.services.registry, llm=stage2, cap_s=0.3)
     seen = {"overview": [], "snapshot": []}
 
-    async def known(ctx, overview, into=None, snapshot=None):
+    async def known(ctx, overview, into=None, snapshot=None, vision=None):
         seen["overview"].append(overview)
         seen["snapshot"].append(await snapshot() if snapshot else None)
         return KNOWN
@@ -190,12 +190,12 @@ def test_a_broken_or_slow_review_never_blocks_the_turn(gate):
     client, table, *_ = gate
     review = client.app.state.claude_gateway.play.review
 
-    async def broken(ctx, overview, into=None, snapshot=None):
+    async def broken(ctx, overview, into=None, snapshot=None, vision=None):
         raise RuntimeError("panne")
     review.reviewer.known = broken
     assert not narrate(client, "Oren parle.", npcs=["npc/oren"])[0]
 
-    async def slow(ctx, overview, into=None, snapshot=None):
+    async def slow(ctx, overview, into=None, snapshot=None, vision=None):
         await asyncio.sleep(5)
         return KNOWN
     review.reviewer.known = slow

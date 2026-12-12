@@ -32,7 +32,8 @@ WAIT_DEFAULT_S = 50  # sous les ~60 s d'un appel d'outil côté client MCP ; la 
 SESSION_CACHE_S = 10.0
 MODES = ("narration", "exploration", "combat")
 READ_TOOLS = frozenset({"claude_find_sessions", "claude_wait_for_event", "claude_current_state", "claude_session_summary",
-                        "get_table_state", "list_hidden_rolls", "claude_log_tool", "get_prepared_scenes"})
+                        "get_table_state", "list_hidden_rolls", "claude_log_tool", "get_prepared_scenes",
+                        "get_party_vision"})
 HINTS = {  # consignes rendues à Claude avec les refus de la table (codes stables)
     "hidden_difficulty_cited": "Ne citez jamais une difficulté (DD, seuil, nombre à battre) : narrez seulement l'issue.",
     "ai_gm_suspended": "L'hôte a suspendu le MJ IA ou repris la main : n'écrivez rien, rappelez gm_wait_for_event.",
@@ -328,6 +329,35 @@ class ClaudeTable:
         return await self.command(ctx, "reveal_zone", {"zone_id": args["zone_id"], "reason": args.get("reason", "revealed")},
                                   versioned=False)
 
+    async def party_vision(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        """MV-29 : ce que perçoit chaque personnage sur la carte (lumière, créatures vues ou en silhouette, portes)."""
+        return await self.call("get_party_vision", {"session_id": await self.session(ctx)})
+
+    async def door(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        """Porte (lot 5) : ouvrir, fermer, verrouiller, révéler une porte secrète (update_door), ou l'ouvrir au nom d'un
+        personnage adjacent, crocheter ou forcer (use_door : jet du moteur, difficulté cachée)."""
+        if args.get("token_id"):
+            body = {"wall_id": args["wall_id"], "token_id": str(args["token_id"]).removeprefix("token/")}
+            body |= {"method": args["method"]} if args.get("method") else {}
+            return await self.command(ctx, "use_door", body, versioned=True)
+        body = {"wall_id": args["wall_id"]} | {k: args[k] for k in ("door", "discovered") if k in args}
+        if len(body) == 1:
+            raise PlayRefused("validation_error")
+        return await self.command(ctx, "update_door", body, versioned=True)
+
+    async def light(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        """Lumières (lot 4) : allumer ou éteindre (light_id de la carte, token_id d'un porteur), ou l'ambiance."""
+        if "ambiance" in args:
+            return await self.command(ctx, "set_ambiance", {"ambiance": args["ambiance"]}, versioned=True)
+        body = {"on": bool(args.get("on"))}
+        if args.get("light_id"):
+            body["light_id"] = args["light_id"]
+        elif args.get("token_id"):
+            body["token_id"] = str(args["token_id"]).removeprefix("token/")
+        else:
+            raise PlayRefused("validation_error")
+        return await self.command(ctx, "toggle_light", body, versioned=True)
+
     async def combat(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         """Combat lu sur la table avant chaque commande, comme le mode : démarrer sans combat en cours, finir le tour du pion
         actif (from_token_id), terminer un combat en cours ; sinon rien n'est envoyé (applied=false). L'opération vient de
@@ -394,6 +424,9 @@ HANDLERS: dict[str, Handler] = {
     "gm_end_zone": ClaudeTable.end_zone,
     "gm_reveal_zone": ClaudeTable.reveal_zone,
     "gm_combat": ClaudeTable.combat,
+    "gm_party_vision": ClaudeTable.party_vision,
+    "gm_door": ClaudeTable.door,
+    "gm_light": ClaudeTable.light,
 }
 
 

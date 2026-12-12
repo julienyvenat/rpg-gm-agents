@@ -18,7 +18,7 @@ SESSION = "6f0e7e1e-2f6c-4a8e-9a43-9d8f5d1c0001"
 GINA, ANA = "rpgca_" + "G" * 43, "rpgca_" + "P" * 43
 PC = "characters:character/11111111-1111-4111-8111-111111111111"
 TABLE_WRITES = {"pose_condition", "remove_condition", "place_zone", "apply_zone", "end_zone", "reveal_zone", "start_combat",
-                "next_turn", "end_combat"}
+                "next_turn", "end_combat", "update_door", "use_door", "toggle_light", "set_ambiance"}
 GOBLIN = "7b0e7e1e-2f6c-4a8e-9a43-9d8f5d1c0002"
 HERO = "8c0e7e1e-2f6c-4a8e-9a43-9d8f5d1c0003"
 FIGHT = (  # un combat court mené par le Claude principal (CDC §14, critère 2), dans l'ordre
@@ -293,3 +293,23 @@ def test_turns_follow_one_another_and_a_replayed_combat_command_is_never_applied
     sent = [tool for tool, _, _ in table.calls if tool in ("start_combat", "next_turn", "end_combat")]
     assert sent == ["start_combat", "next_turn", "next_turn", "end_combat", "start_combat"]
     assert len({args["operation_id"] for tool, args, _ in table.calls if tool in ("start_combat", "next_turn", "end_combat")}) == 5
+
+
+def test_claude_reads_the_party_vision_and_handles_doors_lights_and_ambiance(play):
+    """CDC Murs, portes, vision et éclairage, lot 8 (MV-29) : la vision par personnage, puis les portes et les lumières par
+    les mêmes outils MCP que le MJ humain, à la version lue de la table."""
+    client, table = play
+    rpc = Rpc(client, GINA)
+    failed, _ = rpc.call("gm_party_vision", campaign_ref=MINE)
+    assert not failed and called(table, "get_party_vision") == [{"session_id": SESSION}]
+    for tool, args in (("gm_door", {"wall_id": "gate", "door": "locked"}),
+                       ("gm_door", {"wall_id": "gate", "token_id": "token/" + HERO, "method": "pick"}),
+                       ("gm_light", {"light_id": "brazier", "on": False}), ("gm_light", {"ambiance": "night"})):
+        failed, body = rpc.call(tool, campaign_ref=MINE, **args)
+        assert not failed, (tool, body)
+    assert {k: called(table, "update_door")[0][k] for k in ("wall_id", "door", "expected_version")} == {
+        "wall_id": "gate", "door": "locked", "expected_version": 3}
+    assert called(table, "use_door")[0]["token_id"] == HERO and called(table, "use_door")[0]["method"] == "pick"
+    assert called(table, "toggle_light")[0]["on"] is False and called(table, "set_ambiance")[0]["ambiance"] == "night"
+    failed, body = rpc.call("gm_door", campaign_ref=MINE, wall_id="gate")  # rien à changer
+    assert failed and body["error"]["code"] == "validation_error"

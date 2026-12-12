@@ -145,6 +145,26 @@ modèle ne décide d'aucun effet.
 Vérification : `tests/test_table_conditions.py` (pose et retrait une seule fois par tour, refus en consultation,
 durées écoulées dans les outils et les faits de scène, modèle scripté qui retire un état échu).
 
+## Vision, portes et lumières (CDC Murs, portes, vision et éclairage, lot 8)
+
+Le MJ IA connaît toute la carte mais ne raconte que ce que perçoivent les personnages (MV-29). Sur une carte avec murs,
+le contexte de scène du narrateur et de l'arbitre reçoit la vision de chaque personnage (`get_party_vision` de la
+table) : lumière, créatures vues, silhouettes comptées sans nom, portes connues, et les créatures que personne ne perçoit
+(à ne jamais décrire). La relecture des narrations (garde-fous, `docs/table-safety.md`) demande à l'étage 2 si une
+créature qu'aucun personnage ne voit nettement est montrée comme vue (`npc_unseen`) ; l'entendre ou deviner une
+silhouette reste permis. Carte sans murs : rien ne change.
+
+| Outil local | Rôles | Outil de la table | Effet |
+| --- | --- | --- | --- |
+| `party_vision` | arbitre, narrateur | `get_party_vision` | Vision par personnage (lecture, `table:read`) |
+| `update_door` | narrateur | `update_door` | Ouvre, ferme, verrouille une porte, révèle une porte secrète trouvée (`discovered`) |
+| `use_door` | arbitre, narrateur | `use_door` | Un personnage ouvre ou ferme une porte adjacente ; verrouillée : `method` `pick` ou `force`, jet de rpg-rules à difficulté cachée (refus `door_locked` sans méthode) |
+| `toggle_light` | narrateur | `toggle_light` | Allume ou éteint une lumière de la carte (`light_id`) ou portée (`token_id`) |
+| `set_ambiance` | narrateur | `set_ambiance` | Ambiance : `clock`, `day`, `dusk`, `night`, `underground`, `null` |
+
+Commandes versionnées, `operation_id` dérivé du tour et de la demande : un tour rejoué n'agit qu'une fois. En
+consultation d'un MJ humain (vue MJ), seule la lecture est permise (`vision_change_not_allowed`).
+
 ## Zones d'effet (CDC Zones d'effet, lot 6)
 
 Source : CDC « Zones d'effet » v1.0, ZE-18. Le MJ IA place les zones des monstres et des pièges, lit les créatures

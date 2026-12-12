@@ -483,10 +483,15 @@ class TurnService:
     async def _scene_context(self, req) -> str:
         if self.combat is None or req.mode != 'ai_gm':
             return ""
-        from rpg_gm_agents.table_combat import scene_facts
+        from rpg_gm_agents.table_combat import scene_facts, vision_facts
         # Projection retains only public names and the combat round, never the
         # raw GM snapshot, hidden combatants, identifiers or arbitrary metadata.
-        return scene_facts(await self.combat.snapshot(req.session_id), req.lang)
+        # On a map with walls, what each character perceives (MV-29): the narrator tells only that.
+        reads = [self.combat.snapshot(req.session_id)]
+        if hasattr(self.combat, 'vision'):
+            reads.append(self.combat.vision(req.session_id))
+        snapshot, vision = (*await asyncio.gather(*reads), None)[:2]
+        return " ".join(filter(None, [scene_facts(snapshot, req.lang), vision_facts(vision, req.lang)]))
 
     async def _scenario(self, req):
         """Scène en cours, scènes prévues et retour au scénario dû (PS-16), avec l'id du scénario et la vue de la table

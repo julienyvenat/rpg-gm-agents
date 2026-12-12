@@ -358,6 +358,24 @@ def _fight() -> list[GatewayTool]:
                      "token_ids": {"type": "array", "items": _TOKEN, "minItems": 1, "maxItems": 200},
                      "from_token_id": _TOKEN, "defeated": _DEFEATED,
                      "reason": {"type": "string", "minLength": 1, "maxLength": 300}}, ("action",)),
+        GatewayTool("gm_party_vision", "gm", f"{GM} Ce que perçoit chaque personnage sur une carte avec murs (MV-29) : sa lumière "
+                    "(bright, dim, darkness), les créatures qu'il voit (seen) ou ne distingue qu'en silhouette (spotted), les "
+                    "portes qu'il connaît ; puis chaque créature avec la meilleure perception du groupe (perceived null : "
+                    "personne ne la perçoit). Ne narrez que ce que les personnages perçoivent : jamais une créature non perçue, "
+                    "jamais le nom d'une silhouette ; la relecture le vérifie. walls=false : carte sans murs, tout est visible.", {}),
+        GatewayTool("gm_door", "gm", f"{LEAD} Porte (wall_id, de gm_current_state ou de la carte) : door open, closed ou locked ; "
+                    "discovered=true révèle une porte secrète trouvée (ensuite porte normale). Avec token_id : le personnage "
+                    "adjacent l'ouvre ou la ferme ; verrouillée, method pick (crocheter) ou force (forcer) : rpg-rules résout, la "
+                    "table tire le dé, la difficulté reste cachée (ne la dites jamais).",
+                    {"wall_id": {"type": "string", "pattern": r"^[a-z0-9][a-z0-9-]{0,39}$"},
+                     "door": {"type": "string", "enum": ["open", "closed", "locked"]}, "discovered": {"type": "boolean"},
+                     "token_id": _TOKEN, "method": {"type": "string", "enum": ["pick", "force"]}}, ("wall_id",)),
+        GatewayTool("gm_light", "gm", f"{LEAD} Lumières : on=true/false avec light_id (lumière de la carte) ou token_id (pion qui "
+                    "porte la lumière) ; ou ambiance de la carte : clock (suit l'horloge de jeu), day, dusk, night, "
+                    "underground, null (éclairage désactivé, tout est éclairé).",
+                    {"on": {"type": "boolean"}, "light_id": {"type": "string", "pattern": r"^[a-z0-9][a-z0-9-]{0,39}$"},
+                     "token_id": _TOKEN,
+                     "ambiance": {"type": ["string", "null"], "enum": ["clock", "day", "dusk", "night", "underground", None]}}),
     ]
 TOOLS: tuple[GatewayTool, ...] = (
     *_lore("gm_", "gm", GM), *_rules("gm_", "gm", GM),
