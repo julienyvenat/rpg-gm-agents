@@ -379,6 +379,22 @@ CATALOG: tuple[ToolDef, ...] = (
             {"campaign": "characters_campaign_id", "lang": "lang"}),
     ToolDef("get_campaign_progression", "characters", "characters:read", "Read party XP, pending level-ups and award journal.",
             _obj({}), (ENGINE, "claude_gm"), {"campaign": "characters_campaign_id", "lang": "lang"}),
+    # Butin, lot 2 (BU-8, BU-9) : butin préparé de la scène (codex, vue MJ) et inventaire du groupe (rpg-characters), lus
+    # et écrits par le code des outils de butin (table_loot) ; campagne injectée, jamais choisie par le modèle.
+    ToolDef("list_loot_elements", "codex", "codex:read", "List the prepared loot of a scene (GM view).",
+            _obj({"owner_id": _S, "kind": {"type": "string", "enum": ["loot"]},
+                  "status": {"type": "string", "enum": ["ready"]}, **_PAGE}, ["owner_id", "kind"]),
+            (ENGINE,), _CODEX_WRITE_INJECT, remote="list_prepared_elements"),
+    ToolDef("get_party_inventory", "characters", "characters:read", "Read the party inventory, purse, loot and journal.",
+            _obj({}), (ENGINE, "claude_gm"), {"campaign": "characters_campaign_id", "lang": "lang"}),
+    ToolDef("prepare_loot", "characters", "characters:state", "Put a loot into the party inventory (found or prepared).",
+            _obj({"operation_id": _S, "title": _S, "status": {"type": "string", "enum": ["prepared", "found"]},
+                  "items": {"type": "array", "maxItems": 100, "items": {"type": "object"}},
+                  "coins": {"type": "object"}, "source_ref": _S}, ["operation_id", "title"]),
+            (ENGINE,), {"campaign": "characters_campaign_id", "lang": "lang"}),
+    ToolDef("share_party_loot", "characters", "characters:state", "Share a found loot into the shared bag and purse.",
+            _obj({"loot": _S, "operation_id": _S}, ["loot", "operation_id"]),
+            (ENGINE,), {"campaign": "characters_campaign_id", "lang": "lang"}, remote="share_loot"),
     # IA de mémoire (lot 1) : relevé idempotent par clé stable ; une entrée corrigée par le MJ n'est jamais réécrite.
     ToolDef("record_memory", "hub", "hub:append", "Record a campaign memory observation.",
             _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), _HUB_INJECT, gm_only=True),

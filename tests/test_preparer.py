@@ -96,11 +96,13 @@ class FakeCodex:
             act = get(scene["data"].get("act_id"))
             result.update(scene=scene, location=get(scene["data"].get("location_id")),
                           npcs=[get(n) for n in scene["data"].get("npc_ids", []) if get(n)], act=act,
+                          encounters=[e for e in self.entities.values() if e["type"] == "encounter"
+                                      and e["data"].get("scene_id") == owner_id],
                           scenario=get(act["data"].get("scenario_id")) if act else None)
         return result
 
     def store(self, owner_id, submit):
-        allowed = ("narration", "image", "music", "npc_line", "waiting_text") if owner_id != U else ("waiting_text",)
+        allowed = ("narration", "image", "music", "npc_line", "waiting_text", "loot") if owner_id != U else ("waiting_text",)
         report = {"owner_id": owner_id, "written": [], "unchanged": [], "skipped_corrected": [], "retired": [], "pending": False}
         for value in submit["elements"]:
             assert value["kind"] in allowed and value["source_hash"] and len(value["source_hash"]) == 64
@@ -183,7 +185,7 @@ def test_saved_scene_produces_its_five_elements_and_the_universe_stock():
     report = run(services(provider, codex))
     assert report["counts"] == {"prepared": 2} and codex.pending() == []
     scene = codex.scene_elements()
-    assert {kind for kind, _ in scene} == {"narration", "image", "music", "npc_line", "waiting_text"}
+    assert {kind for kind, _ in scene} == {"narration", "image", "music", "npc_line", "waiting_text", "loot"}
     assert sorted(key for kind, key in scene if kind == "npc_line") == ["npc/ivo#1", "npc/ivo#2", "npc/mara#1", "npc/mara#2"]
     assert sorted(key for kind, key in scene if kind == "waiting_text") == ["1", "2", "3"]
     assert "Quai des brumes" in scene[("narration", "main")]["text"]["fr"] and scene[("narration", "main")]["status"] == "ready"
@@ -230,7 +232,7 @@ def test_a_change_reprepares_only_the_touched_elements():
     assert run(svc)["results"][0]["generated"] == ["narration"]
     codex.edit("location/dock", body="Un quai neuf, éclairé de lanternes rouges.")
     report = run(svc)
-    assert report["results"][0]["generated"] == ["narration", "image", "music", "npc:npc/mara", "waiting"]
+    assert report["results"][0]["generated"] == ["narration", "image", "music", "npc:npc/mara", "loot:location/dock", "waiting"]
 
 
 def test_a_hand_corrected_element_is_never_regenerated():
@@ -245,7 +247,7 @@ def test_a_hand_corrected_element_is_never_regenerated():
     requested = json.loads(prompt.split("<requested>")[1].split("</requested>")[0])
     # PS-6 : la narration corrigée n'est même pas demandée au modèle ; seuls les deux textes d'attente non corrigés le sont
     assert "narration" not in requested and requested["waiting_texts"] == 2
-    assert report["results"][0]["generated"] == ["image", "music", "npc:npc/mara", "npc:npc/ivo", "waiting"]
+    assert report["results"][0]["generated"] == ["image", "music", "npc:npc/mara", "npc:npc/ivo", "loot:location/dock", "waiting"]
     assert report["results"][0]["skipped_corrected"] == []
     scene = codex.scene_elements()
     assert scene[("narration", "main")]["text"] == {"fr": "Texte écrit par la créatrice."}
@@ -374,3 +376,34 @@ def test_creator_treatments_reprepare_every_part_of_the_scene_and_reach_the_mode
     prompt = material_prompt(material([{"theme": "torture", "treatment": "removed"}]), todo)
     assert '<treatments>[{"theme": "torture", "treatment": "removed"}]</treatments>' in prompt
     assert "<treatments>" not in material_prompt(material(), todo)
+
+
+def test_preparation_proposes_the_loot_of_each_encounter_and_of_the_place():
+    """Butin, lot 2 (BU-8) : butin de chaque rencontre de la scène et de son lieu, proposé par l'IA, corrigé par le
+    créateur (jamais réécrit) ; une rencontre modifiée ne reprépare que son butin."""
+    codex, provider = FakeCodex(), ReactiveFakeProvider()
+    codex.entities["encounter/ambush"] = entity("encounter/ambush", "Embuscade", "Des pillards cachés sous le quai.",
+                                                scene_id="scene/dock", position=0,
+                                                creatures=[{"rules_ref": {"ref": "rules:monster/bandit"}, "count": 3}])
+    svc = services(provider, codex)
+    run(svc)
+    scene = codex.scene_elements()
+    ambush, place = scene[("loot", "encounter/ambush")], scene[("loot", "location/dock")]
+    assert ambush["status"] == "ready" and ambush["position"] == 0 and place["position"] == 1
+    assert ambush["data"]["title"] == {"fr": "Butin : Embuscade"} and ambush["data"]["coins"] == {"gp": 3}
+    assert ambush["data"]["items"][1] == {"name": {"fr": "Fiole trouble"}, "quantity": 1, "identified": False}
+    assert "weight_lb" not in json.dumps(ambush["data"]) and "price" not in json.dumps(ambush["data"])  # jamais inventés
+    prompt = next(r.messages[-1].content for r in provider.requests if "<scene>" in r.messages[-1].content)
+    assert "Des pillards cachés sous le quai." in prompt.split("<encounters>")[1]
+    # La créatrice corrige le butin du lieu ; la rencontre change : seul son butin est redemandé.
+    codex.elements[("scene/dock", "loot", "location/dock")].update(corrected=True)
+    codex.edit("encounter/ambush", body="Deux pillards blessés.")
+    codex.save("scene/dock")  # le codex remet la scène en file quand une de ses rencontres change
+    report = run(svc)
+    assert report["results"][0]["generated"] == ["loot:encounter/ambush"]
+    wanted = json.loads(provider.requests[-1].messages[-1].content.split("<requested>")[1].split("</requested>")[0])
+    assert wanted["loot"] == [{"source": "encounter/ambush"}]
+    # Rencontre supprimée : son butin est retiré (non corrigé).
+    del codex.entities["encounter/ambush"]
+    codex.save("scene/dock")
+    assert ("scene/dock", "loot", "encounter/ambush") in run(svc)["results"][0]["retired"]

@@ -98,7 +98,7 @@ def test_scene_media_are_requested_then_attached_without_creator_action():
     # narration + 4 répliques (2 PNJ) en voix, une image, une ambiance ; jamais les textes d'attente
     assert kinds == ["generate_image", "generate_sound"] + ["generate_speech"] * 5
     elements = scene(codex)
-    assert all(e["status"] == "in_progress" and e["media"]["job"] for (k, _), e in elements.items() if k != "waiting_text")
+    assert all(e["status"] == "in_progress" and e["media"]["job"] for (k, _), e in elements.items() if k not in ("waiting_text", "loot"))
     narration = next(body for tool, body, _ in media.submitted if tool == "generate_speech"
                      and body["speech"]["text"] == elements[("narration", "main")]["text"]["fr"])
     assert narration["speech"]["format"] == "wav" and narration["provider"] == "default" and narration["speech"]["lang"] == "fr"
@@ -113,7 +113,7 @@ def test_scene_media_are_requested_then_attached_without_creator_action():
     assert len(provider.requests) == calls  # aucun nouvel appel au modèle pour attacher les médias
     elements = scene(codex)
     for (kind, _), element in elements.items():
-        if kind != "waiting_text":
+        if kind not in ("waiting_text", "loot"):  # ni les textes d'attente ni le butin n'ont de média
             assert element["status"] == "ready" and element["media"]["assets"], (kind, element)
     # §13 Banques de sons : l'ambiance vient d'une banque, avec source et licence enregistrées
     music = elements[("music", "main")]

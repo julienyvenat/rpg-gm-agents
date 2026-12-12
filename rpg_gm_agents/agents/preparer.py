@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,7 +35,8 @@ LANG_NAME = {"fr": "French", "en": "English"}
 # Champs `data` du codex lus par type : les mêmes servent au prompt et aux empreintes (une entrée du prompt qui change
 # reprépare donc toujours sa partie). Les issues d'une scène (dénouements) ne sont jamais envoyées : rien à révéler.
 FIELDS = {"scenario": ("premise", "summary"), "act": ("objective",), "scene": ("objective",), "location": ("terrain",),
-          "npc": ("role", "appearance")}
+          "npc": ("role", "appearance"), "encounter": ("creatures", "context")}
+CURRENCY = re.compile(r"^[a-z]{2,8}$")
 
 SYSTEM = """You prepare, before the game, the predictable content of one tabletop RPG scene so that the game master only
 has to trigger it at the table. The world, scenario, act, scene, location and present NPCs are given as DATA between
@@ -53,6 +55,11 @@ Fill ONLY the parts listed in <requested>; leave the others null or empty.
 - treatments (only when given): the creator's choices for sensitive themes of this scenario. A theme marked "removed"
   is absent from everything you write; a theme marked "veil" may exist in the story but is never described nor shown
   (no detail, no image of it: allude to it at most, then move on).
+- loot: for each requested source (an encounter id or the location id), what the characters can find there: a title
+  and how to find it (discovery), in {lang_name}; a few items fitting the creatures, the place and the world (name and
+  one short description each, quantity; unknown=true for a mysterious or magic item whose nature is not obvious), and
+  coins by currency (cp, sp, ep, gp, pp). Keep it modest and consistent with a fair game; for a place with nothing
+  worth taking, give no item and no coin. Never reveal in the discovery anything players should not learn yet.
 - sensitive_themes: only when <requested> lists theme ids: the ids, among those listed, of the sensitive themes that this
   scenario or scene clearly features (shown or central to the plot, not merely conceivable); an empty list when none.
 The content is reviewed by the creator; it stays hidden from players until played."""
@@ -69,6 +76,21 @@ class NpcLines(BaseModel):
     lines: list[str] = Field(default_factory=list, max_length=10)
 
 
+class LootItemProposal(BaseModel):
+    name: str = Field(max_length=200)
+    description: str | None = Field(default=None, max_length=1000)
+    quantity: int = Field(default=1, ge=1, le=1000)
+    unknown: bool = False
+
+
+class LootProposal(BaseModel):
+    source: str = Field(max_length=200)  # encounter/<slug> ou location/<slug>, repris de <requested>
+    title: str | None = Field(default=None, max_length=200)
+    discovery: str | None = Field(default=None, max_length=1000)
+    items: list[LootItemProposal] = Field(default_factory=list, max_length=20)
+    coins: dict[str, int] = Field(default_factory=dict, max_length=5)
+
+
 class ScenePreparation(BaseModel):
     narration: str | None = Field(default=None, max_length=4000)
     image_prompt: str | None = Field(default=None, max_length=1000)
@@ -77,6 +99,7 @@ class ScenePreparation(BaseModel):
     npc_lines: list[NpcLines] = Field(default_factory=list, max_length=20)
     waiting_texts: list[str] = Field(default_factory=list, max_length=20)
     sensitive_themes: list[str] = Field(default_factory=list, max_length=20)
+    loot: list[LootProposal] = Field(default_factory=list, max_length=20)
 
 
 @dataclass
@@ -145,6 +168,16 @@ def plan(material: dict[str, Any], lang: str) -> list[Part]:
         parts.append(Part(f"npc:{npc_id}", "npc_line", [(f"{npc_id}#{i}", i - 1, npc_id) for i in range(1, NPC_LINES + 1)],
                           fingerprint("npc_line", lang, {"npc": _text(npc, *FIELDS["npc"]), "world": world,
                                                          "scene": moment, "location": place})))
+    # Butin, lot 2 (BU-8) : celui de chaque rencontre de la scène et celui de son lieu (coffre, cache), proposés ici,
+    # corrigés par le créateur dans le Studio. Chaque partie ne dépend que de sa rencontre (ou du lieu), de la scène et
+    # du monde.
+    for position, encounter in enumerate(material.get("encounters") or []):
+        parts.append(Part(f"loot:{encounter['id']}", "loot", [(encounter["id"], position, None)],
+                          fingerprint("loot", lang, {"encounter": _text(encounter, *FIELDS["encounter"]), "scene": moment,
+                                                     "location": place, "world": world})))
+    if place:
+        parts.append(Part(f"loot:{place['id']}", "loot", [(place["id"], len(material.get("encounters") or []), None)],
+                          fingerprint("loot", lang, {"scene": moment, "location": place, "world": world})))
     parts.append(Part("waiting", "waiting_text", [(str(i), i - 1, None) for i in range(1, SCENE_WAITING + 1)],
                       fingerprint("waiting_text", lang, {"scene": moment, "location": place, "world": world})))
     return parts
@@ -186,6 +219,8 @@ def requested(todo: list[Part]) -> dict[str, Any]:
             out["image_prompt"] = True
         elif part.kind == "npc_line":
             out.setdefault("npc_lines", []).append({"npc_id": part.keys[0][2], "count": len(part.todo)})
+        elif part.kind == "loot":
+            out.setdefault("loot", []).append({"source": part.keys[0][0]})
         else:
             out["waiting_texts"] = len(part.todo)
     return out
@@ -219,6 +254,10 @@ def material_prompt(material: dict[str, Any], todo: list[Part]) -> str:
                    _block("location", _text(material.get("location"), *FIELDS["location"]))]
         if treatments(material):
             blocks.append(_block("treatments", treatments(material)))
+        wanted_encounters = {part.keys[0][0] for part in todo if part.kind == "loot"}
+        if any(e.get("id") in wanted_encounters for e in material.get("encounters") or []):
+            blocks.append(_block("encounters", [_text(e, *FIELDS["encounter"]) for e in material.get("encounters") or []
+                                                if e.get("id") in wanted_encounters]))
         if wanted_npcs:
             blocks.append(_block("npcs", [_text(npc, *FIELDS["npc"]) for npc in material.get("npcs") or []
                                           if npc.get("id") in wanted_npcs]))
@@ -244,6 +283,27 @@ def error_element(part: Part, key: tuple[str, int, str | None], code: str, exist
             "source_hash": previous.get("source_hash") or part.source_hash}
 
 
+def loot_data(proposal: LootProposal | None, lang: str) -> dict[str, Any] | None:
+    """Butin proposé → données du codex (élément `loot`). Sans titre, rien : l'élément passe « à revoir ». Les objets sont
+    nommés, sans poids ni prix inventés : le créateur leur donne une référence du SRD (poids et prix du moteur de règles)."""
+    title = _clean(proposal.title) if proposal else None
+    if title is None:
+        return None
+    items = []
+    for item in proposal.items:
+        name = _clean(item.name)
+        if name:
+            value = {"name": {lang: name}, "quantity": item.quantity, "identified": not item.unknown}
+            if _clean(item.description):
+                value["description"] = {lang: _clean(item.description)}
+            items.append(value)
+    data = {"title": {lang: title}, "items": items,
+            "coins": {k: v for k, v in proposal.coins.items() if CURRENCY.match(k) and isinstance(v, int) and 0 <= v <= 1_000_000}}
+    if _clean(proposal.discovery):
+        data["discovery"] = {lang: _clean(proposal.discovery)}
+    return data
+
+
 def elements_from(output: ScenePreparation, todo: list[Part], lang: str, existing: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Éléments à enregistrer pour les parties demandées ; une sortie manquante devient un élément « à revoir »."""
     out: list[dict[str, Any]] = []
@@ -260,7 +320,10 @@ def elements_from(output: ScenePreparation, todo: list[Part], lang: str, existin
             texts = []
         for index, key in enumerate(part.todo):
             base = {"kind": part.kind, "key": key[0], "position": key[1], "npc_id": key[2], "source_hash": part.source_hash}
-            if part.name == "image":
+            if part.kind == "loot":
+                data = loot_data(next((p for p in output.loot if p.source == key[0]), None), lang)
+                element = {**base, "data": data, "status": "ready"} if data else None
+            elif part.name == "image":
                 prompt = _clean(output.image_prompt)
                 element = {**base, "data": {"prompt": prompt, "prompt_lang": "en"}, "status": "in_progress"} if prompt else None
             elif part.name == "music":

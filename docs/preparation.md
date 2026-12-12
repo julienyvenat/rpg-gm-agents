@@ -18,10 +18,17 @@ mémoire de campagne (lot 5, voir `campaign-memory.md`).
 
 | Rattachement | Éléments (clé) |
 | --- | --- |
-| Scène | `narration` (`main`), `image` (`main`, prompt anglais), `music` (`main` : humeur + requête de banque de sons), `npc_line` (`<pnj>#1`, `<pnj>#2` par PNJ présent), `waiting_text` (`1` à `3`) |
+| Scène | `narration` (`main`), `image` (`main`, prompt anglais), `music` (`main` : humeur + requête de banque de sons), `npc_line` (`<pnj>#1`, `<pnj>#2` par PNJ présent), `waiting_text` (`1` à `3`), `loot` (`encounter/<slug>` par rencontre de la scène, `location/<slug>` pour son lieu) |
 | Univers | `waiting_text` (`1` à `8`), stock de secours (PS-7) |
 
-Narration, répliques et textes d'attente sont `ready`. Image et musique restent `in_progress` jusqu'à leur fichier de
+Narration, répliques, textes d'attente et butin sont `ready`.
+
+**Butin** (CDC Butin, lot 2 : BU-8) : pour chaque rencontre de la scène (lue dans `encounters` du matériau) et pour son
+lieu, le modèle propose un titre, comment le trouver, quelques objets nommés (un objet mystérieux est marqué inconnu) et
+des pièces. Aucun poids ni prix n'est inventé : le créateur donne une référence du SRD dans le Studio, et le moteur de
+règles fournit alors poids et prix. Un lieu sans butin a un butin vide. Chaque butin ne dépend que de sa rencontre (ou
+du lieu), de la scène et du monde : modifier une rencontre ne redemande que son butin ; un butin corrigé n'est jamais
+réécrit. Image et musique restent `in_progress` jusqu'à leur fichier de
 rpg-media (voir « Médias » ci-dessous).
 
 ## Médias (lot 2)
@@ -118,6 +125,23 @@ Outils locaux du narrateur (vue joueurs seulement ; une consultation du MJ humai
 | `return_to_scenario` | `set_off_script` (faux), puis `launch_prepared_scene` | après le récit d'un événement qui ramène au scénario (PS-16) |
 
 Les écritures portent `table:state table:write` et une opération dérivée du tour et de la demande : un tour relancé ne
-diffuse rien deux fois. La consigne du narrateur lui demande de déclencher le contenu préparé plutôt que de le
+diffuse rien deux fois.
+
+### Butin (CDC Butin, lot 2 : BU-8, BU-9)
+
+Code : `rpg_gm_agents/table_loot.py`. Tests : `tests/test_table_loot.py`, `tests/test_claude_loot.py`. Outils locaux du
+narrateur, en partie seulement (vue joueurs ; une consultation du MJ humain ne donne rien) :
+
+| Outil | Appels | Rôle |
+|---|---|---|
+| `list_scene_loot` | codex `list_prepared_elements` (kind `loot`, vue MJ), characters `get_party_inventory` | butin de la scène (en cours par défaut), comment le trouver, déjà donné ou non ; un objet inconnu ne montre que son nom, jamais ses propriétés ni sa référence |
+| `give_prepared_loot` | characters `prepare_loot` (`status: found`, `source_ref: codex:prepared/…`) | les joueurs trouvent le butin : il entre dans l'inventaire du groupe, visible de tous, au journal |
+| `improvise_loot` | table `improvise_loot`, puis characters `prepare_loot` | butin inventé : noté dans la version de la campagne (BU-9), puis donné |
+| `share_loot` | characters `share_loot` | objets au sac commun, pièces à la caisse commune |
+
+L'opération d'un don dérive de la campagne et de l'élément du codex : un butin n'est donné qu'une fois, même après une
+coupure, un tour relancé ou une correction du créateur entre deux dons (`already_given`). Le MJ IA n'a que la lecture sur
+le codex de la campagne : le butin improvisé y est écrit par la table. Si la table ou le codex ne répondent pas, le
+butin est donné quand même, sans trace codex (`traced: false`) : le tour n'est jamais bloqué. La consigne du narrateur lui demande de déclencher le contenu préparé plutôt que de le
 réinventer, et de ramener les joueurs quand `return_to_scenario` est présent. Le faux fournisseur réactif le fait :
 il appelle `return_to_scenario` une fois, puis narre l'événement du retour.
