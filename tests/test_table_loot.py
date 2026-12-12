@@ -55,13 +55,15 @@ class FakeInventory:
 class FakeLootTable(FakeSceneTable):
     def __init__(self, *, down=False):
         super().__init__()
-        self.down = down
+        # True : toujours en panne ; un entier n : les n premiers appels échouent (coupure)
+        self.failures = float('inf') if down is True else int(down)
 
     async def call(self, tool, arguments, *, token, request_id):
         if tool != 'improvise_loot':
             return await super().call(tool, arguments, token=token, request_id=request_id)
         self.calls.append((tool, dict(arguments)))
-        if self.down:
+        if self.failures > 0:
+            self.failures -= 1
             return ToolResult(False, {'error': {'code': 'service_unavailable'}}, 'service_unavailable')
         receipt = self.scene_receipts.setdefault(arguments['operation_id'], {
             'operation_id': arguments['operation_id'], 'scene_id': 'scene/dock',
@@ -186,3 +188,14 @@ def test_loot_is_given_in_the_language_of_the_game(lang, title):
     world, inventory, _, _, ctx = loot_world()
     call(world, 'give_prepared_loot', {'element_id': AMBUSH['id']}, CallContext(**{**ctx.__dict__, 'lang': lang}))
     assert inventory.loots[0]['title'] == title
+
+
+def test_a_cut_then_a_retry_of_improvised_loot_never_gives_it_twice():
+    """La table tombe au premier envoi (le butin est donné sans trace), puis répond au renvoi du même tour : le groupe
+    n'a toujours qu'un butin (CDC : une coupure ne duplique jamais un objet)."""
+    world, inventory, backend, _, ctx = loot_world(down=1)
+    args = {'title': 'Bourse', 'items': [{'name': 'Bague'}]}
+    first = call(world, 'improvise_loot', args, ctx)
+    assert first.data['applied'] and not first.data['traced']
+    again = call(world, 'improvise_loot', args, ctx)
+    assert len(inventory.loots) == 1 and again.data == {'applied': False, 'reason': 'already_given', 'traced': True}

@@ -23,7 +23,7 @@ from rpg_gm_agents.errors import GMError, UpstreamUnavailable, ValidationFailed
 SCENE = re.compile(r'^scene/[a-z0-9]+(?:[_-][a-z0-9]+)*$')
 ELEMENT = re.compile(r'^prepared/[a-z0-9]+(?:[_-][a-z0-9]+)*$')
 LOOT = re.compile(r'^loot/([0-9a-f-]{36})$')
-MAX_LOOT = 30
+MAX_LOOT = 50  # plafond d'une page du codex
 
 
 def pick(value, lang):
@@ -56,6 +56,16 @@ def summary(element, lang):
     return {'id': element.get('id'), 'source': element.get('key'), 'title': pick(data.get('title'), lang),
             'discovery': pick(data.get('discovery'), lang), 'items': items, 'coins': data.get('coins') or {},
             'improvised': bool(element.get('improvised'))}
+
+
+def unknown_hidden(value):
+    """Propriétés et référence des objets inconnus retirées, à toute profondeur (inventaire lu en vue MJ pour un modèle)."""
+    if isinstance(value, list):
+        return [unknown_hidden(child) for child in value]
+    if not isinstance(value, dict):
+        return value
+    hidden = ('properties', 'ref', 'price') if value.get('identified') is False else ()
+    return {key: unknown_hidden(child) for key, child in value.items() if key not in hidden}
 
 
 def for_characters(data, lang):
@@ -133,15 +143,20 @@ async def give_prepared(registry, ctx, scene_id, element_id):
         raise
 
 
-async def give_improvised(registry, ctx, args, trace, fallback_op):
-    """`trace(body)` note le butin dans la version de la campagne (table) et rend l'élément du codex."""
+async def give_improvised(registry, ctx, args, trace, op):
+    """`trace(body)` note le butin dans la version de la campagne (table) et rend l'élément du codex. `op` ne dépend que
+    de la demande (jamais de l'issue de la trace) : une trace qui échoue puis réussit au renvoi ne donne pas deux fois."""
     loot = {'title': args['title'][:200], 'items': args.get('items') or [], 'coins': args.get('coins') or {}}
     try:
         element_id = (await trace(loot | {'discovery': args.get('discovery', ''), 'lang': ctx.lang})).get('element_id')
     except (GMError, UpstreamUnavailable):
         element_id = None  # table ou codex indisponibles : le butin est donné quand même, sans trace codex
-    op = operation(str(ctx.campaign_ref), element_id) if element_id else fallback_op
-    result = await give(registry, ctx, loot, 'codex:' + element_id if element_id else None, op)
+    try:
+        result = await give(registry, ctx, loot, 'codex:' + element_id if element_id else None, op)
+    except GMError as error:
+        if error.reason in ('operation_conflict', 'conflict'):  # déjà donné au premier envoi (trace alors absente)
+            return {'applied': False, 'reason': 'already_given', 'traced': bool(element_id)}
+        raise
     return result | {'traced': bool(element_id)}
 
 

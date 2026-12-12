@@ -37,6 +37,7 @@ def test_the_claude_gm_reads_gives_once_and_shares_the_scene_loot(play):
     assert len(inventory.loots) == 1  # réponse perdue puis rejouée : donné une fois
     failed, inventory_view = rpc.call("gm_party_inventory", campaign_ref=MINE)
     assert not failed and inventory_view["loots"][0]["id"] == given["loot_id"]
+    assert "POTION_SECRETE" not in json.dumps(inventory_view)  # objet inconnu : propriétés jamais lues par le membre
     failed, shared = rpc.call("gm_share_loot", campaign_ref=MINE, loot_id=given["loot_id"])
     assert not failed and shared["applied"] and len(inventory.shared) == 1
     assert rpc.call("gm_give_loot", campaign_ref=MINE, scene_id="scène", element_id=AMBUSH["id"])[0]  # validation

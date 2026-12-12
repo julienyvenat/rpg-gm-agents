@@ -634,6 +634,10 @@ class ClaudeGateway:
                 code = res.error_code or "upstream_error"
                 return error(code, rid)
             data = res.data if view == "gm" else (scrub_for_players(res.data) or {})
+            if tool.registry_tool == "get_party_inventory":
+                # Butin (BU-12) : le compte du membre lit les résultats d'outils ; un objet inconnu y garde ses secrets.
+                from rpg_gm_agents.table_loot import unknown_hidden
+                data = unknown_hidden(data)
             if tool.registry_tool == "get_table_limits":
                 # Le Claude MJ tourne dans le compte d'un membre (souvent l'hôte), qui lit ses résultats d'outils : les
                 # thèmes seulement, jamais les limites écrites par un joueur (GF-3).
