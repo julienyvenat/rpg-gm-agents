@@ -201,6 +201,7 @@ def build_router(svc: Services) -> APIRouter:
                 '/api/v1/sessions/{session_id}/turns/{turn_id}/rewind',
                 '/api/v1/sessions/{session_id}/roster','/api/v1/sessions/{session_id}/roster/sync',
                 '/api/v1/sessions/{session_id}/suspend','/api/v1/sessions/{session_id}/resume',
+                '/api/v1/sessions/{session_id}/provider-relief',
                 '/api/v1/sessions/{session_id}/memory','/api/v1/sessions/{session_id}/memory/scene-end',
                 '/api/v1/sessions/{session_id}/recap','/api/v1/campaigns/{campaign_id}/recap',
                 '/api/v1/hub-sessions/{hub_session_id}/memory/scene-end',

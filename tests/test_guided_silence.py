@@ -5,6 +5,7 @@ aussi demander la relève d'un clic (`POST /sessions/{id}/provider-relief`). Auc
 import asyncio
 import dataclasses
 import json
+import uuid
 
 import pytest
 
@@ -196,6 +197,46 @@ def test_the_host_relief_route_is_for_the_campaign_gm_through_the_table(tmp_path
     Router.relieve_on_request = lambda self, s, o: asyncio.sleep(0, None)
     r = e.client.post(f"/api/v1/sessions/{sid}/provider-relief", json={"operation_id": op}, headers=e.h())
     assert r.status_code == 409 and r.json()["error"]["details"] == [{"code": "relief_unavailable"}]
+
+
+def test_the_linked_table_relays_the_host_relief_with_its_service_identity(tmp_path):
+    """« Passer à la relève » de la console : la table liée appelle la route avec son jeton de service et l'identité
+    déléguée de l'hôte (recette YVE-207 : la route manquait aux routes ouvertes à la table, 403)."""
+    from sqlmodel import Session
+    from rpg_gm_agents.table_bridge import Authority
+    from rpg_gm_agents.table_dice import TableLink
+    from tests.support.env import CAMPAIGN
+
+    class Router:
+        asked = []
+
+        async def relieve_on_request(self, session_id, operation_id):
+            self.asked.append((session_id, operation_id))
+            return "human"
+
+        async def reset(self, session_id):
+            pass
+    e = Env(tmp_path)
+    e.services.llm.router = Router()
+    sid = e.create_session().json()["id"]
+    with Session(e.services.engine) as db:
+        db.add(TableLink(session_id=sid, table_session_id=str(uuid.uuid4()), campaign_ref=CAMPAIGN))
+        db.commit()
+    host = "user/" + str(uuid.uuid4())
+    context = {"campaign_ref": CAMPAIGN, "universe_ref": "codex:universe/aria", "edition_id": "dnd5e-srd-5.2.1"}
+
+    async def authorize(principal, table_id, subject_sub=None, **kwargs):
+        assert kwargs.get("need_gm") is True and subject_sub == host
+        return Authority(subject_sub, "gm", context, {}, "stamp", "")
+    e.services.bridge.authorize = authorize
+    e.services.bridge.verify_binding = lambda game, authority: None
+    table = {"Authorization": "Bearer " + e.issuer.mint(sub="service/table", token_use="service", roles=["service"],
+                                                        scope=["gm-agents:run"], campaigns={CAMPAIGN: "gm"})}
+    op = str(uuid.uuid4())
+    r = e.client.post(f"/api/v1/sessions/{sid}/provider-relief", json={"operation_id": op, "subject_sub": host},
+                      headers=table)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"outcome": "human"} and Router.asked == [(sid, op)]
 
 
 def test_a_silent_call_is_accounted_as_sent_and_the_end_of_the_turn_stops_the_watch():
