@@ -208,7 +208,8 @@ def test_the_linked_table_relays_the_host_relief_with_its_service_identity(tmp_p
     from tests.support.env import CAMPAIGN
 
     class Router:
-        asked = []
+        def __init__(self):
+            self.asked = []
 
         async def relieve_on_request(self, session_id, operation_id):
             self.asked.append((session_id, operation_id))
@@ -217,7 +218,7 @@ def test_the_linked_table_relays_the_host_relief_with_its_service_identity(tmp_p
         async def reset(self, session_id):
             pass
     e = Env(tmp_path)
-    e.services.llm.router = Router()
+    router = e.services.llm.router = Router()
     sid = e.create_session().json()["id"]
     with Session(e.services.engine) as db:
         db.add(TableLink(session_id=sid, table_session_id=str(uuid.uuid4()), campaign_ref=CAMPAIGN))
@@ -236,7 +237,7 @@ def test_the_linked_table_relays_the_host_relief_with_its_service_identity(tmp_p
     r = e.client.post(f"/api/v1/sessions/{sid}/provider-relief", json={"operation_id": op, "subject_sub": host},
                       headers=table)
     assert r.status_code == 200, r.text
-    assert r.json() == {"outcome": "human"} and Router.asked == [(sid, op)]
+    assert r.json() == {"outcome": "human"} and router.asked == [(sid, op)]
 
 
 def test_a_silent_call_is_accounted_as_sent_and_the_end_of_the_turn_stops_the_watch():
