@@ -18,7 +18,8 @@ SESSION = "6f0e7e1e-2f6c-4a8e-9a43-9d8f5d1c0001"
 GINA, ANA = "rpgca_" + "G" * 43, "rpgca_" + "P" * 43
 PC = "characters:character/11111111-1111-4111-8111-111111111111"
 TABLE_WRITES = {"pose_condition", "remove_condition", "place_zone", "apply_zone", "end_zone", "reveal_zone", "start_combat",
-                "next_turn", "end_combat", "update_door", "use_door", "toggle_light", "set_ambiance"}
+                "next_turn", "end_combat", "update_door", "use_door", "toggle_light", "set_ambiance",
+                "set_music_ambiance"}
 GOBLIN = "7b0e7e1e-2f6c-4a8e-9a43-9d8f5d1c0002"
 HERO = "8c0e7e1e-2f6c-4a8e-9a43-9d8f5d1c0003"
 FIGHT = (  # un combat court mené par le Claude principal (CDC §14, critère 2), dans l'ordre
@@ -77,6 +78,8 @@ class FakeTable:
         if tool == "set_mode":
             self.mode = args["mode"]
             return {"mode": args["mode"], "version": 4}
+        if tool == "set_music_ambiance" and getattr(self, "locked", False):
+            return ToolResult(False, {"error": {"code": "ambiance_locked"}}, "ambiance_locked")
         if tool in TABLE_WRITES:
             if self.conflicts:
                 self.conflicts -= 1
@@ -316,3 +319,18 @@ def test_claude_reads_the_party_vision_and_handles_doors_lights_and_ambiance(pla
         assert failed and body["error"]["code"] == "validation_error"
     failed, body = rpc.call("gm_light", campaign_ref=MINE, light_id="brazier")  # sans on : refusé, jamais éteint
     assert failed and body["error"]["code"] == "validation_error"
+
+
+def test_claude_sets_the_music_ambiance_and_keeps_a_locked_one(play):
+    """Pupitre d'ambiance, lot 2 (PA-2) : le Claude MJ change l'ambiance sonore par la table ; verrouillée, il la garde."""
+    client, table = play
+    rpc = Rpc(client, GINA)
+    failed, body = rpc.call("gm_music", campaign_ref=MINE, ambiance="tension")
+    assert not failed, body
+    assert {k: called(table, "set_music_ambiance")[0][k] for k in ("ambiance", "expected_version")} == {
+        "ambiance": "tension", "expected_version": 3}
+    failed, body = rpc.call("gm_music", campaign_ref=MINE, ambiance="dubstep")
+    assert failed and body["error"]["code"] == "validation_error"
+    table.locked = True  # le MJ a verrouillé l'ambiance (PA-9) : refus gardé, avec la consigne de la garder
+    failed, body = rpc.call("gm_music", campaign_ref=MINE, ambiance="combat")
+    assert failed and body["error"]["code"] == "ambiance_locked" and "gardez-la" in body["error"]["hint"]

@@ -18,7 +18,7 @@ mémoire de campagne (lot 5, voir `campaign-memory.md`).
 
 | Rattachement | Éléments (clé) |
 | --- | --- |
-| Scène | `narration` (`main`), `image` (`main`, prompt anglais), `music` (`main` : humeur + requête de banque de sons), `npc_line` (`<pnj>#1`, `<pnj>#2` par PNJ présent), `waiting_text` (`1` à `3`), `loot` (`encounter/<slug>` par rencontre de la scène, `location/<slug>` pour son lieu) |
+| Scène | `narration` (`main`), `image` (`main`, prompt anglais), `music` (`main` : humeur + requête de banque de sons + ton de la scène `ambiance` : calme, tension, mystere, victoire, repos ou taverne, écarté s'il sort de ce vocabulaire ; pupitre d'ambiance, lot 2), `npc_line` (`<pnj>#1`, `<pnj>#2` par PNJ présent), `waiting_text` (`1` à `3`), `loot` (`encounter/<slug>` par rencontre de la scène, `location/<slug>` pour son lieu) |
 | Univers | `waiting_text` (`1` à `8`), stock de secours (PS-7) |
 
 Narration, répliques, textes d'attente et butin sont `ready`.

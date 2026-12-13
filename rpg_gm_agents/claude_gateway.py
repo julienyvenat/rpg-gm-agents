@@ -47,6 +47,7 @@ from rpg_gm_agents.errors import ConfigError, GMError, UpstreamUnavailable
 from rpg_gm_agents.logging_utils import bind, log_event
 from rpg_gm_agents.mcp_clients.registry import CallContext, compact_result, scrub_for_players
 from rpg_gm_agents.mcp_clients.tokens import TokenProvider, outgoing_request_id
+from rpg_gm_agents.table_dice import MUSIC_AMBIANCES
 
 PATH = "/claude/mcp"
 METADATA_PATH = "/.well-known/oauth-protected-resource"
@@ -379,6 +380,11 @@ def _fight() -> list[GatewayTool]:
                     {"on": {"type": "boolean"}, "light_id": {"type": "string", "pattern": r"^[a-z0-9][a-z0-9-]{0,39}$"},
                      "token_id": _TOKEN,
                      "ambiance": {"type": ["string", "null"], "enum": ["clock", "day", "dusk", "night", "underground", None]}}),
+        # Pupitre d'ambiance (lot 2, PA-2) : la musique de la table, comme le narrateur du MJ IA (`set_music_ambiance`).
+        GatewayTool("gm_music", "gm", f"{LEAD} Ambiance sonore (musique en fondu sur chaque écran) : un mode (narration, "
+                    "exploration, combat), un ton (calme, tension, mystere, victoire, repos) ou taverne. Les modes, les combats "
+                    "et les scènes préparées la changent déjà : seulement quand l'humeur de la scène tourne nettement.",
+                    {"ambiance": {"type": "string", "enum": list(MUSIC_AMBIANCES)}}, ("ambiance",)),
     ]
 TOOLS: tuple[GatewayTool, ...] = (
     *_lore("gm_", "gm", GM), *_rules("gm_", "gm", GM),

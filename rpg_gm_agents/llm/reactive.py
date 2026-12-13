@@ -219,6 +219,7 @@ def scene_preparation(request: LLMRequest) -> dict[str, Any]:
     if wanted.get("music"):
         out["music_mood"] = f"Ambiance de {where}"
         out["music_query"] = f"{where} ambience"[:200]
+        out["music_ambiance"] = "mystere"
     for item in wanted.get("npc_lines") or []:
         npc = npcs.get(item.get("npc_id"), {})
         name = _label(npc.get("name")) or "Le PNJ"
@@ -483,7 +484,7 @@ class ReactiveFakeProvider:
         if title == "SceneSuggestion":
             return {"ambiance": "Lumière tamisée, crépitement du feu, odeur de bois humide ; tempo lent.",
                     "gm_tip": "Laissez un silence avant de faire parler le premier PNJ.", "image_worthy": False,
-                    "image_prompt": None}
+                    "image_prompt": None, "music": "calme"}
         return minimal_instance(schema)
 
     def _text_with_tools(self, request: LLMRequest) -> str:

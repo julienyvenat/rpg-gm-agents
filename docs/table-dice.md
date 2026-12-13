@@ -165,6 +165,19 @@ silhouette reste permis. Carte sans murs : rien ne change.
 Commandes versionnées, `operation_id` dérivé du tour et de la demande : un tour rejoué n'agit qu'une fois. En
 consultation d'un MJ humain (vue MJ), seule la lecture est permise (`vision_change_not_allowed`).
 
+## Ambiance sonore (CDC Pupitre d'ambiance, lot 2 : PA-1, PA-2)
+
+| Outil local | Rôles | Outil de la table | Effet |
+| --- | --- | --- | --- |
+| `set_music_ambiance` | narrateur | `set_music_ambiance` | Ambiance du pupitre : un mode (`narration`, `exploration`, `combat`), un ton (`calme`, `tension`, `mystere`, `victoire`, `repos`) ou `taverne` ; chaque écran passe en fondu à une musique de cette ambiance |
+
+Le son suit déjà la partie sans le MJ IA : la table change l'ambiance avec le mode, le combat (retour à l'exploration à
+sa fin) et la scène préparée lancée (ton préparé, voir `docs/preparation.md`). L'outil sert quand l'humeur de la scène
+tourne. Commande versionnée, `operation_id` dérivé du tour et de l'ambiance. Refus gardés : `ambiance_locked` (le MJ a
+verrouillé l'ambiance), `human_gm_present` (campagne à MJ humain). **Devant un MJ humain, le MJ IA ne fait que
+suggérer** : en consultation, l'outil refuse (`ambiance_suggestion_only`) ; la consultation « scène » renvoie
+`suggestion.music`, que le MJ applique ou non au pupitre de la table. Le Claude MJ a le même outil (`gm_music`).
+
 ## Zones d'effet (CDC Zones d'effet, lot 6)
 
 Source : CDC « Zones d'effet » v1.0, ZE-18. Le MJ IA place les zones des monstres et des pièges, lit les créatures

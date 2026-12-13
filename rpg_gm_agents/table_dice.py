@@ -20,6 +20,8 @@ READS = ('get_table_state', 'list_private_messages', 'list_referrals', 'list_con
          'get_party_vision', 'get_map_walls')
 # Murs, portes, vision et éclairage (lots 4, 5, 8) : portes, lumières et ambiance, comme le MJ humain.
 VISION_WRITES = ('update_door', 'use_door', 'toggle_light', 'set_ambiance')
+# Pupitre d'ambiance (lot 2) : vocabulaire de la bibliothèque libre de rpg-media, comme la table.
+MUSIC_AMBIANCES = ('narration', 'exploration', 'combat', 'calme', 'tension', 'mystere', 'victoire', 'repos', 'taverne')
 ZONE_WRITES = ('check_zone', 'place_zone', 'apply_zone', 'cancel_zone', 'move_zone', 'end_zone', 'reveal_zone')
 RULES_RECEIPT_LIMIT = 1024 * 1024
 
@@ -360,6 +362,17 @@ class TableDice:
         digest = hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         operation = str(uuid5(NAMESPACE_URL, f'rpg-table-{tool}:{table_id}:{turn_id}:{digest}'))
         return await self._versioned(tool, table_id, operation, body)
+
+    async def music_ambiance(self, session_id, ambiance, turn_id):
+        """Pupitre d'ambiance (lot 2, PA-2) : l'ambiance sonore de la table, comme le MJ. La table refuse une ambiance
+        verrouillée par le MJ (`ambiance_locked`) et, dans une campagne à MJ humain, tout changement (`human_gm_present`)."""
+        if ambiance not in MUSIC_AMBIANCES:
+            raise ValidationFailed('Unknown ambiance', reason='invalid_ambiance')
+        table_id = self._table_id(session_id)
+        if table_id is None:
+            return {'applied': False, 'reason': 'no_table_binding'}
+        operation = str(uuid5(NAMESPACE_URL, f'rpg-table-music-ambiance:{table_id}:{turn_id}:{ambiance}'))
+        return await self._versioned('set_music_ambiance', table_id, operation, {'ambiance': ambiance})
 
     async def resolve_rules(self, session_id, action, turn_id, *, apply, dice='server', rolls=None, lang='en'):
         """Ask the table to resolve an action with rpg-rules (lot 9): full context, table dice, effects applied.
@@ -744,6 +757,19 @@ def register_rules_tools(registry, table):
         _obj({'ambiance': {'type': ['string', 'null'], 'enum': ['clock', 'day', 'dusk', 'night', 'underground', None]}},
              ['ambiance']), ('narrator',)),
         lighting('set_ambiance', ('ambiance',), 'sets the ambiance'))
+
+    async def music(args, ctx):
+        if ctx.view != 'player':  # devant un MJ humain, le MJ IA suggère (consultation « scène ») ; le MJ décide
+            raise GMError('The AI GM only suggests the ambiance to a human GM', reason='ambiance_suggestion_only')
+        return await table.music_ambiance(ctx.session_id, args['ambiance'], ctx.turn_id)
+
+    registry.register_local(ToolDef(
+        'set_music_ambiance', 'local', 'local:table_music_ambiance',
+        "Background music and mood of the table: a mode (narration, exploration, combat), a tone (calme, tension, "
+        "mystere, victoire, repos) or taverne (a lively inn). Every screen fades to music of that ambiance. Mode changes, "
+        "fights and prepared scenes already change it: call it only when the mood of the scene clearly turns. A refusal "
+        "ambiance_locked means the GM locked it: keep it.",
+        _obj({'ambiance': {'type': 'string', 'enum': list(MUSIC_AMBIANCES)}}, ['ambiance']), ('narrator',)), music)
 
     def placing(ctx, what):
         if ctx.view != 'player':
