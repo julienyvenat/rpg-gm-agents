@@ -82,8 +82,9 @@ def scene_facts(snapshot: dict | None, lang: str = 'en', vision: dict | None = N
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get('tokens'), list):
         return ""
     hidden = unperceived(vision)
-    walls = snapshot.get('vision').get('walls') if isinstance(snapshot.get('vision'), dict) else None
-    if walls and not (isinstance(vision, dict) and vision.get('walls') is True):  # vision unreadable: fail closed
+    table = snapshot.get('vision') if isinstance(snapshot.get('vision'), dict) else {}
+    walled = bool(table.get('walls')) or table.get('status') == 'failed'  # computation failed at the table: walls
+    if walled and not (isinstance(vision, dict) and vision.get('walls') is True):  # vision unreadable: fail closed
         hidden = {t.get('id') for t in snapshot['tokens'] if isinstance(t, dict)}
     unclear = sum(1 for t in snapshot['tokens'] if isinstance(t, dict) and t.get('id') in hidden
                   and str(t.get("source_ref", "")).startswith("codex:") and t.get("visibility") == "public")

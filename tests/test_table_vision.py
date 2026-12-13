@@ -59,11 +59,13 @@ def test_the_scene_facts_name_only_the_creatures_a_character_sees_clearly():
                                     for c in VISION['creatures']]}
     facts = scene_facts(snapshot, 'fr', dark)
     assert '3 creature(s) no character sees clearly' in facts and 'never declare starts_combat' not in facts, facts
-    assert not {'Gobelin', 'Chef orque', 'Ombre rôdeuse'} & set(facts.replace('.', ' ').replace(';', ' ').split()), facts
-    # A map with walls whose vision cannot be read: nothing is named (fail closed), the creatures are only counted.
-    walled = {**snapshot, 'vision': {'walls': 4, 'status': 'ok'}}
-    facts = scene_facts(walled, 'fr', None)
-    assert 'Gobelin' not in facts and 'Chef orque' not in facts and '3 creature(s) no character sees clearly' in facts
+    assert all(name not in facts for name in ('Gobelin', 'Chef orque', 'Ombre rôdeuse')), facts
+    # A map with walls whose vision cannot be read, or whose computation failed at the table: nothing is named (fail
+    # closed), the creatures are only counted.
+    for table_vision in ({'walls': 4, 'status': 'ok'}, {'walls': None, 'status': 'failed'}):
+        facts = scene_facts({**snapshot, 'vision': table_vision}, 'fr', None)
+        assert all(name not in facts for name in ('Gobelin', 'Chef orque', 'Ombre rôdeuse')), facts
+        assert '3 creature(s) no character sees clearly' in facts, facts
 
 
 def test_the_review_asks_whether_an_unperceived_creature_is_shown_as_seen():
