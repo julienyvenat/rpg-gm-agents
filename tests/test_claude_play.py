@@ -78,6 +78,8 @@ class FakeTable:
         if tool == "set_mode":
             self.mode = args["mode"]
             return {"mode": args["mode"], "version": 4}
+        if tool == "set_music_ambiance" and getattr(self, "locked", False):
+            return ToolResult(False, {"error": {"code": "ambiance_locked"}}, "ambiance_locked")
         if tool in TABLE_WRITES:
             if self.conflicts:
                 self.conflicts -= 1
@@ -329,3 +331,6 @@ def test_claude_sets_the_music_ambiance_and_keeps_a_locked_one(play):
         "ambiance": "tension", "expected_version": 3}
     failed, body = rpc.call("gm_music", campaign_ref=MINE, ambiance="dubstep")
     assert failed and body["error"]["code"] == "validation_error"
+    table.locked = True  # le MJ a verrouillé l'ambiance (PA-9) : refus gardé, avec la consigne de la garder
+    failed, body = rpc.call("gm_music", campaign_ref=MINE, ambiance="combat")
+    assert failed and body["error"]["code"] == "ambiance_locked" and "gardez-la" in body["error"]["hint"]
