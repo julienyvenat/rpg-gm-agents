@@ -54,6 +54,16 @@ def test_the_scene_facts_name_only_the_creatures_a_character_sees_clearly():
     # Without walls (or without a vision), every public token is named, as before.
     for vision in (None, {'walls': False, 'characters': []}):
         assert 'Chef orque; Gobelin; Ombre rôdeuse' in scene_facts(snapshot, 'fr', vision)
+    # Nobody sees anyone clearly: counted, never named, and a combat can still start (an ambush, a shape attacked).
+    dark = {**VISION, 'creatures': [{**c, 'perceived': None if c['token_id'] == 'token/g' else c['perceived']}
+                                    for c in VISION['creatures']]}
+    facts = scene_facts(snapshot, 'fr', dark)
+    assert '3 creature(s) no character sees clearly' in facts and 'never declare starts_combat' not in facts, facts
+    assert not {'Gobelin', 'Chef orque', 'Ombre rôdeuse'} & set(facts.replace('.', ' ').replace(';', ' ').split()), facts
+    # A map with walls whose vision cannot be read: nothing is named (fail closed), the creatures are only counted.
+    walled = {**snapshot, 'vision': {'walls': 4, 'status': 'ok'}}
+    facts = scene_facts(walled, 'fr', None)
+    assert 'Gobelin' not in facts and 'Chef orque' not in facts and '3 creature(s) no character sees clearly' in facts
 
 
 def test_the_review_asks_whether_an_unperceived_creature_is_shown_as_seen():
