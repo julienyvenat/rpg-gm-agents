@@ -37,6 +37,7 @@ READ_TOOLS = frozenset({"claude_find_sessions", "claude_wait_for_event", "claude
 HINTS = {  # consignes rendues à Claude avec les refus de la table (codes stables)
     "hidden_difficulty_cited": "Ne citez jamais une difficulté (DD, seuil, nombre à battre) : narrez seulement l'issue.",
     "ai_gm_suspended": "L'hôte a suspendu le MJ IA ou repris la main : n'écrivez rien, rappelez gm_wait_for_event.",
+    "ambiance_locked": "Le MJ a verrouillé l'ambiance sonore : gardez-la, ne la redemandez pas.",
     "claude_not_designated": "L'hôte ne vous a pas confié cette table : il choisit « Claude de <membre> » dans sa console.",
     "no_table_session": "Aucune table de cette campagne ne vous est confiée : demandez à l'hôte de vous choisir comme MJ IA.",
     "ai_provider_not_accepted": ("L'hôte n'a pas confié le MJ IA de cette partie à votre abonnement Claude, ou votre accord "
@@ -347,6 +348,10 @@ class ClaudeTable:
             raise PlayRefused("validation_error")
         return await self.command(ctx, "update_door", body, versioned=True)
 
+    async def music(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        """Pupitre d'ambiance (lot 2) : l'ambiance sonore ; la table refuse une ambiance verrouillée par le MJ."""
+        return await self.command(ctx, "set_music_ambiance", {"ambiance": args["ambiance"]}, versioned=True)
+
     async def light(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         """Lumières (lot 4) : allumer ou éteindre (light_id de la carte, token_id d'un porteur), ou l'ambiance."""
         if "ambiance" in args:
@@ -431,6 +436,7 @@ HANDLERS: dict[str, Handler] = {
     "gm_party_vision": ClaudeTable.party_vision,
     "gm_door": ClaudeTable.door,
     "gm_light": ClaudeTable.light,
+    "gm_music": ClaudeTable.music,
 }
 
 

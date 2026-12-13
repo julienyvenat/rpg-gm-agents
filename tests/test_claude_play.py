@@ -18,7 +18,8 @@ SESSION = "6f0e7e1e-2f6c-4a8e-9a43-9d8f5d1c0001"
 GINA, ANA = "rpgca_" + "G" * 43, "rpgca_" + "P" * 43
 PC = "characters:character/11111111-1111-4111-8111-111111111111"
 TABLE_WRITES = {"pose_condition", "remove_condition", "place_zone", "apply_zone", "end_zone", "reveal_zone", "start_combat",
-                "next_turn", "end_combat", "update_door", "use_door", "toggle_light", "set_ambiance"}
+                "next_turn", "end_combat", "update_door", "use_door", "toggle_light", "set_ambiance",
+                "set_music_ambiance"}
 GOBLIN = "7b0e7e1e-2f6c-4a8e-9a43-9d8f5d1c0002"
 HERO = "8c0e7e1e-2f6c-4a8e-9a43-9d8f5d1c0003"
 FIGHT = (  # un combat court mené par le Claude principal (CDC §14, critère 2), dans l'ordre
@@ -315,4 +316,16 @@ def test_claude_reads_the_party_vision_and_handles_doors_lights_and_ambiance(pla
         failed, body = rpc.call("gm_door", campaign_ref=MINE, **args)
         assert failed and body["error"]["code"] == "validation_error"
     failed, body = rpc.call("gm_light", campaign_ref=MINE, light_id="brazier")  # sans on : refusé, jamais éteint
+    assert failed and body["error"]["code"] == "validation_error"
+
+
+def test_claude_sets_the_music_ambiance_and_keeps_a_locked_one(play):
+    """Pupitre d'ambiance, lot 2 (PA-2) : le Claude MJ change l'ambiance sonore par la table ; verrouillée, il la garde."""
+    client, table = play
+    rpc = Rpc(client, GINA)
+    failed, body = rpc.call("gm_music", campaign_ref=MINE, ambiance="tension")
+    assert not failed, body
+    assert {k: called(table, "set_music_ambiance")[0][k] for k in ("ambiance", "expected_version")} == {
+        "ambiance": "tension", "expected_version": 3}
+    failed, body = rpc.call("gm_music", campaign_ref=MINE, ambiance="dubstep")
     assert failed and body["error"]["code"] == "validation_error"

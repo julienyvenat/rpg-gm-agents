@@ -23,6 +23,7 @@ dans `rpg-table/docs/claude-gm.md`.
 | `gm_party_vision` | `get_party_vision` | Ce que perçoit chaque personnage sur une carte avec murs : lumière, créatures vues ou en silhouette, portes connues (MV-29) |
 | `gm_door` | `get_table_state` + `update_door` / `use_door` | Ouvrir, fermer, verrouiller, révéler une porte secrète ; avec `token_id`, l'ouvrir pour un personnage, crocheter ou forcer (difficulté cachée) |
 | `gm_light` | `get_table_state` + `toggle_light` / `set_ambiance` | Allumer ou éteindre une lumière (carte ou pion), ambiance de la carte |
+| `gm_music` | `get_table_state` + `set_music_ambiance` | Ambiance sonore de la table (mode, ton ou taverne) ; refus `ambiance_locked` si le MJ l'a verrouillée |
 | `gm_progression` | characters `get_campaign_progression` | XP, montée en attente et journal des attributions du groupe (XP-7) |
 | `gm_propose_milestone` | characters `award_milestone` | Jalon atteint proposé au MJ humain (validé aussitôt sans MJ humain) ; opération dérivée de la proposition (XP-4) |
 | `gm_party_inventory` | characters `get_party_inventory` | Sac commun, caisse commune, butins trouvés, journal des mouvements (butin, lot 2) |

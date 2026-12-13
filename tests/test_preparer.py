@@ -407,3 +407,24 @@ def test_preparation_proposes_the_loot_of_each_encounter_and_of_the_place():
     del codex.entities["encounter/ambush"]
     codex.save("scene/dock")
     assert ("scene/dock", "loot", "encounter/ambush") in run(svc)["results"][0]["retired"]
+
+
+@pytest.mark.parametrize("proposed, kept", [("tension", "tension"), ("taverne", "taverne"), ("combat", None),
+                                            ("Mystère", None), (None, None)])
+def test_the_music_of_a_scene_carries_the_tone_proposed_by_the_preparer(proposed, kept):
+    """Pupitre d'ambiance, lot 2 (PA-2) : le ton de la scène est proposé avec la musique ; hors du vocabulaire de la
+    bibliothèque (ou un mode, qui suit la partie), il est écarté sans faire échouer la musique."""
+    from rpg_gm_agents.agents.preparer import ScenePreparation, elements_from
+    codex = FakeCodex()
+    parts, _ = touched(plan(codex.material("scene/dock"), "fr"), [])
+    music = [p for p in parts if p.name == "music"]
+    output = ScenePreparation(music_mood="brume", music_query="harbor fog", music_ambiance=proposed)
+    [element] = elements_from(output, music, "fr", [])
+    assert element["status"] == "in_progress" and element["data"]["query"] == "harbor fog"
+    assert element["data"].get("ambiance") == kept
+
+
+def test_the_fake_preparer_proposes_a_tone():
+    codex = FakeCodex()
+    run(services(ReactiveFakeProvider(), codex))
+    assert codex.scene_elements()[("music", "main")]["data"]["ambiance"] == "mystere"

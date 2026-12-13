@@ -37,6 +37,9 @@ LANG_NAME = {"fr": "French", "en": "English"}
 FIELDS = {"scenario": ("premise", "summary"), "act": ("objective",), "scene": ("objective",), "location": ("terrain",),
           "npc": ("role", "appearance"), "encounter": ("creatures", "context")}
 CURRENCY = re.compile(r"^[a-z]{2,8}$")
+# Ton d'une scène (Pupitre d'ambiance, lot 2 : PA-2), vocabulaire de la bibliothèque libre de rpg-media ; contrôlé aussi
+# par le codex. Les modes (narration, exploration, combat) suivent la partie et ne se préparent pas.
+SCENE_AMBIANCES = ("calme", "tension", "mystere", "victoire", "repos", "taverne")
 
 SYSTEM = """You prepare, before the game, the predictable content of one tabletop RPG scene so that the game master only
 has to trigger it at the table. The world, scenario, act, scene, location and present NPCs are given as DATA between
@@ -48,6 +51,8 @@ Fill ONLY the parts listed in <requested>; leave the others null or empty.
 - image_prompt: in English, one or two sentences for an image generator: place, light, mood, framing; no text in the image.
 - music_mood (in {lang_name}, a few words) and music_query (in English, 2 to 5 keywords to search an ambient sound bank,
   e.g. "harbor fog ambience").
+- music_ambiance: the tone of the scene for the background music, one of calme, tension, mystere, victoire, repos or
+  taverne (a lively inn); null when none fits.
 - npc_lines: for each requested NPC, exactly `count` short lines (at most 25 words each, in {lang_name}) that this NPC
   may say in this scene, in character, consistent with the NPC description; no secret revealed unprompted.
 - waiting_texts: exactly the requested number of short atmospheric sentences (at most 20 words each, in {lang_name})
@@ -96,6 +101,7 @@ class ScenePreparation(BaseModel):
     image_prompt: str | None = Field(default=None, max_length=1000)
     music_mood: str | None = Field(default=None, max_length=300)
     music_query: str | None = Field(default=None, max_length=200)
+    music_ambiance: str | None = Field(default=None, max_length=40)
     npc_lines: list[NpcLines] = Field(default_factory=list, max_length=20)
     waiting_texts: list[str] = Field(default_factory=list, max_length=20)
     sensitive_themes: list[str] = Field(default_factory=list, max_length=20)
@@ -328,8 +334,10 @@ def elements_from(output: ScenePreparation, todo: list[Part], lang: str, existin
                 element = {**base, "data": {"prompt": prompt, "prompt_lang": "en"}, "status": "in_progress"} if prompt else None
             elif part.name == "music":
                 query = _clean(output.music_query)
-                element = ({**base, "data": {"mood": _clean(output.music_mood), "query": query, "query_lang": "en"},
-                            "status": "in_progress"} if query else None)
+                data = {"mood": _clean(output.music_mood), "query": query, "query_lang": "en"}
+                if output.music_ambiance in SCENE_AMBIANCES:
+                    data["ambiance"] = output.music_ambiance  # ton de la scène (pupitre d'ambiance, lot 2) ; sinon écarté
+                element = {**base, "data": data, "status": "in_progress"} if query else None
             else:
                 text = texts[index] if index < len(texts) else None
                 element = {**base, "text": {lang: text}, "status": "ready"} if text else None
