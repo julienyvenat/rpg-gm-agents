@@ -496,7 +496,7 @@ class TurnService:
         if hasattr(self.combat, 'vision'):
             reads.append(self.combat.vision(req.session_id))
         snapshot, vision = (*await asyncio.gather(*reads), None)[:2]
-        return " ".join(filter(None, [scene_facts(snapshot, req.lang), vision_facts(vision, req.lang)]))
+        return " ".join(filter(None, [scene_facts(snapshot, req.lang, vision), vision_facts(vision, req.lang)]))
 
     async def _scenario(self, req):
         """Scène en cours, scènes prévues et retour au scénario dû (PS-16), avec l'id du scénario et la vue de la table

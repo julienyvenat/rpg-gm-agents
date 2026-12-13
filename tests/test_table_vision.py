@@ -10,7 +10,7 @@ import pytest
 from rpg_gm_agents.errors import GMError
 from rpg_gm_agents.mcp_clients.backend import ToolResult
 from rpg_gm_agents.mcp_clients.registry import CallContext, ToolRegistry
-from rpg_gm_agents.table_combat import vision_facts
+from rpg_gm_agents.table_combat import scene_facts, vision_facts
 from rpg_gm_agents.table_dice import register_rules_tools
 from rpg_gm_agents.turn_review import QUESTION, Citations, Known, Problem, TurnReviewer, stage1, stage2_messages
 from tests.test_table_mode import TABLE, linked
@@ -36,6 +36,36 @@ def test_the_narrator_learns_what_each_character_perceives():
         {'token_id': 'token/l', 'name': {'fr': 'Liche'}, 'perception': 'seen', 'identified': False}]}]}
     assert 'Liche' not in vision_facts(unknown, 'fr') and 'makes out 1 unclear shape' in vision_facts(unknown, 'fr')
     assert vision_facts({'walls': False, 'characters': []}) == '' and vision_facts(None) == '' and vision_facts({'walls': True}) == ''
+
+
+def test_the_scene_facts_name_only_the_creatures_a_character_sees_clearly():
+    """Recette du lot 9 (YVE-199) : la liste des pions de la scène nommait aussi les créatures que personne ne perçoit."""
+    def npc(ident, name, **extra):
+        return {'id': ident, 'source_ref': 'codex:npc/' + ident.split('/')[1], 'name': {'fr': name},
+                'visibility': 'public', **extra}
+    poisoned = {'rules': {'conditions': [{'id': 'condition/poisoned'}]}}
+    snapshot = {'tokens': [npc('token/g', 'Gobelin'), npc('token/s', 'Ombre rôdeuse'), npc('token/o', 'Chef orque', **poisoned)]}
+    facts = scene_facts(snapshot, 'fr', VISION)
+    assert 'NPC/monster tokens on the map: Gobelin.' in facts, facts
+    assert 'Chef orque' not in facts and 'Ombre rôdeuse' not in facts  # unseen, or only a silhouette
+    unknown = {**VISION, 'creatures': [{**c, 'identified': False} if c['token_id'] == 'token/g' else c
+                                       for c in VISION['creatures']]}
+    assert 'Gobelin' not in scene_facts(snapshot, 'fr', unknown)  # seen but not identified: an unknown shape
+    # Without walls (or without a vision), every public token is named, as before.
+    for vision in (None, {'walls': False, 'characters': []}):
+        assert 'Chef orque; Gobelin; Ombre rôdeuse' in scene_facts(snapshot, 'fr', vision)
+    # Nobody sees anyone clearly: counted, never named, and a combat can still start (an ambush, a shape attacked).
+    dark = {**VISION, 'creatures': [{**c, 'perceived': None if c['token_id'] == 'token/g' else c['perceived']}
+                                    for c in VISION['creatures']]}
+    facts = scene_facts(snapshot, 'fr', dark)
+    assert '3 creature(s) no character sees clearly' in facts and 'never declare starts_combat' not in facts, facts
+    assert all(name not in facts for name in ('Gobelin', 'Chef orque', 'Ombre rôdeuse')), facts
+    # A map with walls whose vision cannot be read, or whose computation failed at the table: nothing is named (fail
+    # closed), the creatures are only counted.
+    for table_vision in ({'walls': 4, 'status': 'ok'}, {'walls': None, 'status': 'failed'}):
+        facts = scene_facts({**snapshot, 'vision': table_vision}, 'fr', None)
+        assert all(name not in facts for name in ('Gobelin', 'Chef orque', 'Ombre rôdeuse')), facts
+        assert '3 creature(s) no character sees clearly' in facts, facts
 
 
 def test_the_review_asks_whether_an_unperceived_creature_is_shown_as_seen():

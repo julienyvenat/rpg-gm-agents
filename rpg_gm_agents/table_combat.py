@@ -75,10 +75,22 @@ def plan(snapshot: dict, actor_id: str, pc_ids: frozenset[str] | set[str], wante
     return CombatPlan(ids, names, unresolved)
 
 
-def scene_facts(snapshot: dict | None, lang: str = 'en') -> str:
-    """Bounded public facts for the arbiter/narrator; malformed snapshots provide no facts."""
+def scene_facts(snapshot: dict | None, lang: str = 'en', vision: dict | None = None) -> str:
+    """Bounded public facts for the arbiter/narrator; malformed snapshots provide no facts. On a map with walls
+    (`vision`, MV-29), a creature no character sees clearly is counted, never named; if the vision of a map with walls
+    cannot be read, no creature is named."""
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get('tokens'), list):
         return ""
+    hidden = unperceived(vision)
+    table = snapshot.get('vision') if isinstance(snapshot.get('vision'), dict) else {}
+    walled = bool(table.get('walls')) or table.get('status') == 'failed'  # computation failed at the table: walls
+    if walled and not (isinstance(vision, dict) and vision.get('walls') is True):  # vision unreadable: fail closed
+        hidden = {t.get('id') for t in snapshot['tokens'] if isinstance(t, dict)}
+    unclear = sum(1 for t in snapshot['tokens'] if isinstance(t, dict) and t.get('id') in hidden
+                  and str(t.get("source_ref", "")).startswith("codex:") and t.get("visibility") == "public")
+    if hidden:
+        snapshot = {**snapshot, 'tokens': [t | {'visibility': 'gm'} if isinstance(t, dict) and t.get('id') in hidden else t
+                                           for t in snapshot['tokens']]}
     combat = snapshot.get("combat")
     if combat is not None:
         if (not isinstance(combat, dict) or type(combat.get('round')) is not int or combat['round'] < 1):
@@ -87,10 +99,13 @@ def scene_facts(snapshot: dict | None, lang: str = 'en') -> str:
                                       condition_facts(snapshot, lang)]))
     npcs = sorted({display_name(t.get("name"), lang)[:60] for t in snapshot.get("tokens", []) if isinstance(t, dict)
                    and str(t.get("source_ref", "")).startswith("codex:") and t.get("visibility") == "public"})[:30]
-    if not npcs:
+    shapes = f" {unclear} creature(s) no character sees clearly are on the map (never name them)." if unclear else ""
+    if not npcs and not unclear:
         facts = "Table: no combat in progress and no NPC/monster token on the map: never declare starts_combat."
+    elif not npcs:
+        facts = "Table: no combat in progress." + shapes
     else:
-        facts = "Table: no combat in progress. NPC/monster tokens on the map: " + "; ".join(npcs) + "."
+        facts = "Table: no combat in progress. NPC/monster tokens on the map: " + "; ".join(npcs) + "." + shapes
     return " ".join(filter(None, [facts, condition_facts(snapshot, lang)]))
 
 
@@ -127,6 +142,14 @@ def condition_facts(snapshot: dict, lang: str = 'en') -> str:
     if secret_due:
         parts.append(f"{secret_due} secret duration(s) have run out: read list_due_conditions and decide, without telling the players.")
     return " ".join(parts)
+
+
+def unperceived(vision: dict | None) -> set:
+    """Tokens of the creatures no character sees clearly (out of sight, a silhouette, or seen but not identified)."""
+    if not isinstance(vision, dict) or vision.get('walls') is not True or not isinstance(vision.get('creatures'), list):
+        return set()
+    return {c.get('token_id') for c in vision['creatures'] if isinstance(c, dict)
+            and not (c.get('perceived') == 'seen' and c.get('identified', True) is not False)}
 
 
 def vision_facts(vision: dict | None, lang: str = 'en') -> str:
