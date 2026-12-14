@@ -22,7 +22,7 @@ from rpg_gm_agents.refs import codex_universe_id
 
 SIZES = {"small": dict(locations=4, npcs=5, factions=2, acts=2, scenes=3),
          "medium": dict(locations=8, npcs=10, factions=4, acts=3, scenes=4)}
-MAX_NAME, MAX_TEXT, MAX_OUTCOMES = 120, 2000, 4
+MAX_NAME, MAX_TEXT, MAX_OUTCOMES, MAX_PREGENS = 120, 2000, 4, 4
 SLUG_RE = re.compile(r"[a-z0-9]+(?:[_-][a-z0-9]+)*\Z")
 BAD_TEXT = re.compile(r"[a-z][a-z0-9+.-]{1,12}:/?/|\b(?:javascript|vbscript|data|mailto|file):|//|\bwww\.|\bon\w+\s*=|&#|&[a-z]+;|[\x00-\x08\x0b-\x1f]", re.I)
 TAG = "ai-draft"
@@ -107,6 +107,16 @@ class ActDraft(BaseModel):
     scenes: list[SceneDraft]
 
 
+class PregenDraft(BaseModel):
+    key: str
+    name: Loc
+    summary: Loc = Field(description="one-sentence pitch shown to the player who picks this character")
+    class_ref: str = Field(description="exact SRD class slug (e.g. fighter, wizard, rogue, cleric)")
+    species_ref: str = Field(description="exact SRD species slug (e.g. human, dwarf, elf, halfling)")
+    background_ref: str = Field(description="exact SRD background slug (e.g. soldier, sage, criminal, acolyte)")
+    portrait_prompt: Optional[str] = Field(default=None, description="short English visual description for the portrait, no names")
+
+
 class ScenarioDraft(BaseModel):
     key: str
     title: Loc
@@ -116,6 +126,7 @@ class ScenarioDraft(BaseModel):
     starting_conditions: list[Loc]
     conclusions: list[Loc]
     acts: list[ActDraft]
+    pregens: list[PregenDraft] = Field(default_factory=list, description="0 to 4 ready-to-play player characters (aim for 3 or 4)")
 
 
 class WorldDraft(BaseModel):
@@ -143,6 +154,9 @@ STRUCTURE
 - Rencontres : `base_monster` = slug EXACT d'un monstre du SRD (ex. goblin, bandit, wolf, ogre) adapté au groupe, `count` réaliste.
 - Indices : chaque secret doit pouvoir être découvert par des indices (`clues`) liés (target_keys) à un PNJ ou un lieu.
 - PNJ : `base_monster` seulement pour un combattant (slug SRD exact), sinon null. Aucune règle ni objet magique inventé.
+- Prêts à jouer (`scenario.pregens`) : 3 ou 4 personnages joueurs (4 au plus) liés à l'accroche, variés ; `class_ref`, `species_ref`
+  et `background_ref` = slugs EXACTS du SRD (ex. fighter/dwarf/soldier) ; `summary` = accroche d'une phrase ; `portrait_prompt` = courte
+  description visuelle EN ANGLAIS (sans nom propre).
 - Secrets que SEUL le MJ doit connaître : champ `gm_secret` (PNJ, lieux, factions, scènes), jamais dans les autres champs.
 
 TEXTES : bilingues — remplis `en` ET `fr` ; si tu manques de place, au minimum la langue {lang_name}. Contenu original ; aucune URL, aucun
@@ -206,6 +220,28 @@ async def _monster(registry: ToolRegistry, ctx: CallContext, raw: str, where: st
         return ident.split("/", 1)[1]
     w.append({"code": "unknown_monster" if (not r.ok and r.error_code == "not_found") or r.ok else "rules_unavailable", "where": where})
     return None
+
+
+async def _rules_option(registry: ToolRegistry, ctx: CallContext, kind: str, raw: str, where: str, w: list) -> str | None:
+    """Option de création (`class/…`, `species/…`, `background/…`) CONFIRMÉE par rules, comme les monstres."""
+    slug = slugify((raw or "").removeprefix(kind + "/"))
+    if not slug:
+        w.append({"code": "unknown_rules_option", "where": where})
+        return None
+    r = await registry.call("architect", "get_entity", {"type": kind, "slug_or_name": slug}, ctx)
+    ident = (r.data.get("data") or {}).get("id") if r.ok else None
+    if isinstance(ident, str) and ident.startswith(kind + "/") and SLUG_RE.fullmatch(ident.split("/", 1)[1]):
+        return ident
+    w.append({"code": "unknown_rules_option" if (not r.ok and r.error_code == "not_found") or r.ok else "rules_unavailable", "where": where})
+    return None
+
+
+def _prompt(raw: str | None, where: str, w: list) -> str | None:
+    text = " ".join(unicodedata.normalize("NFKC", raw or "").replace("<", " ").replace(">", " ").split())
+    if text and (BAD_TEXT.search(text) or len(text) > 600):
+        w.append({"code": "text_rejected", "where": where})
+        return None
+    return text or None
 
 
 def _secret(x, kind: str, key: str, lang: str, w: list) -> dict | None:
@@ -335,6 +371,17 @@ async def validate_draft(draft: WorldDraft, *, lang: str, size: str, edition: st
                                           "location_key": loc_key, "npc_keys": npcs, "outcomes": outcomes,
                                           "encounters": encounters, "clues": clues})
                 scenario["acts"].append(act)
+            scenario["pregens"] = []
+            for pkey, p in _keys(sc.pregens, "pregens", w, MAX_PREGENS).items():
+                pname = _loc(p.name, lang, f"pregens.{pkey}.name", w, limit=MAX_NAME)
+                refs = {f: await _rules_option(registry, ctx, kind, getattr(p, f), f"pregens.{pkey}.{f}", w)
+                        for f, kind in (("class_ref", "class"), ("species_ref", "species"), ("background_ref", "background"))}
+                if not pname or not all(refs.values()):
+                    w.append({"code": "pregen_rejected", "where": f"pregens.{pkey}"})
+                    continue
+                scenario["pregens"].append({"key": pkey, "name": pname, **refs,
+                                            "summary": _loc(p.summary, lang, f"pregens.{pkey}.summary", w, required=False, limit=600),
+                                            "portrait_prompt": _prompt(p.portrait_prompt, f"pregens.{pkey}.portrait_prompt", w)})
             out["scenario"] = scenario
     targeted = {k for a in (out["scenario"] or {}).get("acts", []) for s in a["scenes"] for c in s["clues"] for k in c["target_keys"]}
     for kind, items in (("npcs", out["npcs"]), ("locations", out["locations"])):
@@ -371,8 +418,11 @@ def _clean(d: dict) -> dict:
     return {k: v for k, v in d.items() if v is not None}
 
 
-def to_entities(draft: dict[str, Any], universe_ref: str, edition: str, suffix: str = "") -> tuple[list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]]]:
+def to_entities(draft: dict[str, Any], universe_ref: str, edition: str, suffix: str = "",
+                portraits: dict[str, str] | None = None) -> tuple[list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]]]:
     """(créations ordonnées, mises à jour de liens). `suffix` (propre au job) rend les ids uniques dans l'univers.
+
+    Les prêts-à-jouer vont dans `data.pregens` du scénario ; `portraits` (clé → `media:asset/<uuid>`) y pose `portrait_asset`.
 
     Les créations respectent les dépendances (lore, lieux, factions, PNJ, scénario, actes, scènes, rencontres, indices). Les
     scènes sont créées SANS `next_scene_id` (le codex refuse une référence pendante) ; les mises à jour posent les liens ensuite.
@@ -414,9 +464,13 @@ def to_entities(draft: dict[str, Any], universe_ref: str, edition: str, suffix: 
     sc = draft.get("scenario")
     if sc:
         sid = pid("scenario", sc["key"])
+        pregens = [_clean({"id": x["key"], "name": x["name"], "summary": x["summary"], "class_ref": x["class_ref"],
+                           "species_ref": x["species_ref"], "background_ref": x["background_ref"],
+                           "portrait_prompt": x["portrait_prompt"], "portrait_asset": (portraits or {}).get(x["key"]) or None})
+                   for x in sc.get("pregens", [])]
         add(sid, {"type": "scenario", "name": sc["title"], "data": _clean({
             "summary": sc["summary"], "premise": sc["premise"], "objectives": sc["objectives"],
-            "starting_conditions": sc["starting_conditions"], "conclusions": sc["conclusions"]})})
+            "starting_conditions": sc["starting_conditions"], "conclusions": sc["conclusions"], "pregens": pregens or None})})
         for ai, a in enumerate(sc["acts"]):
             aid = pid("act", a["key"])
             add(aid, {"type": "act", "name": a["title"], "data": _clean({"scenario_id": sid, "position": ai, "objective": a["objective"]})})

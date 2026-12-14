@@ -28,7 +28,7 @@ LOGGER_NAME = "rpg_gm_agents"
 # Liste blanche : aucun header, corps, prompt ou secret ne passe.
 ALLOWED = {"grant", "request_id", "method", "route", "status", "duration_ms", "session_id", "turn_id", "role", "model",
            "tokens_in", "tokens_out", "cost_eur", "tool", "ok", "code", "upstream", "error_code", "error_type", "rows",
-           "reason", "scope", "unit", "limit", "spent", "cached", "stage"}
+           "reason", "scope", "unit", "limit", "spent", "cached", "stage", "job_ids"}
 MESSAGES = {
     "http.request": "HTTP request completed",
     "mcp.tool": "MCP invocation completed",
@@ -46,6 +46,9 @@ MESSAGES = {
     "media.refresh_failed": "Media refresh failed",
     "architect.failed": "Architect generation failed",
     "architect.finalize_failed": "Architect finalization failed",
+    "architect.portrait_failed": "Architect pregen portrait unavailable",
+    "architect.portrait_abandoned": "Architect portrait jobs abandoned after the bounded wait",
+    "architect.publish_interrupted": "Architect publication interrupted",
     "translator.rule": "Rule translation processed",
     "preparer.owner": "Scene preparation processed",
     "safety.limits_unavailable": "Table limits unavailable; the turn goes on without them",
