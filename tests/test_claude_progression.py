@@ -90,3 +90,6 @@ def test_a_campaign_granted_after_the_cached_service_token_is_reached_at_once(pl
     rpc = Rpc(client, GINA)
     assert not rpc.call("gm_propose_milestone", campaign_ref=MINE, title="Le phare est rallumé")[0]
     assert [c[0] for c in calls][:2] == ["forget", "award_milestone"] and calls[0][1] == MINE, calls
+    # Campagne jamais accordée (créée hors du salon) : le cache n'est pas vidé à chaque appel (plafond de jetons du hub).
+    assert not rpc.call("gm_progression", campaign_ref=MINE)[0]
+    assert [c[0] for c in calls].count("forget") == 1, calls

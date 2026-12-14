@@ -56,6 +56,7 @@ MAX_INTROSPECTION_BYTES = 65536
 MAX_CACHE = 1024
 TOKEN = re.compile(r"rpgc[ap]_[A-Za-z0-9_-]{43}\Z")  # jetons d'accès et personnels du hub ; rien d'autre n'est introspecté
 PROFILES = {"gm": ("gm", "gm_assistant"), "player": ("player",)}
+FORGET_EVERY_S = 60.0  # oubli des jetons machine sans la campagne de l'appel (partie lancée depuis le hub)
 REGISTRY_ROLE = {"gm": "claude_gm", "player": "claude_player"}
 CAMPAIGN_REF = {"type": "string", "pattern": r"^campaign/[A-Za-z0-9_-]+(?:[/_-][A-Za-z0-9_-]+)*$", "maxLength": 100,
                 "description": "Campagne (campaign/<uuid>) rendue par list_my_campaigns."}
@@ -455,6 +456,7 @@ class ClaudeGateway:
     def __init__(self, registry, introspector, *, public_url: str, authorization_server: str,
                  allowed_hosts: list[str] | None = None, play: ClaudeTable | None = None, codex_tokens=None):
         self.registry, self.introspector, self.play = registry, introspector, play
+        self.refreshed: dict[str, float] = {}  # campagne -> dernier oubli des jetons machine en cache
         self.creator = CreatorProfile(registry, codex_tokens) if codex_tokens is not None else None
         self.public_url, self.authorization_server = public_url.rstrip("/"), authorization_server.rstrip("/")
         self.resource = self.public_url + PATH
@@ -607,9 +609,11 @@ class ClaudeGateway:
                 code = "not_found"  # campagne étrangère, rôle insuffisant ou aide du joueur coupée : même réponse
                 return error(code, rid)
             # Partie au MJ humain lancée depuis le hub : la campagne est accordée à ce service après l'émission du jeton
-            # machine en cache, qui ne la porte pas ; sans séance du MJ IA, rien d'autre ne l'oublie.
+            # machine en cache, qui ne la porte pas ; sans séance du MJ IA, rien d'autre ne l'oublie. Au plus une fois par
+            # minute et par campagne : une campagne jamais accordée ne doit pas épuiser le plafond de jetons du hub.
             forget = getattr(getattr(self.introspector, "tokens", None), "forget_without", None)
-            if forget is not None:
+            if forget is not None and time.monotonic() - self.refreshed.get(grant.ref, -FORGET_EVERY_S) >= FORGET_EVERY_S:
+                self.refreshed[grant.ref] = time.monotonic()
                 forget(grant.ref)
             lang = arguments.pop("lang", "fr")
             if lang not in ("fr", "en"):
