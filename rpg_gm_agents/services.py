@@ -25,7 +25,7 @@ from rpg_gm_agents.memory import SessionMemory
 from rpg_gm_agents.turns import TurnService
 from rpg_gm_agents.table_dice import TableDice, register_mode_tool, register_private_tools, register_rules_tools
 
-SERVICES = ("rules", "characters", "codex", "media")
+SERVICES = ("rules", "characters", "codex", "media", "hub")
 
 
 @dataclass
@@ -44,6 +44,8 @@ class Services:
     budgets: SessionBudgets
     table: Any = None
     architect: Any = None  # ArchitectService (posé par build_router)
+    studio_assistant: Any = None  # StudioAssistant : IA intégrée au Studio, clé du membre (posé par build_router)
+    campaign_memory: Any = None  # CampaignMemoryService : IA de mémoire de campagne (CDC mémoire, lot 1)
 
 
 def _token_provider(env: Mapping[str, str], settings: Settings) -> TokenProvider:
@@ -82,7 +84,26 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
         jwks = make_jwks_cache(url=url, file=file, development=development) if url or file else None
         auth = Authenticator(jwks, issuer=issuer)
     engine = engine or make_engine()
+    from rpg_gm_agents.demo import DemoCampaign
+    DemoCampaign.__table__.create(engine, checkfirst=True)  # parties de démo du hub (CDC Parcours, lot 4)
     llm = llm or make_client(settings)
+    if llm.on_call is None and llm.provider.name != "fake":
+        from rpg_gm_agents.costs import CostLedger
+        llm.on_call = CostLedger(engine, settings.cost_run)  # suivi des coûts par test et par agent (CDC Claude API)
+    if llm.guard is None and llm.provider.name == "anthropic":
+        from rpg_gm_agents.llm.guard import ClaudeGuard, notifier_from_env
+        # Plafonds du crédit Claude API, bascule sur le faux fournisseur réactif et alertes (CDC Claude API, lot 3)
+        llm.guard = ClaudeGuard(engine, run_budget=settings.run_cap(), daily_budget=settings.daily_budget,
+                                monthly_budget=settings.monthly_budget, notify=notifier_from_env(e),
+                                currency=settings.cost_currency)
+
+    if llm.router is None and e.get("GM_AGENTS_HUB_URL"):
+        from rpg_gm_agents.llm.members import HubProviders, MemberRouter, load_master_key
+        # Fournisseur de la partie choisi par l'hôte au hub (CDC Fournisseurs d'IA en production, lots 2 et 3). En
+        # production hors préprod, aucune partie n'utilise le fournisseur du serveur (FIP-3).
+        llm.router = MemberRouter(engine, HubProviders(e["GM_AGENTS_HUB_URL"], tokens),
+                                  load_master_key(e.get("GM_AGENTS_PROVIDER_KEY_FILE")), settings,
+                                  members_only=production and e.get("GM_AGENTS_DEPLOYMENT", "").strip().lower() != "preprod")
 
     def sink(tr: ToolTrace) -> None:
         with Session(engine) as s:
@@ -100,15 +121,45 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     budgets = SessionBudgets()  # un SessionBudget partagé par session : plafonds garantis en concurrence
     media = MediaDirector(llm, registry, engine, settings, budgets)
     table = TableDice(engine, settings, tokens, e.get('TABLE_MCP_URL'), backends.get('table'), offline=offline_dice)
+    if llm.router is not None and getattr(llm.router, "notify", False) is None:
+        # Relève (lot 4, FIP-18, FIP-19) : la table annonce la relève à tous et, sans relève, donne la main à l'hôte.
+        llm.router.notify = table.report_relief
     register_mode_tool(registry, table)
     register_private_tools(registry, table)
     register_rules_tools(registry, table)
+    from rpg_gm_agents.hidden_rolls import register_hidden_roll_tools
+    hidden = register_hidden_roll_tools(registry, table)
+    from rpg_gm_agents.table_scenes import TableScenes, register_scene_tools
+    scenes = TableScenes(table)  # contenu préparé du scénario, lu et déclenché à la table (préparation, lot 5)
+    register_scene_tools(registry, scenes)
+    from rpg_gm_agents.table_loot import register_loot_tools
+    register_loot_tools(registry, scenes)  # butin, lot 2 : distribuer le butin préparé ou improvisé (BU-8, BU-9)
+    from rpg_gm_agents.npc_voice import NpcVoice, register_npc_tools
+    register_npc_tools(registry, NpcVoice(registry, scenes, table, settings))  # PNJ en session (identité des PNJ, lot 5)
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
                         arbiter=arbiter, narrator=narrator, media=media, budgets=budgets, dice_factory=table.roller,
-                        combat=TableCombat(table))
+                        combat=TableCombat(table), hidden=hidden)
+    turns.scenes = scenes
+    from rpg_gm_agents.safety import TableSafety
+    turns.safety = TableSafety(registry, llm)  # limites de la table dans le contexte du narrateur (garde-fous GF-4)
+    from rpg_gm_agents.campaign_memory import CampaignMemoryService
+    campaign_memory = CampaignMemoryService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
+                                            membership=membership)
+    from rpg_gm_agents.turn_review import TurnReviewer
+    # Relecture de chaque tour du MJ IA avant envoi (garde-fous GF-16 à GF-20).
+    turns.reviewer = TurnReviewer(engine=engine, registry=registry, llm=llm, safety=turns.safety, scenes=scenes,
+                                  combat=turns.combat, campaign_memory=campaign_memory)
+    turns.campaign_memory = campaign_memory  # relevé par lots après les tours, jamais attendu par le tour
+    narrator.recaps = lambda campaign_ref, session_id: getattr(
+        campaign_memory.recap_for(campaign_ref, before=session_id), "text", None)  # « Précédemment… » (lot 2)
     turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
     _recover_jobs(engine)
-    return Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets, table)
+    services = Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets,
+                        table, campaign_memory=campaign_memory)
+    from rpg_gm_agents.preparation_service import PreparationService
+    campaign_memory.prepare = lambda owners, lang: PreparationService(services).run(
+        lang=lang, owners=owners, limit=len(owners))  # scènes probables de la séance suivante (mémoire, lot 5)
+    return services
 
 
 def _recover_jobs(engine) -> None:

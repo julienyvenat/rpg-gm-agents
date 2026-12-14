@@ -140,24 +140,30 @@ def test_prompt_variant_changes_what_is_sent_to_the_model():
     assert "ROUTER-VARIANT-MARKER" in res.prompts
 
 
-def test_live_variant_requires_a_real_provider_and_prices_the_run(monkeypatch):
+def test_live_variant_requires_a_real_provider_and_prices_the_run(monkeypatch, tmp_path):
     bad = runner.run_one(BY_ID["melee_hit"], runner.Variant("live", mode="live", env={"LLM_PROVIDER": "fake"}))
     assert not bad.passed and "real LLM_PROVIDER" in bad.error  # erreur consignée, le banc continue
     sc = BY_ID["melee_hit"]
     from rpg_gm_agents.harness import _resolve
 
-    def fake_make_provider(settings):
+    def fake_make_provider(settings, **kw):
         p = FakeProvider([_resolve(x, ["{{pc0}}"]) for x in sc.gold])
         p.name = "openai"  # tarification réelle de la passerelle (pas « fake »)
         return p
 
     monkeypatch.setattr(runner, "make_provider", fake_make_provider)
+    monkeypatch.setenv("GM_AGENTS_DATABASE_URL", f"sqlite:///{tmp_path}/gm.sqlite")  # suivi des coûts des essais live
     env = {"LLM_PROVIDER": "openai", "OPENAI_API_KEY": "k", "LLM_PRICES": json.dumps({"m": {"input": 1.0, "output": 2.0}}),
            **{f"MODEL_{r}": "m" for r in ("ROUTER", "ARBITER", "NARRATOR", "DIRECTOR", "ARCHITECT")}}
     # le script du faux fournisseur référence l'UUID du PJ : on exécute sur la situation qui n'en dépend pas (pc cible = PNJ)
     out = runner.run_bench([runner.Variant("live-m", mode="live", env=env)], ["melee_hit"], repeats=2)
     assert len(out) == 2 and all(o.eur > 0 and o.tokens > 0 for o in out)  # coût calculé à partir des tarifs configurés
     assert report.summarize(out)["variants"]["live-m"]["runs"] == 2
+    from rpg_gm_agents.costs import current_month, month_report
+    from rpg_gm_agents.db import make_engine
+    runs = {t["run"]: t for t in month_report(make_engine(), current_month(), budget=100.0)["tests"]}
+    assert set(runs) == {"bench:live-m:melee_hit#0", "bench:live-m:melee_hit#1"}
+    assert runs["bench:live-m:melee_hit#0"]["cost"] == pytest.approx(out[0].eur)
 
 
 def test_unknown_scenario_defect_and_variant_mode_are_rejected():
@@ -315,7 +321,8 @@ def test_placebo_note_for_prompt_variants_in_fake_mode_and_failed_calls_are_coun
     c = LLMClient(FakeProvider([LLMUnavailable()]), Settings(provider="fake"))
     with pytest.raises(LLMUnavailable):
         asyncio.run(c.complete("router", [Message("user", "x")], SessionBudget(Settings(provider="fake").limits).open_turn()))
-    assert len(c.failures) == 1 and c.failures[0][0] == "router"
+    # Panne passagère : le nouvel essai automatique (ME-11) compte aussi comme appel échoué.
+    assert [role for role, _ in c.failures] == ["router", "router"]
 
 
 def test_cli_rejects_a_bad_variants_file_without_a_traceback(tmp_path, capsys):

@@ -20,7 +20,7 @@ from pydantic import Field
 
 from rpg_gm_agents.api.errors import request_id_var
 from rpg_gm_agents.errors import GMError
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import in_action, log_event
 from rpg_gm_agents.mcp_clients.tokens import read_service_token
 from rpg_gm_agents.refs import UNIVERSE_REF_MAX
 
@@ -85,6 +85,7 @@ class RestBridge:
         scheme, _, token = (req.headers.get("authorization", "") if req is not None else "").partition(" ")
         return token if scheme.lower() == "bearer" and token else None
 
+    @in_action  # stdio : chaque invocation ouvre son contexte ; HTTP : celui de la requête
     async def call(self, ctx: Context, tool: str, method: str, path: str, *, body: dict | None = None) -> CallToolResult:
         rid = request_id_var.get() or str(uuid.uuid4())
         t0 = time.monotonic()

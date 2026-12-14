@@ -251,3 +251,16 @@ def test_players_do_not_see_session_spend(tmp_path):
     e = setup(tmp_path)
     assert e.client.get(f"/api/v1/sessions/{e.sid}", headers=e.h("ana")).json()["spent_tokens"] is None
     assert e.client.get(f"/api/v1/sessions/{e.sid}", headers=e.h("mj")).json()["spent_tokens"] == 0
+
+
+def test_scene_consult_suggests_an_ambiance_the_human_gm_applies_or_not(tmp_path):
+    """Pupitre d'ambiance, lot 2 : devant un MJ humain, le MJ IA suggère l'ambiance ; rien n'est appliqué. Une ambiance
+    hors du vocabulaire de la bibliothèque est écartée."""
+    sug = {"ambiance": "Brume, cordages qui grincent.", "gm_tip": "Laisse un silence.", "image_worthy": False,
+           "image_prompt": None, "music": "tension"}
+    e = setup(tmp_path, [sug, dict(sug, music="dubstep"), {k: v for k, v in sug.items() if k != "music"}])
+    r = post(e, "scene", {"session_id": e.sid, "text": "Le quai la nuit", "lang": "fr"}).json()
+    assert r["applied"] is False and r["suggestion"]["music"] == "tension"
+    assert post(e, "scene", {"session_id": e.sid, "text": "idem"}).json()["suggestion"]["music"] is None
+    assert post(e, "scene", {"session_id": e.sid, "text": "idem"}).json()["suggestion"]["music"] is None
+    assert_no_side_effects(e)

@@ -1,0 +1,221 @@
+"""Passage de l'agent de préparation sur la file du codex (CDC Préparation du scénario, lot 1).
+
+Enregistrer une scène, un PNJ ou un lieu dans le Studio la place dans la file de préparation du codex (PS-1, PS-3). Ce
+service la vide : pour chaque scène (ou univers), il lit le matériau, ne redemande au modèle que les parties touchées,
+puis enregistre les éléments. Avec `GM_AGENTS_PREPARER_MEDIA=on` (lot 2), il demande ensuite leurs fichiers à rpg-media
+(voix, image, ambiance de banque) et les rattache aux éléments aux passages suivants ; la demande reste en file tant
+qu'un média est en cours. `watch` le fait tourner en continu (`rpg-gm-agents prepare --watch`) : la préparation est
+alors déclenchée sans aucune action du créateur. Jamais pendant un tour de jeu : c'est un travail hors partie.
+"""
+from __future__ import annotations
+
+import asyncio
+import uuid
+from typing import Any
+
+from rpg_gm_agents.agents.identity import CLONING
+from rpg_gm_agents.agents.prepared_media import (TRANSIENT, digest, element_in, license_from, request_for, safe_code,
+                                                 uuid_of)
+from rpg_gm_agents.agents.preparer import ROLE, error_element, plan, prepare_material, touched
+from rpg_gm_agents.config import Limits
+from rpg_gm_agents.errors import BudgetExceeded, GMError
+from rpg_gm_agents.llm.budget import SessionBudget
+from rpg_gm_agents.logging_utils import in_action, log_event
+from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
+
+MAX_OWNERS_PER_RUN = 50
+
+
+class PreparationService:
+    def __init__(self, services) -> None:
+        self.s = services
+
+    def _ctx(self, run_id: str, lang: str) -> CallContext:
+        return CallContext(view="gm", session_id=f"prepare-{run_id}", turn_id=run_id, lang=lang)
+
+    async def queue(self, ctx: CallContext, limit: int) -> list[tuple[str, str]]:
+        res = await self.s.registry.call(ENGINE, "get_preparation_queue", {"limit": limit}, ctx)
+        if not res.ok:
+            raise GMError("The codex preparation queue is not available", reason=f"queue_{res.error_code}"[:60])
+        items = (res.data or {}).get("items", []) if isinstance(res.data, dict) else []
+        return [(item["universe_id"], item["owner_id"]) for item in items
+                if isinstance(item, dict) and item.get("universe_id") and item.get("owner_id")]
+
+    async def prepare_owner(self, ctx: CallContext, universe_id: str, owner_id: str, budget, *, model: str,
+                            max_tokens: int) -> dict[str, Any]:
+        result: dict[str, Any] = {"universe_id": universe_id, "owner_id": owner_id}
+        read = await self.s.registry.call(ENGINE, "get_preparation_material", {"universe_id": universe_id, "owner_id": owner_id}, ctx)
+        if not read.ok:
+            return {**result, "outcome": "unavailable", "error": read.error_code}
+        material = read.data
+        revision = int(material.get("request_revision") or 0)
+        acknowledge = revision
+        try:
+            prepared = await prepare_material(self.s.llm, material, budget, lang=ctx.lang, max_tokens=max_tokens)
+        except BudgetExceeded:
+            raise
+        except GMError as exc:
+            # Échec du modèle ou du fournisseur : les parties touchées passent « à revoir » (en gardant leur dernier
+            # contenu) et la demande reste en file pour le prochain passage.
+            todo, retire = touched(plan(material, ctx.lang), material.get("elements") or [])
+            prepared = {"todo": todo, "retire": [], "elements": [error_element(part, key, "generation_failed",
+                        material.get("elements") or []) for part in todo for key in part.todo]}
+            result["error"] = exc.reason or exc.code
+            acknowledge = 0
+        elements, pending = prepared["elements"], False
+        if self.s.settings.preparer_media and material.get("scene") is not None:
+            elements, pending = await self.attach_media(ctx, universe_id, material, prepared)
+            if pending:
+                acknowledge = 0  # un média tourne encore : la demande repasse en fin de file, sans nouvel appel au modèle
+        submit = {"request_revision": acknowledge, "generator": {"agent": ROLE, "model": model},
+                  "elements": elements, "retire": prepared["retire"]}
+        themes = prepared.get("sensitive_themes")
+        if themes:
+            submit["sensitive_themes"] = themes  # garde-fous GF-5 : le codex ne l'écrit que si le scénario n'en déclare aucun
+        if not elements and not prepared["retire"] and not themes and acknowledge == 0 and not result.get("error") and not pending:
+            return {**result, "outcome": "unchanged", "generated": [], "written": 0}
+        stored = await self.s.registry.call(ENGINE, "store_prepared_elements",
+                                            {"universe_id": universe_id, "owner_id": owner_id, "submit": submit}, ctx)
+        if not stored.ok:
+            return {**result, "outcome": "unavailable", "error": stored.error_code}
+        report = stored.data or {}
+        changed = prepared["todo"] or prepared["retire"] or len(elements) > len(prepared["elements"]) or elements != prepared["elements"]
+        outcome = ("failed" if result.get("error") else "media_pending" if pending
+                   else "prepared" if changed else "unchanged")
+        return {**result, "outcome": outcome, "generated": [part.name for part in prepared["todo"]],
+                "written": len(report.get("written", [])), "skipped_corrected": report.get("skipped_corrected", []),
+                "retired": report.get("retired", []),
+                "errors": sum(1 for element in elements if element.get("status") == "error")}
+
+    async def attach_media(self, ctx: CallContext, universe_id: str, material: dict[str, Any],
+                           prepared: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+        """Demande ou rattache le média de chaque élément de la scène (lot 2). Rend les éléments à enregistrer (ceux de
+        l'étape texte, plus ceux dont le média a avancé) et si un média est encore en cours.
+
+        Un élément corrigé à la main ou improvisé n'est jamais touché (PS-6) ; un élément en erreur attend une
+        modification ou une regénération demandée par le créateur."""
+        existing = {(e["kind"], e["key"]): e for e in material.get("elements") or [] if not e.get("improvised")}
+        locked = {key for key, e in existing.items() if e.get("corrected")}
+        retired = {(r["kind"], r["key"]) for r in prepared["retire"]}
+        written = {(e["kind"], e["key"]): e for e in prepared["elements"]}
+        current = {key: e for key, e in existing.items() if key not in retired and key not in locked}
+        current.update(written)
+        out = dict(written)
+        pending = False
+        universe_ref = "codex:" + universe_id
+        for key, element in current.items():
+            if element.get("status") == "error":
+                continue
+            spec = request_for(element, universe_ref, ctx.lang, self.s.settings, material.get("identities"))
+            if spec is None:
+                continue
+            tool, body = spec
+            want = digest(tool, body)
+            media = element.get("media") or {}
+            if media.get("input") == want and (media.get("assets") or media.get("error")):
+                continue  # déjà rattaché (ou en échec) pour cette demande exacte
+            updated = await self._media_step(ctx, element_in(element), tool, body, want,
+                                             media.get("job") if media.get("input") == want else None)
+            if updated is not None:
+                out[key] = updated
+                pending = pending or updated["status"] == "in_progress"
+            else:
+                pending = True  # lecture du job impossible pour l'instant : on repassera
+        return list(out.values()), pending
+
+    async def _media_step(self, ctx: CallContext, element: dict[str, Any], tool: str, body: dict[str, Any], want: str,
+                          job_id: str | None) -> dict[str, Any] | None:
+        reg = self.s.registry
+        try:
+            if job_id is None:
+                res = await reg.call(ENGINE, tool, {"body": body}, ctx)
+                if not res.ok:
+                    return self._media_failed(element, want, None, res.error_code)
+                job = res.data or {}
+                if not isinstance(job.get("id"), str):
+                    return self._media_failed(element, want, None, "media_invalid_response")
+            else:
+                res = await reg.call(ENGINE, "get_prepared_job", {"ident": uuid_of(job_id, "job/")}, ctx)
+                if not res.ok:
+                    return None if res.error_code in TRANSIENT else self._media_failed(element, want, job_id, res.error_code)
+                job = res.data or {}
+            ident = job.get("id") or job_id
+            if job.get("status") == "failed":
+                return self._media_failed(element, want, ident, job.get("error_code"))
+            if job.get("status") != "done" or not job.get("asset_ids"):
+                return {**element, "status": "in_progress", "error_code": None, "media": {"input": want, "job": ident}}
+            if (body.get("speech") or {}).get("reference_asset_id") and job.get("provider") not in CLONING:
+                # Voix générique de repli (GPU local arrêté) : la réplique attend le retour de la voix du PNJ.
+                return {**element, "status": "in_progress", "error_code": None, "media": {"input": want}}
+            assets = ["media:" + str(asset) for asset in job["asset_ids"]]
+            done = {**element, "status": "ready", "error_code": None,
+                    "media": {"input": want, "job": ident, "assets": assets}}
+            if element["kind"] == "music":
+                read = await reg.call(ENGINE, "get_prepared_asset", {"ident": uuid_of(assets[0], "asset/")}, ctx)
+                if not read.ok:
+                    return None if read.error_code in TRANSIENT else self._media_failed(element, want, ident, read.error_code)
+                licence = license_from(read.data or {}, ctx.lang)
+                if licence is None:
+                    return self._media_failed(element, want, ident, "license_missing")
+                done.update(origin="sound_bank", license=licence)
+            return done
+        except GMError as exc:
+            return self._media_failed(element, want, job_id, exc.reason or exc.code)
+
+    @staticmethod
+    def _media_failed(element: dict[str, Any], want: str, job_id: str | None, code: Any) -> dict[str, Any]:
+        """Échec passager : nouvelle demande au prochain passage ; sinon l'élément passe « à revoir » (PS-5 : il garde son
+        texte et ne bloque pas la scène)."""
+        code = safe_code(code)
+        if code in TRANSIENT:
+            return {**element, "status": "in_progress", "error_code": None, "media": {"input": want}}
+        media = {"input": want, "error": code, **({"job": job_id} if job_id else {})}
+        return {**element, "status": "error", "error_code": code, "media": media}
+
+    @in_action  # un passage hors requête : son propre request_id
+    async def run(self, *, lang: str = "fr", owners: list[tuple[str, str]] | None = None, limit: int = 10) -> dict[str, Any]:
+        """Prépare `owners` ((univers, scène ou univers)), ou les `limit` premières demandes de la file du codex."""
+        if not 1 <= limit <= MAX_OWNERS_PER_RUN or lang not in ("fr", "en"):
+            raise GMError("Invalid limit", reason="bad_limit")
+        cfg = self.s.settings
+        run_id = str(uuid.uuid4())
+        ctx = self._ctx(run_id, lang)
+        todo = list(dict.fromkeys(owners))[:limit] if owners else await self.queue(ctx, limit)
+        budget = SessionBudget(Limits(cfg.preparer_max_tokens, cfg.preparer_max_tokens, cfg.preparer_max_eur,
+                                      cfg.preparer_max_eur)).open_turn()
+        model = cfg.model_for(ROLE)
+        results: list[dict[str, Any]] = []
+        for index, (universe_id, owner_id) in enumerate(todo):
+            try:
+                result = await self.prepare_owner(ctx, universe_id, owner_id, budget, model=model,
+                                                  max_tokens=min(4000, cfg.preparer_max_tokens // 4))
+            except BudgetExceeded:
+                results.extend({"universe_id": u, "owner_id": o, "outcome": "budget_exceeded"} for u, o in todo[index:])
+                break
+            except GMError as exc:
+                result = {"universe_id": universe_id, "owner_id": owner_id, "outcome": "failed", "error": exc.reason or exc.code}
+            results.append(result)
+            log_event("preparer.owner", reason=result["outcome"], session_id=ctx.session_id)
+        counts: dict[str, int] = {}
+        for result in results:
+            counts[result["outcome"]] = counts.get(result["outcome"], 0) + 1
+        return {"run_id": run_id, "model": model, "lang": lang, "results": results, "counts": counts,
+                "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)}}
+
+    async def watch(self, *, lang: str = "fr", limit: int = 10, interval: float = 30.0, passes: int | None = None,
+                    on_report=None) -> int:
+        """Vide la file en continu : un passage, puis une pause si la file était vide ou en échec. Rend le nombre de passages."""
+        done = 0
+        while passes is None or done < passes:
+            try:
+                report = await self.run(lang=lang, limit=limit)
+            except GMError as exc:
+                report = {"results": [], "counts": {}, "error": exc.reason or exc.code}
+            done += 1
+            if on_report is not None:
+                on_report(report)
+            busy = any(r["outcome"] == "prepared" for r in report["results"]) and not report["counts"].get("budget_exceeded")
+            if passes is not None and done >= passes:
+                break
+            await asyncio.sleep(0 if busy else interval)
+        return done

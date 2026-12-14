@@ -57,6 +57,49 @@ class Turn(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class TurnReview(SQLModel, table=True):
+    """Relecture d'un tour du MJ IA (garde-fous GF-16 à GF-20) : identifiants et thèmes rendus, étage, verdict, durée.
+
+    Jamais de nom de joueur ni de limite : des ids du codex, des ids de thèmes et des codes de refus. `correction` :
+    raisons d'un refus tardif de l'étage 2, à corriger au tour suivant (`corrected_by`)."""
+    __tablename__ = "turn_review"
+    turn_id: str = Field(foreign_key="turn.id", primary_key=True)
+    session_id: str = Field(foreign_key="game_session.id", index=True)
+    cites: Optional[dict[str, Any]] = Field(default=None, sa_column=Column(JSON))
+    stage: int = 1  # 0 : rien à relire ; 1 : code ; 2 : petit modèle
+    verdict: str = "pass"  # pass | rewritten | stripped | late | unavailable
+    duration_ms: int = 0
+    reasons: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    attempts: int = 1
+    late_verdict: Optional[str] = None  # verdict de l'étage 2 arrivé après le départ du tour
+    correction: Optional[list[str]] = Field(default=None, sa_column=Column(JSON))
+    corrected_by: Optional[str] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class SessionSuspension(SQLModel, table=True):
+    """MJ IA suspendu par l'hôte depuis la console de la table (H-5) : aucun nouveau tour tant qu'il n'est pas repris."""
+    __tablename__ = "session_suspension"
+    session_id: str = Field(foreign_key="game_session.id", primary_key=True)
+    suspended: bool = False
+    updated_by: str
+    operation_id: str
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class SuspensionReceipt(SQLModel, table=True):
+    """Une opération suspend/resume n'est appliquée qu'une fois : rejouée plus tard, elle ne change plus rien."""
+    __tablename__ = "session_suspension_receipt"
+    session_id: str = Field(foreign_key="game_session.id", primary_key=True)
+    operation_id: str = Field(primary_key=True)
+    suspended: bool
+
+
+def suspended(db, session_id) -> bool:
+    row = db.get(SessionSuspension, session_id)
+    return bool(row and row.suspended)
+
+
 class CampaignModelChoice(SQLModel, table=True):
     __tablename__ = 'campaign_model_choice'
     campaign_ref: str = Field(primary_key=True)
@@ -102,6 +145,104 @@ class MemorySummary(SQLModel, table=True):
     scope: str  # all | gm
     upto_seq: int = 0
     text: str = ""
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class UndoPoint(SQLModel, table=True):
+    """Seul tour annulable d'une séance (garde-fous GF-14, GF-15) : ses messages, à partir de `from_seq`, restent hors du
+    résumé glissant et de la mémoire de campagne tant qu'un autre tour ne l'a pas suivi."""
+
+    session_id: str = Field(foreign_key="game_session.id", primary_key=True)
+    turn_id: str
+    from_seq: int
+
+
+class XCardNote(SQLModel, table=True):
+    """Passage écarté par une carte X (garde-fous GF-9), sans auteur : il reste hors de la suite de la séance."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    session_id: str = Field(foreign_key="game_session.id", index=True)
+    excerpt: str
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class BenchCase(SQLModel, table=True):
+    """Cas du banc d'évaluation tiré d'une correction appliquée (garde-fous GF-23) : contexte du tour (résumé, derniers
+    messages), tour fautif et correction, les noms des personnages remplacés par « PJ n » et sans aucun sujet. Proposé,
+    il n'entre dans le banc qu'une fois validé par Julien ou un agent (`avoid` : phrases que la reprise ne doit plus dire)."""
+    __tablename__ = "bench_case"
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
+    turn_key: str = Field(unique=True)  # sha256 du tour de correction : un cas par correction, sans lien vers le tour
+    status: str = "proposed"  # proposed | validated
+    lang: str = "en"
+    summary: str = ""
+    history: list[dict[str, str]] = Field(default_factory=list, sa_column=Column(JSON))  # [{role, text}]
+    faulty: str
+    correction: str
+    forced: bool = False  # appliquée par l'hôte malgré le refus du MJ IA
+    actor: str = ""  # « PJ n » de celui qui a corrigé
+    avoid: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    validated_by: Optional[str] = None
+    validated_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class CampaignMemoryCursor(SQLModel, table=True):
+    """Avancement de l'IA de mémoire de campagne sur une séance (CDC mémoire, lot 1) : messages déjà relevés. Clé : la
+    session du MJ IA, ou l'UUID de la séance du hub pour un MJ humain (`MemoryJournalSession`).
+
+    `upto_seq` n'avance qu'après un relevé enregistré dans le hub : un échec (modèle, hub) laisse les messages pour le
+    lot suivant ou pour le rattrapage, sans jamais bloquer la partie."""
+    __tablename__ = "campaign_memory_cursor"
+    session_id: str = Field(primary_key=True)
+    upto_seq: int = 0
+    scene_ref: Optional[str] = None  # scène en cours annoncée par la table ou le MJ (MC-2)
+    scenario_ref: Optional[str] = None  # scenario/<slug> du codex, quand le hub ou la table le donne
+    final_done: bool = False  # passage de fin de séance (lieux ratés) fait après la clôture
+    passes: int = 0
+    failures: int = 0  # échecs de suite (remis à zéro au premier succès)
+    spent_tokens: int = 0  # dépense de l'IA de mémoire, suivie à part du plafond de la séance
+    spent_eur: float = 0.0
+    last_outcome: Optional[str] = None  # recorded | unchanged | failed | skipped
+    last_error: Optional[str] = None
+    counts: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class MemoryJournalSession(SQLModel, table=True):
+    """Séance d'un MJ humain annoncée par la table (CDC mémoire, MC-4) : sans transcription du MJ IA, la mémoire est
+    relevée dans le journal de la séance du hub."""
+    __tablename__ = "memory_journal_session"
+    hub_session_id: str = Field(primary_key=True)
+    campaign_ref: str = Field(index=True)
+    universe_ref: str
+    edition_id: str
+    lang: str = "en"
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class CampaignRecap(SQLModel, table=True):
+    """Résumé joueurs d'une séance close (CDC mémoire, lot 2, MC-7 à MC-11) : rédigé à partir des seuls messages
+    publics, lu en début de séance suivante de la même campagne et consultable par ses membres."""
+    __tablename__ = "campaign_recap"
+    session_id: str = Field(primary_key=True)  # séance résumée : session du MJ IA, ou UUID hub (MJ humain)
+    campaign_ref: str = Field(index=True)
+    hub_session_id: Optional[str] = None
+    lang: str = "en"
+    text: str
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class NextSessionPreparation(SQLModel, table=True):
+    """Scènes à préparer d'avance pour la séance suivante (CDC mémoire, lot 5, MC-18), choisies en fin de séance. La
+    préparation tourne hors du passage de mémoire ; une scène en échec reste ici et le rattrapage la reprend."""
+    __tablename__ = "next_session_preparation"
+    session_id: str = Field(primary_key=True)  # séance close : session du MJ IA, ou UUID hub (MJ humain)
+    universe_id: str  # universe/<slug> du codex (univers de base)
+    scenes: list[str] = Field(default_factory=list, sa_column=Column(JSON))  # scènes restant à préparer
+    done: bool = False
+    attempts: int = 0
+    last_error: Optional[str] = None
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -169,6 +310,46 @@ class ToolTraceRow(SQLModel, table=True):
     ok: bool
     error_code: Optional[str] = None
     duration_ms: int = 0
+
+
+class LLMCostRow(SQLModel, table=True):
+    """Suivi des coûts des modèles (CDC Claude API, lot 2) : un appel facturé par ligne, rangé par test et par agent."""
+    __tablename__ = "llm_cost"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    run: str = Field(index=True)  # libellé du test ou du lancement (LLM_COST_RUN, ou bench:<variant>:<situation>#<essai>)
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    provider: str
+    model: str
+    role: str  # agent : router, arbiter, narrator, director, memory…
+    input_tokens: int = 0  # hors cache
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost: float = 0.0  # unité de LLM_PRICES (LLM_COST_CURRENCY)
+    batch: bool = False
+    failed: bool = False  # appel facturé dont la réponse était inutilisable (refus, sortie invalide)
+
+
+class LLMFallbackRow(SQLModel, table=True):
+    """Appel servi par le faux fournisseur réactif au lieu de Claude API (CDC Claude API, lot 3, CA-8)."""
+    __tablename__ = "llm_fallback"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    run: str = Field(index=True)
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    model: str  # modèle Claude remplacé
+    role: str
+    reason: str  # run_cap | day_cap | month_cap | api_rate_limited | api_unavailable | guard_unavailable
+
+
+class LLMBudgetAlertRow(SQLModel, table=True):
+    """Alerte du budget mensuel du crédit Claude API (CA-9) : une par mois et par seuil."""
+    __tablename__ = "llm_budget_alert"
+    month: str = Field(primary_key=True)  # AAAA-MM (UTC)
+    threshold: int = Field(primary_key=True)  # 50 | 80 (%)
+    created_at: datetime = Field(default_factory=utcnow)
+    spent: float = 0.0
+    budget: float = 0.0
+    delivered: bool = False  # remise à Julien par notification Paperclip
 
 
 def database_url() -> str:

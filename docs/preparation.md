@@ -1,0 +1,147 @@
+# Agent de préparation du scénario (lot 1)
+
+CDC « Préparation du scénario en amont » v1.0, lot 1 (PS-1 à PS-3, PS-7). Code : `rpg_gm_agents/agents/preparer.py`
+(plan, empreintes, prompt) et `rpg_gm_agents/preparation_service.py` (passage sur la file). Tests :
+`tests/test_preparer.py`, avec le faux fournisseur réactif et un faux codex au contrat du lot 0 de rpg-codex
+(`docs/preparation.md` du codex).
+
+## Déclenchement
+
+Le codex met en file, sans action du créateur, toute scène enregistrée au Studio, les scènes d'un PNJ ou d'un lieu
+modifié, et le stock d'un univers créé ou modifié. `rpg-gm-agents prepare --watch` vide cette file en continu
+(pause `--interval`, 30 s par défaut, quand elle est vide) : c'est la préparation automatique. Sans `--watch`, un seul
+passage ; `--scene universe/x:scene/y` prépare une scène précise. Jamais pendant un tour de jeu. Langue des textes :
+`--lang`, sinon `GM_AGENTS_PREPARER_LANG` (`fr` par défaut), la même pour la file et pour la préparation d'avance de la
+mémoire de campagne (lot 5, voir `campaign-memory.md`).
+
+## Ce qui est préparé
+
+| Rattachement | Éléments (clé) |
+| --- | --- |
+| Scène | `narration` (`main`), `image` (`main`, prompt anglais), `music` (`main` : humeur + requête de banque de sons + ton de la scène `ambiance` : calme, tension, mystere, victoire, repos ou taverne, écarté s'il sort de ce vocabulaire ; pupitre d'ambiance, lot 2), `npc_line` (`<pnj>#1`, `<pnj>#2` par PNJ présent), `waiting_text` (`1` à `3`), `loot` (`encounter/<slug>` par rencontre de la scène, `location/<slug>` pour son lieu) |
+| Univers | `waiting_text` (`1` à `8`), stock de secours (PS-7) |
+
+Narration, répliques, textes d'attente et butin sont `ready`.
+
+**Butin** (CDC Butin, lot 2 : BU-8) : pour chaque rencontre de la scène (lue dans `encounters` du matériau) et pour son
+lieu, le modèle propose un titre, comment le trouver, quelques objets nommés (un objet mystérieux est marqué inconnu) et
+des pièces. Aucun poids ni prix n'est inventé : le créateur donne une référence du SRD dans le Studio, et le moteur de
+règles fournit alors poids et prix. Un lieu sans butin a un butin vide. Chaque butin ne dépend que de sa rencontre (ou
+du lieu), de la scène et du monde : modifier une rencontre ne redemande que son butin ; un butin corrigé n'est jamais
+réécrit. Image et musique restent `in_progress` jusqu'à leur fichier de
+rpg-media (voir « Médias » ci-dessous).
+
+## Médias (lot 2)
+
+Avec `GM_AGENTS_PREPARER_MEDIA=on`, l'agent demande ensuite à rpg-media le fichier de chaque élément, toujours sans
+action du créateur (PS-2, PS-4) ; code : `rpg_gm_agents/agents/prepared_media.py`, tests :
+`tests/test_preparer_media.py` (faux media au contrat de `docs/preparation.md` de rpg-media).
+
+| Élément | Demande à rpg-media | Réglage |
+| --- | --- | --- |
+| `narration` | voix (`generate_speech`) | `GM_AGENTS_PREPARER_SPEECH_PROVIDER` (`default` = Piper), `_SPEECH_FORMAT` (`wav`), `_NARRATOR_VOICE` |
+| `npc_line` | voix clonée de la voix confirmée du PNJ (ou de son type de créature) ; sans voix confirmée, une voix de l'opérateur, la même d'une scène à l'autre | `GM_AGENTS_IDENTITY_SPEECH_PROVIDER` (`default` = GPU local) ; sinon `GM_AGENTS_PREPARER_NPC_VOICES` (liste ; vide = voix du narrateur) |
+| `image` | image de scène 1536×1024 (`generate_image`) | `GM_AGENTS_PREPARER_IMAGE_PROVIDER` (`openrouter-image`) |
+| `music` | son de banque (`generate_sound`) : source, licence et attribution gardées, `origin: sound_bank` | `GM_AGENTS_PREPARER_SOUND_PROVIDER` (`default`) |
+| `waiting_text` | aucune (texte en v1) | |
+
+- **Autorité** : outils `prepare_*`, `get_prepared_job`, `get_prepared_asset` (mêmes outils MCP de media), jeton de
+  service avec `media:prepare`, sans campagne, `universe_ref: codex:<univers>`. Le hub doit accorder ce scope à
+  `gm-agents` (`"rpg-media": ["media:read", "media:generate", "media:prepare"]`).
+- **Suivi** dans le champ `media` de l'élément : `input` (empreinte de la demande), `job`, puis `assets` ou `error`.
+  Une demande inchangée n'est jamais renvoyée ; un texte, un prompt, une requête ou une voix qui change refait le seul
+  média touché. Tant qu'un média tourne, l'élément est `in_progress` et la demande du codex repasse en fin de file
+  (`request_revision: 0`) : le passage suivant relit les jobs, **sans** nouvel appel au modèle.
+- **Corrigé à la main** (PS-6) : aucun média n'est demandé pour lui, même sa voix.
+- **Échecs** : `hub_unavailable`, `worker_interrupted` ou une limite de débit sont retentés au passage suivant ; tout autre
+  échec (refus de media, fournisseur non configuré, `sound_not_found`…) met l'élément `error` (« à revoir »), en gardant
+  son texte : la scène reste jouable et la demande est traitée. Ce texte n'est pas redemandé au modèle : seule une
+  modification de la scène (empreinte changée) ou une regénération demandée par le créateur relance l'élément.
+- **Coût** : `openrouter-image` n'accepte que les modèles gratuits approuvés et le budget de media (0 EUR par défaut) ;
+  sans modèle gratuit configuré, l'image passe « à revoir ». Le fournisseur local d'images (CDC Identité des PNJ) le
+  remplacera.
+- Voix des PNJ (CDC Identité des PNJ, lot 3) : le matériau d'une scène donne le bloc identité de ses PNJ (`identities`).
+  Une réplique d'un PNJ à la voix confirmée est clonée de son extrait de référence (`reference_asset_id`,
+  `reference_text`). Confirmer une nouvelle voix remet les scènes du PNJ en file : la demande change, la réplique est
+  réenregistrée. Si media retombe sur une voix générique (GPU local arrêté), la réplique reste `in_progress` et attend
+  le retour du GPU : jamais une autre voix que celle du PNJ. Voir [identité des PNJ](npc-identity.md).
+
+## Repréparation partielle (PS-3) et corrections (PS-6)
+
+Chaque partie (narration, image, musique, répliques d'un PNJ, textes d'attente) a une empreinte SHA-256 de ses seules
+entrées : champs lus de la scène, du lieu, du PNJ, de l'acte, du scénario et de l'univers, langue et version de la
+consigne. Le prompt n'envoie que les entrées des parties demandées, avec les mêmes champs (`FIELDS`) bornés de la même
+façon (3 000 caractères par texte et par langue) : un texte lu par le modèle est toujours dans l'empreinte de la partie.
+Seules les parties dont l'empreinte a changé, qui manquent ou qui sont en erreur sont redemandées, en un appel au modèle
+par scène.
+
+| Modification | Parties repréparées |
+| --- | --- |
+| un PNJ présent | ses répliques |
+| l'acte ou le scénario | la narration |
+| la scène, son lieu ou l'univers | toutes les parties de la scène |
+
+Un élément corrigé à la main est exclu **avant** l'appel au modèle : il n'est même pas demandé. Le codex refuse de
+toute façon de l'écrire ou de le retirer. Un PNJ retiré de la scène : ses répliques non corrigées sont retirées.
+
+Les dénouements d'une scène (`issues`) ne sont jamais envoyés au modèle. Le matériau est balisé comme donnée (`<` et
+`>` neutralisés) : une consigne cachée dans un texte du Studio n'est pas suivie.
+
+## Échecs et budget
+
+- Le modèle échoue : les parties touchées passent `error` (`generation_failed`, en gardant leur dernier contenu, donc
+  « à revoir » dans le Studio). La demande reste en file, repasse en fin de file et sera retentée plus tard : une scène
+  qui échoue ne bloque pas les autres.
+- Une sortie manquante pour un élément : `error` / `missing_output`.
+- Plafond par passage : `GM_AGENTS_PREPARER_MAX_TOKENS` (200 000) et `GM_AGENTS_PREPARER_MAX_EUR` (1,00). Au-delà,
+  le passage s'arrête et les scènes restantes attendent le suivant (`budget_exceeded`).
+
+## Droits
+
+Outils `get_preparation_queue`, `get_preparation_material` et `store_prepared_elements` du codex, avec le scope de
+service `codex:prepare` (jamais exposé à un modèle, rôle `engine` seulement). Le hub doit l'accorder au compte de
+service de rpg-gm-agents : ajouter `"codex:prepare"` à ses grants `rpg-codex`.
+
+## En partie : le MJ IA joue le contenu préparé (lot 5)
+
+Code : `rpg_gm_agents/table_scenes.py`. Tests : `tests/test_table_scenes.py`. Côté table : rpg-table `docs/scenes.md`.
+
+À chaque tour d'action ou de jeu de rôle du MJ IA, le code lit la table (`get_prepared_scenes`, scope `table:read`) et
+met dans les faits du narrateur `scenario` : scène en cours, scènes prévues, état du hors scénario. La table, et non le
+modèle, sait depuis quand la partie est hors scénario et quel délai l'hôte a réglé (console, 15 min par défaut). Quand
+ce délai est atteint, les faits portent aussi `return_to_scenario {scene_id, title}`. Une table muette n'empêche jamais
+de narrer : les faits sont alors absents.
+
+Outils locaux du narrateur (vue joueurs seulement ; une consultation du MJ humain ne déclenche rien à la table) :
+
+| Outil | Outil MCP de la table | Rôle |
+|---|---|---|
+| `list_prepared_content` | `get_prepared_scenes`, `get_prepared_scene` | scène en cours et contenu prêt, avec ses ids (PS-11) |
+| `launch_prepared_scene` | `launch_prepared_scene` | la table joue la narration, l'image et la musique préparées |
+| `play_prepared_content` | `play_prepared_element` | une réplique, une narration, une image ou la musique, jamais réécrite |
+| `add_live_content` | `add_live_content` | texte ou réplique en direct, gardé dans l'univers (PS-12) |
+| `improvise_element` | `improvise_element` | PNJ, lieu ou scène inventé, marqué « improvisé » (PS-13) |
+| `flag_off_scenario` | `set_off_script` (vrai) | signale le hors scénario (PS-18) ; le MJ humain est prévenu |
+| `return_to_scenario` | `set_off_script` (faux), puis `launch_prepared_scene` | après le récit d'un événement qui ramène au scénario (PS-16) |
+
+Les écritures portent `table:state table:write` et une opération dérivée du tour et de la demande : un tour relancé ne
+diffuse rien deux fois.
+
+### Butin (CDC Butin, lot 2 : BU-8, BU-9)
+
+Code : `rpg_gm_agents/table_loot.py`. Tests : `tests/test_table_loot.py`, `tests/test_claude_loot.py`. Outils locaux du
+narrateur, en partie seulement (vue joueurs ; une consultation du MJ humain ne donne rien) :
+
+| Outil | Appels | Rôle |
+|---|---|---|
+| `list_scene_loot` | codex `list_prepared_elements` (kind `loot`, vue MJ), characters `get_party_inventory` | butin de la scène (en cours par défaut), comment le trouver, déjà donné ou non ; un objet inconnu ne montre que son nom, jamais ses propriétés ni sa référence |
+| `give_prepared_loot` | characters `prepare_loot` (`status: found`, `source_ref: codex:prepared/…`) | les joueurs trouvent le butin : il entre dans l'inventaire du groupe, visible de tous, au journal |
+| `improvise_loot` | table `improvise_loot`, puis characters `prepare_loot` | butin inventé : noté dans la version de la campagne (BU-9), puis donné |
+| `share_loot` | characters `share_loot` | objets au sac commun, pièces à la caisse commune |
+
+L'opération d'un don dérive de la campagne et de l'élément du codex : un butin n'est donné qu'une fois, même après une
+coupure, un tour relancé ou une correction du créateur entre deux dons (`already_given`). Le MJ IA n'a que la lecture sur
+le codex de la campagne : le butin improvisé y est écrit par la table. Si la table ou le codex ne répondent pas, le
+butin est donné quand même, sans trace codex (`traced: false`) : le tour n'est jamais bloqué. La consigne du narrateur lui demande de déclencher le contenu préparé plutôt que de le
+réinventer, et de ramener les joueurs quand `return_to_scenario` est présent. Le faux fournisseur réactif le fait :
+il appelle `return_to_scenario` une fois, puis narre l'événement du retour.

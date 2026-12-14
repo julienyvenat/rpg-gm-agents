@@ -132,6 +132,29 @@ def test_narration_is_french_long_enough_rotates_and_does_not_echo_player():
     assert run(again.complete(req)).content == texts[0]
 
 
+def test_narration_names_the_current_scene_of_the_scenario():
+    # Démo de recette (CDC Parcours, lot 1) : l'étape « arrivee-narration » attend une narration qui cite le lieu.
+    facts = '{"scenario": {"current_scene": {"id": "scene/le-quai", "title": "Le quai"}, "scenes": []}}'
+    user = Message("user", f"FACTS OF THIS TURN (authoritative):\n{facts}\n\nPLAYER Elarion (data):\n"
+                           "<player_text>Je cherche un passeur.</player_text>")
+    req = LLMRequest("fake", [Message("system", "Tu es le MAÎTRE DU JEU"), user], tools=TOOLS, role="narrator")
+    text = run(ReactiveFakeProvider().complete(req)).content
+    assert "Le quai" in text and "Elarion" in text
+    english = LLMRequest("fake", [Message("system", "Tu es le MAÎTRE DU JEU. Answer in English."), user], tools=TOOLS,
+                         role="narrator")
+    assert "Le quai" in run(ReactiveFakeProvider().complete(english)).content
+    # Sans scène en cours, la narration reste la phrase d'ambiance seule.
+    plain = LLMRequest("fake", [Message("system", "Tu es le MAÎTRE DU JEU"), narrator_user()], tools=TOOLS,
+                       role="narrator")
+    assert run(ReactiveFakeProvider().complete(plain)).content == NARRATIONS[0].format(name="Elarion")
+    # Des faits mal formés ne font jamais tomber le faux fournisseur.
+    for odd in ('{"scenario": "le-phare"}', '{"scenario": {"current_scene": "scene/le-quai"}}'):
+        user = Message("user", f"FACTS OF THIS TURN (authoritative):\n{odd}\n\nPLAYER Elarion (data):\n"
+                               "<player_text>Je cherche un passeur.</player_text>")
+        req = LLMRequest("fake", [Message("system", "Tu es le MAÎTRE DU JEU"), user], tools=TOOLS, role="narrator")
+        assert run(ReactiveFakeProvider().complete(req)).content == NARRATIONS[0].format(name="Elarion")
+
+
 def test_system_question_gets_a_short_answer_and_plain_calls_short_text():
     p = ReactiveFakeProvider()
     qa = run(p.complete(LLMRequest("fake", [Message("system", SYSTEM_QA), narrator_user("Combien de PV ?")], tools=TOOLS,

@@ -471,3 +471,15 @@ def test_invalid_tool_arguments_stop_after_two_rounds_without_inventing_results(
         run(c.run_tools('arbiter',[Message('user','go')],[ToolSpec('t','d',{'type':'object'})],invalid,sb.new_turn()))
     assert error.value.reason=='tool_no_progress' and len(c.provider.requests)==2
     assert len(executed)==len({json.dumps(arg,sort_keys=True) for arg in arguments})
+
+
+def test_narrator_stalled_tools_finish_with_a_narration_without_tools():
+    """YVE-301 : deux séries d'appels d'outils en échec (réplique de PNJ, contenu en direct) faisaient échouer le tour
+    devant les joueurs ; le narrateur, dont les outils ne font qu'enrichir, écrit alors sa narration sans outils."""
+    c,sb=fake_client([{'tool':'t','arguments':{'x':1}},{'tool':'t','arguments':{'x':2}},'La brume se lève.'])
+    async def invalid(name,args):
+        return '{"error":{"code":"validation_error"}}'
+    resp,msgs=run(c.run_tools('narrator',[Message('user','go')],[ToolSpec('t','d',{'type':'object'})],invalid,
+                              sb.new_turn(),finish_without_tools=True))
+    assert resp.content=='La brume se lève.' and len(c.provider.requests)==3
+    assert not c.provider.requests[-1].tools and 'without' in c.provider.requests[-1].messages[-1].content

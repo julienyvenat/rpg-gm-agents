@@ -78,6 +78,15 @@ Chaque donnée ajoute `turn_id`, `seq` et **`event_visibility: all|gm`**.
 Ce dernier champ décrit l'événement ; il est distinct du `visibility: public|gm`
 d'un reçu de dé. Le frontend déduplique avec `(turn_id, seq)`.
 
+La garde d'autorité est relancée avant chaque trame. Si elle échoue en cours de
+flux (par exemple joueur sorti de la présence du hub, contexte changé), la
+trame retenue n'est pas transmise : le flux se termine par une trame `error`
+(`event_visibility: all`, numéro de la trame retenue) qui porte le code de la
+garde (`not_found`, `conflict`…). Pour la table, une trame `error` termine le
+tour en échec ; la relecture par opération reste refusée par la même garde.
+La présence au hub reste exigée pendant tout le tour : un joueur qui n'est
+plus à la table ne reçoit pas la suite.
+
 `GET /api/v1/sessions/{gm_uuid}/turns/{turn_uuid}?subject_sub=…` et
 `GET /api/v1/sessions/{gm_uuid}/turn-operations/{operation_uuid}?subject_sub=…`
 retournent :
@@ -105,6 +114,14 @@ responsable, avec une clé stable dérivée de `(turn_id, seq)`. Les événement
 réappliqués par table. Les dés sont déjà journalisés par table et portent
 `journal_owner=table`, `event_id` et `operation_id` d'origine.
 
+## Garde-fous de table : carte X, correction, retour en arrière
+
+Le corps d'un tour accepte aussi `x_card: true` (carte X jouée depuis le tour précédent, sans auteur) et
+`trigger: "correction" | "correction_forced"`. Événements ajoutés : `x_card.applied`, `correction.applied`,
+`correction.refused`. `POST /api/v1/sessions/{gm_uuid}/turns/{turn_uuid}/rewind` (MJ de la campagne, délégué par la
+table) efface la transcription du dernier tour avant que la table ne restaure son état. Détail :
+[table-safety.md](table-safety.md).
+
 ## Annulation persistante
 
 `POST /api/v1/sessions/{gm_uuid}/turns/{turn_uuid}/cancel` reçoit
@@ -126,6 +143,16 @@ Une course avec un tour déjà terminé restitue son état existant sans ajouter
 un second terminal. Après crash, une intention d'annulation persistée devient
 `cancelled` ; un tour simplement interrompu devient `failed`. Les deux gardent
 leurs événements et ne sont jamais relancés automatiquement.
+
+## Suspension par l'hôte
+
+`POST /api/v1/sessions/{gm_uuid}/suspend` et `/resume` reçoivent
+`{operation_id: UUID, subject_sub: "user/<uuid>"}` : la console de l'hôte de la table (H-5) suspend ou reprend
+le MJ IA interne. Par délégation, seul un MJ courant de la campagne y a droit ; sans table liée, un utilisateur
+MJ de la campagne y a droit directement. Tant que la session est suspendue, tout nouveau tour est refusé (409,
+`details: [{code: session_suspended}]`) et `GET /sessions/{id}` expose `suspended: true`. Un tour déjà commencé
+n'est pas touché : la table l'annule par l'annulation persistante ci-dessus. La table reste l'autorité (elle
+bloque aussi sa file et refuse les écritures MCP du MJ IA suspendu) ; gm-agents est une seconde barrière.
 
 ## Consultations privées
 

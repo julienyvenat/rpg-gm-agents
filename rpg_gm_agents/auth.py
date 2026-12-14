@@ -17,6 +17,7 @@ from rpg_kit.jwks import AsyncJwksCache
 
 from rpg_gm_agents.api.errors import request_id_var
 from rpg_gm_agents.errors import ConfigError, Forbidden, NotFound, Unauthorized, UpstreamUnavailable
+from rpg_gm_agents.logging_utils import bind
 from rpg_gm_agents.mcp_clients.tokens import TokenProvider
 
 AUDIENCE = "rpg-gm-agents"
@@ -80,6 +81,7 @@ class Authenticator:
             claims = await self.jwks.verify(token, issuer=self.issuer, audience=AUDIENCE)
         except InvalidIdentity:
             raise Unauthorized("Authentication required") from None
+        bind(user_id=claims["sub"])  # point central : chaque ligne de l'action porte le sujet vérifié
         return Principal(claims)
 
 

@@ -24,14 +24,16 @@ from rpg_gm_agents.agents.narrator import Narrator, NarrationRequest
 from rpg_gm_agents.agents.router import classify
 from rpg_gm_agents.config import Limits, Settings
 from rpg_gm_agents.db import GameSession, Turn, TurnEvent, TurnModelSnapshot, utcnow
+from rpg_gm_agents.demo import is_demo
 from rpg_gm_agents.model_selection import resolve_models
 from rpg_gm_agents.dice import DiceRoller
 from rpg_gm_agents.errors import BudgetExceeded, Conflict, GMError, NotFound
 from rpg_gm_agents.llm.budget import SessionBudget, SessionBudgets
-from rpg_gm_agents.llm.client import LLMClient
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.llm.client import LLMClient, TurnSignals, provider_signal
+from rpg_gm_agents.logging_utils import bind, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext, ToolRegistry
 from rpg_gm_agents.memory import SessionMemory
+from rpg_gm_agents import table_guard as guard
 
 CHAR_REF = re.compile(r"(?:characters:)?character/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\Z")
 _DONE = object()
@@ -57,6 +59,10 @@ class TurnRequest:
     authority_hash: str = ''
     authorize: Callable[[], Awaitable] | None = None
     roster_revision: int | None = None
+    # `hidden_roll` : tour déclenché par la table quand un joueur a lancé un jet demandé par le MJ IA (narrer l'issue).
+    trigger: str = ''
+    # Carte X jouée depuis le tour précédent (garde-fous GF-9), sans auteur : ce tour change de direction.
+    x_card: bool = False
 
 
 @dataclass
@@ -79,12 +85,15 @@ def visible_to(ev: StoredEvent, viewer_role: str) -> bool:
 
 class TurnService:
     def __init__(self, *, engine, settings: Settings, llm: LLMClient, registry: ToolRegistry, memory: SessionMemory,
-                 arbiter: Arbiter, narrator: Narrator, media=None, budgets: SessionBudgets | None = None, dice_factory=None, combat=None):
+                 arbiter: Arbiter, narrator: Narrator, media=None, budgets: SessionBudgets | None = None, dice_factory=None, combat=None,
+                 hidden=None):
         self.engine, self.settings, self.llm, self.registry = engine, settings, llm, registry
         self.memory, self.arbiter, self.narrator = memory, arbiter, narrator
         self.dice_factory = dice_factory
         self.combat = combat  # TableCombat | None : démarrage de combat côté table, par le moteur seulement
         self.media = media  # MediaDirector | None : jamais attendu par le tour
+        self.hidden = hidden  # HiddenRollTable | None : issues des jets cachés du MJ IA à narrer (IA-3)
+        self.campaign_memory = None  # CampaignMemoryService | None : relevé par lots de la mémoire de campagne
         self.budgets = budgets or SessionBudgets()
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task] = set()
@@ -104,7 +113,10 @@ class TurnService:
 
     # ---------- exécution ----------
     async def start(self, req: TurnRequest, viewer_role: str) -> AsyncIterator[StoredEvent]:
-        """Valide, réserve le tour (verrou + idempotence) puis lance la tâche ; retourne le flux filtré pour `viewer_role`."""
+        """Valide, réserve le tour (verrou + idempotence) puis lance la tâche ; retourne le flux filtré pour `viewer_role`.
+
+        La tâche du tour hérite du contexte d'action de l'appelant (request_id de la requête de la table)."""
+        bind(session_id=req.session_id)
         with Session(self.engine) as s:
             sess = s.get(GameSession, req.session_id)
             if sess is None:
@@ -113,6 +125,10 @@ class TurnService:
                 raise Conflict("Session is closed", reason="session_closed")
             existing = s.exec(select(Turn).where(Turn.session_id == req.session_id,
                                                  Turn.operation_id == req.operation_id)).first()
+            from rpg_gm_agents.db import suspended
+            if existing is None and suspended(s, req.session_id):
+                # A retried, already played turn is still replayed; only new turns wait for the host.
+                raise Conflict("AI GM suspended by the host", reason="session_suspended")
             actor = character_id(req.actor_ref)
             if actor is None or actor not in sess.character_ids:
                 if req.authority_hash:
@@ -251,6 +267,8 @@ class TurnService:
                     if self.engine.dialect.name=='sqlite': s.connection().exec_driver_sql('BEGIN IMMEDIATE')
                     game=s.exec(select(GameSession).where(GameSession.id==req.session_id).with_for_update()).one()
                     if game.status!='open': raise Conflict('Session is closed',reason='session_closed')
+                    from rpg_gm_agents.db import suspended
+                    if suspended(s,req.session_id): raise Conflict('AI GM suspended by the host',reason='session_suspended')
                     if req.roster_revision is not None:
                         from rpg_gm_agents.table_bridge import RosterState
                         revision=s.get(RosterState,req.session_id)
@@ -302,15 +320,25 @@ class TurnService:
             # mode MJ humain : tout le contenu du tour est réservé au MJ (propositions à relire avant partage)
             self._emit(turn_id, queue, counter, ev, "gm" if human and ev.event not in ("turn.started", "turn.completed") else None)
 
+        # Messages d'erreur guidés, lot 1 (ME-11) : attente et nouvel essai du fournisseur, montrés à la table sans détail.
+        signals = TurnSignals(lambda name: emit(Event(name, {})))
+        provider_signal.set(signals)
+
         ctx_holder: dict[str, Any] = {}
         limits_holder: dict[str, Any] = {}
         try:
             await self._authority(req,turn_id)
+            router = getattr(self.llm, "router", None)
+            if router is not None and not human:
+                # Relève (lot 4) : un tour du MJ IA interne après un passage de main veut dire que la table le lui a
+                # rendu ; la chaîne de l'hôte repart du fournisseur principal.
+                await router.reset(req.session_id)
             with Session(self.engine) as s:
                 sess = s.get(GameSession, req.session_id)
                 limits = Limits(self.settings.limits.max_tokens_per_turn, sess.budget_tokens,
                                 self.settings.limits.max_eur_per_turn, sess.budget_eur)
-                sb = self.budgets.get(req.session_id, limits, sess.spent_tokens, sess.spent_eur)
+                sb = self.budgets.get(req.session_id, limits, sess.spent_tokens, sess.spent_eur,
+                                      demo=is_demo(self.engine, sess.campaign_ref))
                 data = dict(campaign=sess.campaign_ref, universe=sess.universe_ref, edition=sess.edition_id,
                             seed=sess.seed, pcs=list(sess.character_ids), names=dict(sess.character_names))
                 model_snapshot = s.get(TurnModelSnapshot, turn_id)
@@ -332,9 +360,30 @@ class TurnService:
                                        "models": budget.models,
                                        "model_choice_version": model_snapshot.choice_version if model_snapshot else None}))
             actor = character_id(req.actor_ref)
+            if req.trigger in guard.SAFETY_TURNS and not human:
+                # « Corriger » (GF-12, GF-13) : rien à jouer, la dernière narration à reprendre ; jamais annulable seul.
+                state["intent"] = "correction"
+                await self._correct(req, ctx, budget, emit)
+                state["status"] = "completed"
+                emit(Event("turn.completed", {"turn_id": turn_id, "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)},
+                                              "duration_ms": int((time.monotonic() - t0) * 1000)}))
+                return
             hist = self.memory.context(req.session_id, ctx.view).lines
-            player_intent = await classify(self.llm, req.text, budget, context_lines=hist)
+            if req.trigger == "hidden_roll" and not human:
+                # Le joueur a lancé le jet demandé : rien à arbitrer, le narrateur raconte l'issue (IA-3).
+                from rpg_gm_agents.agents.router import PlayerIntent
+                player_intent = PlayerIntent(intent="roleplay", summary=req.text[:300], target=None, action_type="none")
+            else:
+                player_intent = await classify(self.llm, req.text, budget, context_lines=hist)
+            if req.x_card and not human and player_intent.intent == "ignore":
+                # La carte X attend un tour narré : un texte que le routeur ignorerait la porte quand même (GF-9).
+                from rpg_gm_agents.agents.router import PlayerIntent
+                player_intent = PlayerIntent(intent="roleplay", summary=req.text[:300], target=None, action_type="none")
             state["intent"] = player_intent.intent
+            if not human and player_intent.intent in ("action", "roleplay"):
+                # Seul tour annulable (GF-14, GF-15) : un tour de jeu ; une question de règles ou un texte ignoré laisse
+                # le précédent annulable.
+                guard.mark_undo_point(self.engine, req.session_id, turn_id)
             self._checkpoint(req.session_id, sb)  # dépense persistée au fil du tour : un crash ne l'efface pas
             emit(Event("intent", {"intent": player_intent.intent, "summary": player_intent.summary[:300],
                                   "target": player_intent.target, "action_type": player_intent.action_type}))
@@ -354,12 +403,15 @@ class TurnService:
         except Exception as exc:  # noqa: BLE001 - jamais de détail interne vers le client
             self._safe(self._fail, emit, "internal_error", "Internal error", [], req, type(exc).__name__)
         finally:
+            signals.live = False
             self._safe(self._finish, req.session_id, turn_id, state["status"], state["intent"], state["sb"], state["budget"])
             queue.put_nowait(_DONE)  # toujours : le flux SSE se termine
             lock.release()  # toujours : la session n'est jamais bloquée
             if not lock.locked() and self._locks.get(req.session_id) is lock:
                 self._locks.pop(req.session_id, None)  # pas de croissance non bornée du dictionnaire de verrous
             self._safe(self._launch_media, state, req, turn_id, seq, ctx_holder.get("ctx"), limits_holder.get("limits"))
+            if self.campaign_memory is not None and state["status"] == "completed":
+                self._safe(self.campaign_memory.after_turn, req.session_id)
 
     @staticmethod
     def _safe(fn, *args) -> None:
@@ -436,10 +488,29 @@ class TurnService:
     async def _scene_context(self, req) -> str:
         if self.combat is None or req.mode != 'ai_gm':
             return ""
-        from rpg_gm_agents.table_combat import scene_facts
+        from rpg_gm_agents.table_combat import scene_facts, vision_facts
         # Projection retains only public names and the combat round, never the
         # raw GM snapshot, hidden combatants, identifiers or arbitrary metadata.
-        return scene_facts(await self.combat.snapshot(req.session_id), req.lang)
+        # On a map with walls, what each character perceives (MV-29): the narrator tells only that.
+        reads = [self.combat.snapshot(req.session_id)]
+        if hasattr(self.combat, 'vision'):
+            reads.append(self.combat.vision(req.session_id))
+        snapshot, vision = (*await asyncio.gather(*reads), None)[:2]
+        return " ".join(filter(None, [scene_facts(snapshot, req.lang, vision), vision_facts(vision, req.lang)]))
+
+    async def _scenario(self, req):
+        """Scène en cours, scènes prévues et retour au scénario dû (PS-16), avec l'id du scénario et la vue de la table
+        (garde-fous) ; une table muette n'empêche jamais de narrer."""
+        scenes = getattr(self, "scenes", None)
+        if scenes is None:
+            return None, None, None
+        from rpg_gm_agents.table_scenes import scenario_facts
+        try:
+            overview = await scenes.overview(req.session_id, req.lang)
+        except GMError:
+            return None, None, None
+        scenario_id = overview.get("scenario_id") if isinstance(overview, dict) else None
+        return scenario_facts(overview, req.lang), scenario_id if isinstance(scenario_id, str) else None, overview
 
     async def _play(self, req, ctx: CallContext, budget, roller, emit, actor: str, names: dict[str, str], intent, sb,
                     state: dict[str, Any]) -> None:
@@ -476,16 +547,107 @@ class TurnService:
             # Effects and combat start may have changed the table. Never narrate
             # the pre-resolution snapshot as if it were still current.
             nreq.scene_context = await self._scene_context(req)
-        narration = await self.narrator.narrate(nreq, ctx, budget)
+        hidden = self.hidden is not None and req.mode == "ai_gm" and intent.intent in ("action", "roleplay")
+        reviewer = known = due = None
+        if req.mode == "ai_gm" and intent.intent in ("action", "roleplay"):
+            nreq.scenario, scenario_id, overview = await self._scenario(req)
+            if getattr(self, "safety", None) is not None:
+                nreq.limits = await self.safety.block(ctx, scenario_id)
+            nreq.steer = (guard.x_card(self.engine, req.session_id) if req.x_card else
+                          guard.x_card_notes(self.engine, req.session_id))
+            reviewer = getattr(self, "reviewer", None) if ctx.view == "player" else None
+        if reviewer is not None:
+            # Relecture (garde-fous GF-16 à GF-20) : ses faits se lisent pendant que le narrateur écrit.
+            known = reviewer.prefetch(ctx, overview)
+            nreq.tool_check = reviewer.tool_check(known)
+            try:
+                due = reviewer.correction_due(req.session_id)
+            except Exception as exc:  # noqa: BLE001 - jamais bloquant
+                log_event("turn.review_failed", session_id=req.session_id, turn_id=ctx.turn_id, error_type=type(exc).__name__)
+            nreq.correction = due[1] if due else None
+        if hidden:
+            # Every known outcome of the AI GM's hidden rolls is narrated now, without its difficulty (IA-3, IA-6).
+            nreq.hidden = await self.hidden.pending(req.session_id, names)
+        try:
+            narration = await self.narrator.narrate(nreq, ctx, budget)
+        except BaseException:
+            if known is not None:
+                known.task.cancel()
+            raise
+        if reviewer is not None:
+            await self._review(reviewer, nreq, narration, ctx, budget, sb, known, due, emit)
         await self._authority(req,ctx.turn_id)
         self._checkpoint(req.session_id, sb)
+        if narration.corrected:
+            emit(Event("narration.corrected", {"code": "difficulty_cited"}, "gm"))
         emit(Event("narration", {"text": narration.text, "lang": narration.lang, "visibility": narration.visibility},
                    narration.visibility))
+        if req.x_card and req.mode == "ai_gm" and intent.intent in ("action", "roleplay"):
+            emit(Event("x_card.applied", {}))  # la table lève sa carte en attente ; aucun auteur, aucun détail
         self.narrator.remember(ctx, nreq, narration)
+        if hidden:
+            ids = list(dict.fromkeys([*(nreq.hidden or {}).get("ids", []), *ctx.hidden_rolls]))
+            done = await self.hidden.settle(ctx, ids) if ids else []
+            if done:
+                emit(Event("hidden_roll.narrated", {"hidden_roll_ids": done}, "gm"))
         refused = bool(nreq.resolution and nreq.resolution.refused)
         if self.media and self.media.eligible(mode=req.mode, intent=intent.intent, refused=refused, narration=narration.text) \
                 and narration.visibility == "all":
             state["media"] = narration.text
+
+    async def _correct(self, req, ctx: CallContext, budget, emit) -> None:
+        """Réécrit la dernière narration publique selon la correction d'un joueur, sauf si elle contredit les faits établis
+        (une phrase dit pourquoi ; `correction_forced` quand l'hôte tranche). La mémoire garde la version corrigée."""
+        target = guard.last_narration(self.engine, req.session_id)
+        if target is None:
+            reason = NOTHING_TO_CORRECT.get(req.lang, NOTHING_TO_CORRECT["en"])
+        elif req.trigger == "correction":
+            reason = await guard.contradicted(self.llm, budget, self.memory.context(req.session_id, ctx.view), target.text,
+                                              req.text, req.lang)
+        else:
+            reason = None
+        await self._authority(req, ctx.turn_id)
+        if reason:
+            emit(Event("correction.refused", {"reason": reason}))
+            emit(Event("narration", {"text": reason, "lang": req.lang, "visibility": "all"}))
+            return
+        nreq = NarrationRequest(actor_name=req.actor_name, player_text=req.text, intent="roleplay", lang=req.lang,
+                                view=ctx.view, scene_context=await self._scene_context(req))
+        nreq.scenario, scenario_id, _ = await self._scenario(req)
+        if getattr(self, "safety", None) is not None:
+            nreq.limits = await self.safety.block(ctx, scenario_id)
+        nreq.steer = "\n\n".join(part for part in (guard.correction_block(target.text, req.text),
+                                                    guard.x_card_notes(self.engine, req.session_id)) if part)
+        narration = await self.narrator.narrate(nreq, ctx, budget)
+        await self._authority(req, ctx.turn_id)
+        emit(Event("correction.applied", {"replaces_turn_id": target.turn_id}))
+        emit(Event("narration", {"text": narration.text, "lang": narration.lang, "visibility": narration.visibility},
+                   narration.visibility))
+        guard.replace_narration(self.engine, target.id, narration.text)
+        from rpg_gm_agents.bench import cases  # GF-23 : la correction devient un cas proposé du banc, sans nom
+        self._safe(cases.propose, self.engine, req.session_id, ctx.turn_id, ctx.view, target, req.text, req.lang,
+                   req.trigger == "correction_forced", req.actor_name)
+
+    async def _review(self, reviewer, nreq, narration, ctx, budget, sb, known, due, emit) -> None:
+        """Relit la narration avant envoi ; refusée : réécrite une fois, puis passage retiré (GF-17 à GF-20)."""
+        from rpg_gm_agents.agents.narrator import FALLBACK
+        outcome = await reviewer.review(
+            narration, lambda reasons: self.narrator.rewrite(nreq, narration, reasons, ctx, budget), ctx, known, budget)
+        narration.text = outcome.text or FALLBACK.get(nreq.lang, FALLBACK["en"])
+        narration.cites = outcome.cites
+        self._safe(reviewer.record, ctx, outcome)
+        if outcome.late is not None:
+            reviewer.follow_late(ctx, outcome.late, sb)
+        if outcome.verdict in ("rewritten", "stripped"):
+            # Nom d'événement de la liste blanche de rpg-table ; MJ seul ; codes de refus, jamais un nom ni un thème.
+            emit(Event("resolution.warning", {"code": "turn_review", "verdict": outcome.verdict, "stage": outcome.stage,
+                                              "reasons": sorted(set(outcome.reasons)), "duration_ms": outcome.duration_ms},
+                       "gm"))
+        if due:
+            self._safe(reviewer.corrected, due[0], ctx.turn_id)
+            # Refus tardif de l'étage 2 corrigé dans ce tour : le journal de l'hôte le montre aussi (GF-24), codes seulement.
+            emit(Event("resolution.warning", {"code": "turn_review", "verdict": "late", "stage": 2,
+                                              "reasons": sorted(set(due[2])), "duration_ms": 0}, "gm"))
 
     def _launch_media(self, state, req, turn_id, seq, ctx, limits) -> None:
         """Après le tour (verrou relâché, flux fermé) : le directeur de scène tourne en tâche de fond, jamais attendu."""
@@ -503,16 +665,26 @@ class TurnService:
         try:
             await asyncio.wait_for(self.drain(), timeout)
         except asyncio.TimeoutError:
-            for task in list(self._tasks):
+            reviewer = getattr(self, "reviewer", None)
+            for task in [*self._tasks, *(reviewer._tasks if reviewer is not None else ())]:
                 task.cancel()
         if self.media is not None:
             self.media.cancel_watchers()  # suivi de jobs media : jamais attendu à l'arrêt
 
     async def drain(self) -> None:
-        """Attend les tâches de fond (tests, arrêt propre)."""
-        while self._tasks:
+        """Attend les tâches de fond (tests, arrêt propre), relevés de mémoire de campagne compris (lancés à la fin des tours)."""
+        reviewer = getattr(self, "reviewer", None)
+        while (self._tasks or self.campaign_memory is not None and self.campaign_memory._tasks
+               or reviewer is not None and reviewer._tasks):
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            if reviewer is not None:
+                await reviewer.drain()  # relectures tardives (étage 2) lancées par les tours
             await asyncio.sleep(0)  # Python 3.13 : un gather de tâches finies ne cède pas la main ; laisse tourner les rappels de fin
+            if self.campaign_memory is not None:
+                await self.campaign_memory.drain()
+
+
+NOTHING_TO_CORRECT = {"fr": "Il n'y a pas encore de narration à corriger.", "en": "There is no narration to correct yet."}
 
 
 def add_spend(engine, session_id: str, sb: SessionBudget) -> None:

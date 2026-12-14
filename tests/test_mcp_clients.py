@@ -16,7 +16,7 @@ from mcp.types import CallToolResult, TextContent
 
 from rpg_gm_agents.errors import ConfigError, UpstreamUnavailable
 from rpg_gm_agents.mcp_clients.backend import CallableBackend, HttpMcpBackend, ToolResult
-from rpg_gm_agents.mcp_clients.registry import (CATALOG, ENGINE, LLM_ROLES, CallContext, ToolDef, ToolRegistry,
+from rpg_gm_agents.mcp_clients.registry import (CATALOG, CREATOR, ENGINE, LLM_ROLES, CallContext, ToolDef, ToolRegistry,
                                                 _obj, compact_result)
 from rpg_gm_agents.mcp_clients.tokens import FileTokenProvider, HubTokenProvider, StaticTokenProvider
 
@@ -422,7 +422,8 @@ def test_character_ident_must_belong_to_the_session():
 
 def test_create_entity_never_uses_the_service_token():
     d = next(x for x in CATALOG if x.name == "create_entity")
-    assert not d.planned and d.user_token and d.roles == (ENGINE,) and d.scope == "codex:write"
+    # Le code du service et le Claude du membre (profil créateur d'univers), toujours avec le jeton du membre.
+    assert not d.planned and d.user_token and d.roles == (ENGINE, CREATOR) and d.scope == "codex:write"
     reg, b = make_registry(planned=False)
     with pytest.raises(Exception) as e:  # pas de jeton utilisateur : refus, jamais de repli sur le jeton de service
         run(reg.call(ENGINE, "create_entity", {"entity": {}}, CTX))
@@ -550,10 +551,10 @@ def test_catalog_matches_real_mcp_servers(service):
     for d in CATALOG:
         if d.service != service or d.planned:
             continue
-        assert d.name in real, f"{service}:{d.name} absent du serveur"
+        assert d.mcp_name in real, f"{service}:{d.mcp_name} absent du serveur"
         sent = set(d.parameters["properties"]) | set(d.inject)
-        assert sent <= real[d.name], f"{d.name}: arguments inconnus {sent - real[d.name]}"
-        assert set(d.parameters["required"]) <= real[d.name]
+        assert sent <= real[d.mcp_name], f"{d.name}: arguments inconnus {sent - real[d.mcp_name]}"
+        assert set(d.parameters["required"]) <= real[d.mcp_name]
     # un outil « prévu » doit vraiment manquer : sinon il faut le passer en disponible
     for d in CATALOG:
         if d.service == service and d.planned:
@@ -625,3 +626,18 @@ def test_codex_player_projection_flag_uses_delegation_token_and_view_argument():
     with pytest.raises(UpstreamUnavailable) as e:
         run(closed.call("narrator", "get_location", {"location_id": "location/x"}, PLAYER))
     assert e.value.reason in ("player_view_unavailable", "token_unavailable") and not seen  # fermé : jamais de repli MJ
+
+
+def test_player_view_codex_tools_hidden_when_the_hub_cannot_serve_them():
+    """YVE-301 : sans projection du codex, le hub n'émet pas d'identité « vue joueur » ; ces outils échouaient toujours
+    (`player_view_unavailable`) et deux essais de suite du narrateur faisaient échouer le tour (`tool_no_progress`)."""
+    backends = {"codex": CallableBackend(lambda t, a, k: {"ok": True})}
+    hub = HubTokenProvider("http://127.0.0.1:1", "gm-agents", "s" * 32, env="development")
+    viewed = {d.name for d in CATALOG if d.audience_view and "narrator" in d.roles}
+    assert viewed >= {"search_lore", "get_npc", "get_location"}
+    names = lambda reg, view: {s.name for s in reg.specs_for("narrator", view)}
+    assert not viewed & names(ToolRegistry(backends, hub), "player")
+    assert viewed <= names(ToolRegistry(backends, hub), "gm")
+    assert viewed <= names(ToolRegistry(backends, hub, codex_player_projection=True), "player")  # projection : servis
+    static = StaticTokenProvider({"rpg-codex": "T-codex-gm", "rpg-codex:player": "T-codex-player"})
+    assert viewed <= names(ToolRegistry(backends, static), "player")  # jeton joueur fourni : servis

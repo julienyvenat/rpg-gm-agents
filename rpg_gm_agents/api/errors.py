@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import time
 import uuid
-from contextvars import ContextVar
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -11,9 +10,23 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from rpg_gm_agents.errors import GMError
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import CONTEXT, begin, current_request_id, log_event
 
-request_id_var: ContextVar[str] = ContextVar("request_id", default="")
+
+class _RequestId:
+    """Identifiant de la requête en cours : une seule source, le contexte d'action des journaux (logging_utils)."""
+
+    def get(self, default: str = "") -> str:
+        return current_request_id() or default
+
+    def set(self, value: str):
+        return begin(value)
+
+    def reset(self, token) -> None:
+        CONTEXT.reset(token)
+
+
+request_id_var = _RequestId()
 _CODES = {400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 405: "bad_request",
           409: "conflict", 422: "validation_error", 429: "rate_limited", 503: "service_unavailable"}
 
@@ -45,7 +58,7 @@ def install(app: FastAPI) -> None:
             rid = str(uuid.UUID(incoming))
         except ValueError:
             rid = str(uuid.uuid4())
-        token = request_id_var.set(rid)
+        token = begin(rid)
         t0 = time.monotonic()
         status = 500
         try:
@@ -61,7 +74,7 @@ def install(app: FastAPI) -> None:
             route = request.scope.get("route")
             log_event("http.request", method=request.method, route=getattr(route, "path", "unmatched"),
                       status=status, duration_ms=int((time.monotonic() - t0) * 1000), request_id=rid)
-            request_id_var.reset(token)
+            CONTEXT.reset(token)
         response.headers["X-Request-ID"] = rid
         if request.url.path.startswith(("/api/v1/", "/mcp")):
             response.headers["Cache-Control"] = "no-store"

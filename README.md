@@ -37,6 +37,10 @@ Comportements depuis la migration (tâche rpg-kit 05) :
 - Démarrage refusé (`ConfigError`, code 2) : `GM_AGENTS_JWKS_FILE` hors `GM_AGENTS_ENV=dev` (`jwks_file_forbidden`),
   URL et fichier ensemble (`jwks_misconfigured`), URL JWKS non HTTPS (`jwks_url_invalid`), URL du hub non HTTPS hors dev
   (`hub_url_insecure` ; l'ancienne copie acceptait `http://` pour l'appartenance).
+  Aussi `claude_test_key_in_production` : `ANTHROPIC_API_KEY` (crédit Claude API de test) en production hors préprod
+  (`GM_AGENTS_DEPLOYMENT=preprod`), voir [docs/claude-api.md](docs/claude-api.md) ; `provider_key_file` :
+  `GM_AGENTS_PROVIDER_KEY_FILE` refusée ou mal formée ; `server_provider_in_production` : production hors préprod sans
+  `LLM_PROVIDER=none`, voir [docs/member-providers.md](docs/member-providers.md).
 - **URL du hub** (`GM_AGENTS_HUB_URL`) : une origine seule, sans chemin, requête, fragment ni identifiants ; HTTPS, sauf en
   `GM_AGENTS_ENV=dev` où HTTP n'est accepté que vers loopback (`localhost`, `127.0.0.1`, `::1`) — un nom de service Docker
   en `http://` est refusé même en dev (utiliser HTTPS, ou un port publié sur loopback). Raisons exactes au démarrage :
@@ -70,12 +74,36 @@ fixe par événement (`logging_utils.MESSAGES`), jamais le texte libre d'un enre
 Tout autre enregistrement (bibliothèques, uvicorn via `LOG_CONFIG`) devient `library_event` / « Library event », comme
 dans codex et media.
 
+## Point de santé (page santé, lot 1)
+`GET /healthz` (sans authentification, toujours 200) rend `status`, `service`, `version` (`RPG_VERSION` de l'image, `null`
+sinon), `started_at` et `dependencies.database` (`SELECT 1`, résultat gardé 10 s ; base en panne : `down`, `status`
+global `degraded`). Avec l'en-tête `X-Sante-Token` égal à `RPG_SANTE_TOKEN` : `metrics.ai_providers` (appels, erreurs,
+appels de plus de 20 s et relèves par fournisseur, rôle et partie ; jamais de clé, de montant ni de texte) et
+`GET /healthz/journaux?after=<seq>&limit=<n>` (les 5 000 dernières lignes de log, déjà filtrées, sans les accès à
+`/healthz` ; 404 sans le jeton). Code : `rpg_gm_agents/sante.py` ; contrat : rpg-platform
+`docs/conventions-inter-services.md`, « Point de santé enrichi et collecte ».
+
 ## Agent traducteur des règles (lot 7)
 
 `rpg-gm-agents translate-rules [--limit 10] [--target condition/<slug> ...]` traite, hors partie, la file
 « requested » de rpg-rules : il lit le texte de chaque règle, demande une recette en briques au modèle
 (`MODEL_TRANSLATOR`, sinon `MODEL_ARCHITECT`), la fait contrôler par rpg-rules puis la **propose**. Seul le
 gardien des règles valide ; une proposition ne s'exécute jamais. Voir [docs/rules-translation.md](docs/rules-translation.md).
+
+## Agent de préparation du scénario
+
+`rpg-gm-agents prepare [--watch] [--limit 10] [--scene universe/<slug>:scene/<slug> ...]` vide, hors partie, la file
+de préparation du codex : pour chaque scène enregistrée au Studio, il écrit narration, prompt d'image, ambiance
+musicale, répliques des PNJ présents et textes d'attente, plus le stock de textes d'attente de l'univers
+(`MODEL_PREPARER`, sinon `MODEL_ARCHITECT`). Il ne reprépare que les éléments touchés et ne regénère jamais un
+élément corrigé à la main. Voir [docs/preparation.md](docs/preparation.md).
+
+## Identité des PNJ (architecte d'univers)
+
+`rpg-gm-agents identities [--watch | --until-done] [--universe universe/<slug>] [--limit 20]` vide, hors partie, la file
+des tâches d'identité du codex : portraits et voix candidates de chaque PNJ créé, cri d'une créature muette, puis,
+une fois la voix confirmée par le créateur dans le Studio, ses répliques fétiches enregistrées avec cette voix.
+`--until-done` sert au lot nocturne. Voir [docs/npc-identity.md](docs/npc-identity.md).
 
 ## Harnais de partie scriptée
 

@@ -16,15 +16,18 @@ import jsonschema
 
 from rpg_gm_agents.errors import ConfigError, Forbidden, GMError, UpstreamUnavailable
 from rpg_gm_agents.llm.types import ToolSpec
-from rpg_gm_agents.logging_utils import log_event
+from rpg_gm_agents.logging_utils import current_request_id, log_event
 from rpg_gm_agents.mcp_clients.backend import ToolBackend, ToolResult
 from rpg_gm_agents.mcp_clients.tokens import VIEWS, TokenProvider
 from rpg_gm_agents.refs import codex_universe_id, foreign_universe_ids
 
 ENGINE = "engine"  # le code du service (pas un LLM) : effets, médias, publication
 CACHED_READS = frozenset({"get_character"})  # lectures dédoublonnées dans un tour (cache invalidé par toute mutation du PJ)
-CHARACTER_MUTATIONS = frozenset({"apply_damage", "heal", "spend_slot", "add_condition"})
+CHARACTER_MUTATIONS = frozenset({"apply_damage", "heal", "spend_slot", "add_condition", "award_xp", "award_milestone"})
 LLM_ROLES = ("router", "arbiter", "narrator", "director", "architect")
+# Passerelle « Claude comme MJ » (claude_gateway) : le Claude d'un membre appelle ces outils, jamais un modèle du service.
+CLAUDE = ("claude_gm", "claude_player")
+CREATOR = "claude_creator"  # profil « créateur d'univers » : écrit dans le codex avec le jeton du MEMBRE, jamais du service
 MAX_RESULT_CHARS = 12_000
 MAX_ATTRIBUTION_CHARS = 1_500
 MAX_TRACES = 10_000
@@ -94,10 +97,23 @@ def scrub_for_players(node: Any) -> Any:
     return node
 
 
+def read_refs(tool: str, args: dict[str, Any], data: Any) -> set[str]:
+    """Références citables d'une lecture de règle réussie (même forme que les citations de l'arbitre)."""
+    body = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(body, dict):
+        return set()
+    if tool == "get_entity" and isinstance(body.get("id"), str) and "/" in body["id"]:
+        return {"rules:" + body["id"]}
+    if tool == "get_section":
+        ident = body.get("id") or args.get("section_id")
+        return {"rules:section/" + ident} if isinstance(ident, str) else set()
+    return set()
+
+
 @dataclass(frozen=True)
 class ToolDef:
     name: str
-    service: str  # rules | characters | codex | media | local
+    service: str  # rules | characters | codex | media | hub | local
     scope: str  # scope exact demandé au jeton de service
     description: str
     parameters: dict[str, Any]  # schéma visible du modèle (sans les arguments injectés)
@@ -107,10 +123,17 @@ class ToolDef:
     planned: bool = False  # prévu par la spec mais pas encore publié par le service : refusé tant qu'il manque
     character_arg: str | None = None  # argument désignant un PJ : doit appartenir au contexte (session)
     user_token: bool = False  # jamais le jeton de service : exige le jeton de l'UTILISATEUR présent dans le contexte
+    gm_only: bool = False  # contenu réservé au MJ (mémoire de campagne) : refusé et masqué dans un contexte joueur
+    remote: str | None = None  # nom de l'outil MCP appelé, s'il diffère (même outil du service sous une autre autorité)
+    extra_scopes: tuple[str, ...] = ()  # scopes ajoutés au jeton de service (ex. media:prepare)
 
     @property
     def audience(self) -> str:
         return f"rpg-{self.service}"
+
+    @property
+    def mcp_name(self) -> str:
+        return self.remote or self.name
 
 
 @dataclass
@@ -127,10 +150,14 @@ class CallContext:
     roller: Any = field(default=None, repr=False)  # DiceRoller du tour (outil local roll_dice)
     character_ids: frozenset[str] | None = None  # PJ de la session ; None : aucun accès à une fiche
     user_tokens: dict[str, str] = field(default_factory=dict, repr=False)  # audience -> jeton de l'utilisateur
-    request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    request_id: str = field(default_factory=lambda: current_request_id() or str(uuid.uuid4()))  # celui de l'action
     authorize: Any = field(default=None,repr=False)
     # Cache LECTURE du tour (voir ToolRegistry.call) : None = pas de cache. Propre à ce contexte, donc à ce tour ou cette consultation.
     read_cache: dict[str, Any] | None = field(default=None, repr=False)
+    # Règles réellement lues pendant ce tour (rules:section/<id>, rules:<type>/<slug>) : seules citables (jets cachés, IA-1).
+    rules_read: set[str] = field(default_factory=set, repr=False)
+    # Jets cachés créés par le MJ IA pendant ce tour (hidden-roll/<uuid>) : leur issue est narrée puis close (IA-3).
+    hidden_rolls: list[str] = field(default_factory=list, repr=False)
 
     @property
     def codex_universe_id(self) -> str | None:
@@ -141,6 +168,26 @@ class CallContext:
             return codex_universe_id(self.universe_ref)
         except ValueError:
             raise GMError("Invalid stored universe reference", reason="invalid_universe_ref") from None
+
+    @property
+    def hub_campaign_id(self) -> str | None:
+        """UUID local de la campagne pour l'argument `ident` d'un outil du hub (`campaign/<uuid>` → `<uuid>`)."""
+        if self.campaign_ref is None:
+            return None
+        try:
+            return str(uuid.UUID(self.campaign_ref.removeprefix("campaign/")))
+        except ValueError:
+            raise GMError("Invalid stored campaign reference", reason="invalid_campaign_ref") from None
+
+    @property
+    def characters_campaign_id(self) -> str | None:
+        """Identifiant de campagne sans préfixe pour les routes de progression de rpg-characters (`campaign/<id>` → `<id>`)."""
+        if self.campaign_ref is None:
+            return None
+        slug = self.campaign_ref.removeprefix("campaign/")
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug) or len(slug) > 64:
+            raise GMError("Invalid stored campaign reference", reason="invalid_campaign_ref")
+        return slug
 
 
 @dataclass
@@ -167,11 +214,19 @@ _PAGE = {"limit": {"type": "integer", "minimum": 1, "maximum": 50}, "offset": {"
 _RULES_INJECT = {"edition": "edition_id", "lang": "lang"}
 _CODEX_INJECT = {"universe_id": "codex_universe_id", "campaign_ref": "campaign_ref", "lang": "lang"}
 _CODEX_WRITE_INJECT = {"universe_id": "codex_universe_id", "campaign_ref": "campaign_ref"}
+_CREATOR_INJECT = {"universe_id": "codex_universe_id"}  # l'univers de l'appel, pour lequel le jeton du membre est limité
+_CONV = {"conversation_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$"}}
+_OBJ = {"type": "object"}
+_REV = {"type": "integer", "minimum": 1}
+_LANG = {"type": "string", "enum": ["en", "fr"]}
 _ARB = ("arbiter",)
+_HUB_INJECT = {"ident": "hub_campaign_id"}
+_MEMORY_KINDS = ["fact", "npc", "promise", "lead", "place_visited", "place_missed", "summary"]
+_MEMORY_STATUS = {"type": "string", "enum": ["open", "closed"]}
 
 CATALOG: tuple[ToolDef, ...] = (
     ToolDef("list_editions", "rules", "rules:read", "List the rules editions with their attribution.",
-            _obj({}), ("arbiter", "architect"), {"lang": "lang"}),
+            _obj({}), ("arbiter", "architect", CREATOR), {"lang": "lang"}),
     ToolDef("list_entity_types", "rules", "rules:read",
             "List entity types and their declared filters; call before query_entities.",
             _obj({}), ("arbiter", "architect"), _RULES_INJECT),
@@ -181,16 +236,16 @@ CATALOG: tuple[ToolDef, ...] = (
     ToolDef("search_rules", "rules", "rules:read",
             "Find rules by FR or EN keywords. Returns short excerpts and ids; then use get_entity or get_section.",
             _obj({"query": _S, "types": {"type": "array", "items": _S, "maxItems": 10}, **_PAGE}, ["query"]),
-            ("arbiter", "narrator", "architect"), _RULES_INJECT),
+            ("arbiter", "narrator", "architect", *CLAUDE), _RULES_INJECT),
     ToolDef("get_section", "rules", "rules:read",
             "Read a full rules section by id (e.g. spells/casting-spells). Cite it as rules:section/<id>.",
-            _obj({"section_id": _S}, ["section_id"]), ("arbiter", "narrator", "architect"), _RULES_INJECT),
+            _obj({"section_id": _S}, ["section_id"]), ("arbiter", "narrator", "architect", *CLAUDE), _RULES_INJECT),
     ToolDef("get_entity", "rules", "rules:read",
             "Read a rules entity by slug or FR/EN name. `type` is one of: spell, monster, equipment (weapons, armor, gear), magic_item, "
             "condition, class, subclass, species, background, feat, glossary_term. Slugs are English kebab-case (longsword, burning-hands). "
             "Cite it as rules:<type>/<slug>.",
             _obj({"type": _S, "slug_or_name": _S}, ["type", "slug_or_name"]),
-            ("arbiter", "narrator", "architect"), _RULES_INJECT),
+            ("arbiter", "narrator", "architect", *CLAUDE), _RULES_INJECT),
     ToolDef("query_entities", "rules", "rules:read",
             "List entities using only the filters declared by list_entity_types.",
             _obj({"type": _S, "filters": {"type": "object", "maxProperties": 10}, **_PAGE}, ["type"]),
@@ -208,22 +263,64 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"target": _S, "recipe": {"type": "object"}, "rationale": {"type": "string", "maxLength": 4000},
                   "agent": _S, "model": _S, "base_version": {"type": ["string", "null"], "maxLength": 40}},
                  ["target", "recipe", "rationale"]), (ENGINE,), _RULES_INJECT),
+    # File de préparation du codex (CDC Préparation du scénario, lot 1) : agent de préparation, hors partie, jamais exposée
+    # à un modèle. Scope de service dédié `codex:prepare` (aucune lecture ni écriture d'entité).
+    ToolDef("get_preparation_queue", "codex", "codex:prepare", "List the scenes and universes waiting for preparation.",
+            _obj({**_PAGE}), (ENGINE,)),
+    ToolDef("get_preparation_material", "codex", "codex:prepare",
+            "Read the material of a scene (or universe stock) to prepare, with its current prepared elements.",
+            _obj({"universe_id": _S, "owner_id": _S}, ["universe_id", "owner_id"]), (ENGINE,)),
+    ToolDef("store_prepared_elements", "codex", "codex:prepare",
+            "Store prepared elements; elements corrected by hand are never overwritten.",
+            _obj({"universe_id": _S, "owner_id": _S, "submit": {"type": "object"}}, ["universe_id", "owner_id", "submit"]),
+            (ENGINE,)),
+    # Identité des PNJ (CDC Identité des PNJ, lot 3) : l'architecte vide la file des tâches de génération et propose des
+    # candidats ; il ne confirme jamais (seul le créateur, dans le Studio).
+    ToolDef("get_task_queue", "codex", "codex:prepare", "List the generation tasks waiting (portraits, voices, lines, cries).",
+            _obj({"kind": _S, **_PAGE}), (ENGINE,)),
+    ToolDef("get_task_material", "codex", "codex:prepare",
+            "Read the target of a generation task (NPC or creature type) with its identity block.",
+            _obj({"universe_id": _S, "kind": _S, "target_id": _S}, ["universe_id", "kind", "target_id"]), (ENGINE,)),
+    ToolDef("report_universe_task", "codex", "codex:prepare", "Report the progress of a generation task.",
+            _obj({"universe_id": _S, "kind": _S, "target_id": _S, "report": {"type": "object"}},
+                 ["universe_id", "kind", "target_id", "report"]), (ENGINE,)),
+    ToolDef("propose_npc_identity", "codex", "codex:prepare",
+            "Propose portrait, voice or cry candidates; only the human creator confirms one.",
+            _obj({"universe_id": _S, "owner_id": _S, "proposal": {"type": "object"}}, ["universe_id", "owner_id", "proposal"]),
+            (ENGINE,)),
+    ToolDef("set_npc_lines", "codex", "codex:prepare", "Write the signature lines of an NPC (text and recorded audio).",
+            _obj({"universe_id": _S, "owner_id": _S, "submit": {"type": "object"}}, ["universe_id", "owner_id", "submit"]),
+            (ENGINE,)),
     ToolDef("get_character", "characters", "characters:read",
             "Read a character sheet by UUID (what the caller is allowed to see).",
-            _obj({"ident": _S}, ["ident"]), (ENGINE, "arbiter"), {"lang": "lang"}, character_arg="ident"),
+            _obj({"ident": _S}, ["ident"]), (ENGINE, "arbiter", *CLAUDE), {"lang": "lang"}, character_arg="ident"),
     ToolDef('get_character_authority', 'characters', 'characters:read',
             'Read fresh character authority metadata without gameplay state.',
             _obj({'ident': _S}, ['ident']), (ENGINE,), {}, character_arg='ident'),
     ToolDef("search_lore", "codex", "codex:read",
             "Search the world lore (locations, NPCs, factions, scenes) visible to the current audience.",
             _obj({"q": _S, "types": {"type": "array", "items": _S, "maxItems": 10}, **_PAGE}, ["q"]),
-            ("narrator", "architect"), _CODEX_INJECT, audience_view=True),
+            ("narrator", "architect", *CLAUDE), _CODEX_INJECT, audience_view=True),
     ToolDef("get_location", "codex", "codex:read", "Read a location by id (location/<slug>).",
-            _obj({"location_id": _S}, ["location_id"]), ("narrator",), _CODEX_INJECT, audience_view=True),
+            _obj({"location_id": _S}, ["location_id"]), ("narrator", ENGINE, *CLAUDE), _CODEX_INJECT, audience_view=True),
     ToolDef("get_npc", "codex", "codex:read", "Read an NPC by id (npc/<slug>).",
-            _obj({"npc_id": _S}, ["npc_id"]), ("narrator",), _CODEX_INJECT, audience_view=True),
+            _obj({"npc_id": _S}, ["npc_id"]), ("narrator", ENGINE, *CLAUDE), _CODEX_INJECT, audience_view=True),
+    # Identité des PNJ en session (lot 5) : la voix confirmée, lue par le code (vue MJ), jamais montrée au modèle.
+    ToolDef("get_npc_identity", "codex", "codex:read", "Read the identity block of an NPC or creature type.",
+            _obj({"owner_id": _S}, ["owner_id"]), (ENGINE,), _CODEX_WRITE_INJECT),
     ToolDef("get_scene", "codex", "codex:read", "Read a scenario scene by id (scene/<slug>).",
-            _obj({"scene_id": _S}, ["scene_id"]), ("narrator",), _CODEX_INJECT, audience_view=True),
+            _obj({"scene_id": _S}, ["scene_id"]), ("narrator", "claude_gm"), _CODEX_INJECT, audience_view=True),
+    # Mémoire de campagne du hub (CDC mémoire, MC-16) : MJ seul, jamais lue pour un contenu destiné aux joueurs.
+    ToolDef("get_memory_overview", "hub", "hub:read",
+            "Campaign memory, start-of-session read (GM only): counts, open leads and promises, missed places, NPCs and "
+            "their attitude, latest session summary. Call it once when a session starts, then use search_memory.",
+            _obj({}), ("narrator", ENGINE), _HUB_INJECT, gm_only=True),
+    ToolDef("search_memory", "hub", "hub:read",
+            "Targeted search in the campaign memory (GM only): established facts, NPCs met, promises, leads, places "
+            "visited or missed, session summaries. Filter by kind, status (open/closed) and words of the title or text.",
+            _obj({"kind": {"type": "string", "enum": _MEMORY_KINDS}, "status": _MEMORY_STATUS,
+                  "q": {"type": "string", "minLength": 1, "maxLength": 200}, **_PAGE}),
+            ("narrator", ENGINE), _HUB_INJECT, gm_only=True),
     ToolDef("list_styles", "media", "media:read", "List image styles and formats available for the universe.",
             _obj({"type": {"type": "string", "enum": ["portrait", "scene", "battlemap", "cover"]}}),
             ("director",), {"universe_ref": "universe_ref", "lang": "lang"}),
@@ -235,6 +332,21 @@ CATALOG: tuple[ToolDef, ...] = (
                                                                                     ["body"]), (ENGINE,)),
     ToolDef("generate_speech", "media", "media:generate", "Request a speech.", _obj({"body": {"type": "object"}},
                                                                                      ["body"]), (ENGINE,)),
+    # Préparation du scénario (Studio, hors campagne) : mêmes outils de media sous le scope de service media:prepare.
+    ToolDef("prepare_image", "media", "media:generate", "Request a prepared scene image.",
+            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_image", extra_scopes=("media:prepare",)),
+    ToolDef("prepare_speech", "media", "media:generate", "Request a prepared voice.",
+            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_speech", extra_scopes=("media:prepare",)),
+    ToolDef("prepare_sound", "media", "media:generate", "Search a sound bank for a scene ambiance.",
+            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_sound", extra_scopes=("media:prepare",)),
+    # Réplique improvisée d'un PNJ (identité des PNJ, lot 5) : clonée dans la campagne ; la voix de référence est un
+    # asset de préparation, lisible avec media:prepare.
+    ToolDef("clone_speech", "media", "media:generate", "Clone an NPC voice for an improvised line.",
+            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_speech", extra_scopes=("media:prepare",)),
+    ToolDef("get_prepared_job", "media", "media:read", "Read a preparation media job.",
+            _obj({"ident": _S}, ["ident"]), (ENGINE,), remote="get_job", extra_scopes=("media:prepare",)),
+    ToolDef("get_prepared_asset", "media", "media:read", "Read a preparation asset.",
+            _obj({"ident": _S}, ["ident"]), (ENGINE,), {"lang": "lang"}, remote="get_asset", extra_scopes=("media:prepare",)),
     ToolDef("apply_damage", "characters", "characters:state", "Apply arbitrated damage to a character.",
             _obj({"ident": _S, "amount": _I, "expected_version": _I, "operation_id": _S},
                  ["ident", "amount", "expected_version", "operation_id"]), (ENGINE,), {"lang": "lang"},
@@ -251,12 +363,144 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"ident": _S, "ref": _S, "expected_version": _I, "operation_id": _S},
                  ["ident", "ref", "expected_version", "operation_id"]), (ENGINE,), {"lang": "lang"},
             character_arg="ident"),
+    # XP et montée de niveau (XP-4) : le MJ IA attribue l'XP des combats (calculée par rpg-rules via rpg-characters) et
+    # propose les jalons atteints ; le MJ humain les valide. Campagne injectée, jamais choisie par le modèle.
+    ToolDef("award_xp", "characters", "characters:state", "Award shared XP to the campaign party (encounter or manual).",
+            _obj({"operation_id": _S, "source": {"type": "string", "enum": ["encounter", "manual"]}, "reason": _S,
+                  "creatures": {"type": "array", "maxItems": 100, "items": {"type": "object"}},
+                  "amount": {"type": "integer", "minimum": 1}, "session_ref": _S,
+                  "present_character_ids": {"type": "array", "maxItems": 50, "items": _S}},
+                 ["operation_id", "source", "reason"]), (ENGINE, "claude_gm"),
+            {"campaign": "characters_campaign_id", "lang": "lang"}),
+    ToolDef("award_milestone", "characters", "characters:state", "Declare a reached milestone (proposed when a human GM leads).",
+            _obj({"operation_id": _S, "title": _S, "reason": _S, "milestone_ref": _S, "session_ref": _S,
+                  "present_character_ids": {"type": "array", "maxItems": 50, "items": _S}},
+                 ["operation_id", "title"]), (ENGINE, "claude_gm"),
+            {"campaign": "characters_campaign_id", "lang": "lang"}),
+    ToolDef("get_campaign_progression", "characters", "characters:read", "Read party XP, pending level-ups and award journal.",
+            _obj({}), (ENGINE, "claude_gm"), {"campaign": "characters_campaign_id", "lang": "lang"}),
+    # Butin, lot 2 (BU-8, BU-9) : butin préparé de la scène (codex, vue MJ) et inventaire du groupe (rpg-characters), lus
+    # et écrits par le code des outils de butin (table_loot) ; campagne injectée, jamais choisie par le modèle.
+    ToolDef("list_loot_elements", "codex", "codex:read", "List the prepared loot of a scene (GM view).",
+            _obj({"owner_id": _S, "kind": {"type": "string", "enum": ["loot"]},
+                  "status": {"type": "string", "enum": ["ready"]}, **_PAGE}, ["owner_id", "kind"]),
+            (ENGINE,), _CODEX_WRITE_INJECT, remote="list_prepared_elements"),
+    ToolDef("get_party_inventory", "characters", "characters:read", "Read the party inventory, purse, loot and journal.",
+            _obj({}), (ENGINE, "claude_gm"), {"campaign": "characters_campaign_id", "lang": "lang"}),
+    ToolDef("prepare_loot", "characters", "characters:state", "Put a loot into the party inventory (found or prepared).",
+            _obj({"operation_id": _S, "title": _S, "status": {"type": "string", "enum": ["prepared", "found"]},
+                  "items": {"type": "array", "maxItems": 100, "items": {"type": "object"}},
+                  "coins": {"type": "object"}, "source_ref": _S}, ["operation_id", "title"]),
+            (ENGINE,), {"campaign": "characters_campaign_id", "lang": "lang"}),
+    ToolDef("share_party_loot", "characters", "characters:state", "Share a found loot into the shared bag and purse.",
+            _obj({"loot": _S, "operation_id": _S}, ["loot", "operation_id"]),
+            (ENGINE,), {"campaign": "characters_campaign_id", "lang": "lang"}, remote="share_loot"),
+    # IA de mémoire (lot 1) : relevé idempotent par clé stable ; une entrée corrigée par le MJ n'est jamais réécrite.
+    ToolDef("record_memory", "hub", "hub:append", "Record a campaign memory observation.",
+            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), _HUB_INJECT, gm_only=True),
+    # IA de mémoire (lot 1) : contexte de la session du hub (scénario de la partie) et scènes prévues du codex (vue MJ),
+    # pour l'origine des entrées (MC-2) et les lieux prévus mais ratés (MC-1). Lus par le code seulement.
+    ToolDef("get_session_context", "hub", "hub:read", "Read a hub session context (campaign, universe, scenario).",
+            _obj({"ident": _S}, ["ident"]), (ENGINE,)),
+    # MJ humain : pas de transcription du MJ IA, la mémoire est relevée dans le journal de la séance du hub (vue MJ).
+    ToolDef("read_log", "hub", "hub:read", "Read a hub session log in order (narrations, messages, rolls).",
+            _obj({"ident": _S, "limit": {"type": "integer", "minimum": 1, "maximum": 200}, "offset": _PAGE["offset"]},
+                 ["ident"]), (ENGINE,)),
+    # Garde-fous de table (GF-3 à GF-7) : limites de la table regroupées sans nom, campagne et thèmes sensibles du
+    # scénario. Lus par le code seulement (bloc du narrateur, contrôle au lancement), jamais appelés par le modèle.
+    ToolDef("get_table_limits", "hub", "hub:read", "Read the table limits (lines and veils), grouped without names.",
+            _obj({}), (ENGINE, "claude_gm"), {**_HUB_INJECT, "lang": "lang"}),
+    ToolDef("get_campaign", "hub", "hub:read", "Read a hub campaign (universe, edition).",
+            _obj({}), (ENGINE,), {**_HUB_INJECT, "lang": "lang"}),
+    ToolDef("read_scenario", "codex", "codex:read", "Read a scenario (GM view) with its sensitive themes.",
+            _obj({"entity_id": _S}, ["entity_id"]), (ENGINE,), _CODEX_INJECT, remote="get_entity"),
+    ToolDef("list_scenes", "codex", "codex:read", "List the scenes of a scenario in act/scene order (GM view).",
+            _obj({"scenario_id": _S, **_PAGE}, ["scenario_id"]), (ENGINE,), _CODEX_INJECT),
     # Écriture codex : toujours au nom de l'UTILISATEUR (spec §8.1), jamais avec les droits du service.
     ToolDef("create_entity", "codex", "codex:write", "Create a codex entity (publication of a reviewed draft).",
-            _obj({"entity": {"type": "object"}}, ["entity"]), (ENGINE,), _CODEX_WRITE_INJECT, user_token=True),
+            _obj({"entity": {"type": "object"}, **_CONV}, ["entity"]), (ENGINE, CREATOR), _CODEX_WRITE_INJECT,
+            user_token=True),
     ToolDef("update_entity", "codex", "codex:write", "Update a codex entity (links of a published draft).",
-            _obj({"entity_id": _S, "patch": {"type": "object"}}, ["entity_id", "patch"]), (ENGINE,),
+            _obj({"entity_id": _S, "patch": {"type": "object"}, **_CONV}, ["entity_id", "patch"]), (ENGINE, CREATOR),
             _CODEX_WRITE_INJECT, user_token=True),
+    # Profil « créateur d'univers » de la passerelle Claude (CDC « Créer un univers par chat », lot 1) : outils
+    # d'écriture du codex (lot 0), au nom du membre, avec un jeton du hub limité à l'univers de l'appel.
+    ToolDef("get_authoring_schema", "codex", "codex:read", "Codex writing schemas and conventions.", _obj({}),
+            (CREATOR,), {}, user_token=True),
+    ToolDef("list_my_universes", "codex", "codex:read", "Universes the member created or co-creates.",
+            _obj({"lang": _LANG}), (CREATOR,), {}, user_token=True),
+    ToolDef("create_universe", "codex", "codex:write", "Create a universe owned by the member.",
+            _obj({"name": _OBJ, "edition_id": _S, "description": _OBJ, "rules_system": {"type": "string", "maxLength": 100}, **_CONV},
+                 ["name", "edition_id"]),
+            (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("get_universe", "codex", "codex:read", "Read a universe with its revision.",
+            _obj({"lang": _LANG, "bilingual": {"type": "boolean"}}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("update_universe", "codex", "codex:write", "Update name, description or edition of a universe.",
+            _obj({"patch": _OBJ, **_CONV}, ["patch"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("list_entities", "codex", "codex:read", "List universe elements by type or tag.",
+            _obj({"types": {"type": "array", "items": _S, "maxItems": 20}, "tags": {"type": "array", "items": _S,
+                  "maxItems": 20}, "lang": _LANG, "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                  "offset": {"type": "integer", "minimum": 0}}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("codex_get_entity", "codex", "codex:read", "Read an element with its revision.",
+            _obj({"entity_id": _S, "lang": _LANG, "bilingual": {"type": "boolean"}}, ["entity_id"]), (CREATOR,),
+            _CREATOR_INJECT, user_token=True, remote="get_entity"),
+    ToolDef("delete_entity", "codex", "codex:write", "Delete an element.",
+            _obj({"entity_id": _S, "expected_revision": _REV}, ["entity_id", "expected_revision"]), (CREATOR,),
+            _CREATOR_INJECT, user_token=True),
+    ToolDef("create_relation", "codex", "codex:write", "Create a relation between two elements.",
+            _obj({"relation": _OBJ, **_CONV}, ["relation"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("update_relation", "codex", "codex:write", "Update a relation.",
+            _obj({"relation_id": _S, "patch": _OBJ, **_CONV}, ["relation_id", "patch"]), (CREATOR,), _CREATOR_INJECT,
+            user_token=True),
+    ToolDef("delete_relation", "codex", "codex:write", "Delete a relation.",
+            _obj({"relation_id": _S, "expected_revision": _REV}, ["relation_id", "expected_revision"]), (CREATOR,),
+            _CREATOR_INJECT, user_token=True),
+    ToolDef("reorder_children", "codex", "codex:write", "Reorder acts, scenes, encounters or clues.",
+            _obj({"request": _OBJ, **_CONV}, ["request"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("get_provenance", "codex", "codex:read", "Read who wrote an element, from which conversation and when.",
+            _obj({"resource_id": _S}, ["resource_id"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    # CDC « Créer un univers par chat », lots 6 et 8 : système de règles (ou texte seul) et cartes. Le jeton de liste
+    # (sans univers) suffit à lister les éditions ; les cartes sont toujours celles de l'univers de l'appel.
+    ToolDef("list_rule_editions", "codex", "codex:read", "Rules editions available on the platform (text-only marked).",
+            _obj({"lang": _LANG}), (CREATOR,), {}, user_token=True),
+    ToolDef("attach_rules_system", "codex", "codex:write", "Attach a rules system to a text-only universe.",
+            _obj({"edition_id": _S, "expected_revision": _REV, **_CONV}, ["edition_id", "expected_revision"]), (CREATOR,),
+            _CREATOR_INJECT, user_token=True),
+    ToolDef("list_maps", "codex", "codex:read", "List the maps of a universe with their placed locations.",
+            _obj({"lang": _LANG, "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                  "offset": {"type": "integer", "minimum": 0}}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("get_map", "codex", "codex:read", "Read a map with its revision and placed locations.",
+            _obj({"map_id": _S, "lang": _LANG}, ["map_id"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("generate_map", "codex", "codex:write", "Generate a map from a description.",
+            _obj({"map": _OBJ, **_CONV}, ["map"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("import_map", "codex", "codex:write", "Import a PNG, JPEG or WebP map.",
+            _obj({"map": _OBJ, **_CONV}, ["map"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("import_foundry_scene", "codex", "codex:write", "Import a Foundry VTT scene as a map.",
+            _obj({"map": _OBJ, **_CONV}, ["map"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("place_locations", "codex", "codex:write", "Place, move or remove locations on a map.",
+            _obj({"map_id": _S, "update": _OBJ, **_CONV}, ["map_id", "update"]), (CREATOR,), _CREATOR_INJECT,
+            user_token=True),
+    ToolDef("update_map", "codex", "codex:write", "Rename a map, change its visibility or make it the world map.",
+            _obj({"map_id": _S, "patch": _OBJ, **_CONV}, ["map_id", "patch"]), (CREATOR,), _CREATOR_INJECT,
+            user_token=True),
+    ToolDef("delete_map", "codex", "codex:write", "Delete a map and its placements.",
+            _obj({"map_id": _S, "expected_revision": _REV, **_CONV}, ["map_id", "expected_revision"]), (CREATOR,),
+            _CREATOR_INJECT, user_token=True),
+    # Lots 3 à 5 : bilan et manques calculés par le codex (le même que dans le Studio), liste de tâches, modifications
+    # en attente (avant / après) et annulation des écritures d'une conversation.
+    ToolDef("get_universe_dashboard", "codex", "codex:read", "Universe dashboard: estimated play time, complexity, level, gaps.",
+            _obj({}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("get_universe_tasks", "codex", "codex:read", "Universe task list (portraits, voices, images, scenes) and state.",
+            _obj({"kind": _S, "state": _S}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("launch_universe_tasks", "codex", "codex:write", "Queue the universe tasks still to do or in error.",
+            _obj({"launch": _OBJ}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("list_pending_changes", "codex", "codex:read", "AI changes waiting for the creator (before / after).",
+            _obj({"status": _S, "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                  "offset": {"type": "integer", "minimum": 0}}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("list_conversation_writes", "codex", "codex:read", "AI conversations on the universe and their writes.",
+            _obj({"conversation_id": _S}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("undo_conversation_writes", "codex", "codex:write", "Undo the last writes of a conversation.",
+            _obj({"request": _OBJ}, ["request"]), (CREATOR,), _CREATOR_INJECT, user_token=True),
 )
 BY_NAME: dict[str, ToolDef] = {t.name: t for t in CATALOG}
 LocalHandler = Callable[[dict[str, Any], CallContext], Awaitable[dict[str, Any]]]
@@ -288,15 +532,22 @@ class ToolRegistry:
     def _def(self, name: str) -> ToolDef | None:
         return self._local[name][0] if name in self._local else BY_NAME.get(name)
 
-    def tools_for(self, role: str) -> list[ToolDef]:
+    def tools_for(self, role: str, view: str | None = None) -> list[ToolDef]:
+        """`view="player"` masque les outils réservés au MJ : le modèle qui écrit pour les joueurs ne les voit pas.
+        Les outils du hub n'apparaissent que si HUB_MCP_URL est configuré."""
         if role == ENGINE:
             return []
         defs = [*CATALOG, *(d for d, _ in self._local.values())]
-        return [d for d in defs if role in d.roles and (self.enable_planned or not d.planned)]
+        # Vue joueur jamais servie (ni projection du codex, ni jeton joueur) : outil mort, refusé à chaque appel (YVE-301).
+        unserved = view == "player" and not self.codex_player_projection and not getattr(self._tokens, "player_view", True)
+        return [d for d in defs if role in d.roles and (self.enable_planned or not d.planned)
+                and not (d.gm_only and view == "player")
+                and not (d.audience_view and unserved)
+                and not (d.service == "hub" and "hub" not in self._backends)]  # hub optionnel : pas d'outil mort
 
-    def specs_for(self, role: str) -> list[ToolSpec]:
+    def specs_for(self, role: str, view: str | None = None) -> list[ToolSpec]:
         """Spécifications exposées au modèle : seulement les outils du rôle, sans les arguments injectés."""
-        return [ToolSpec(d.name, d.description, d.parameters) for d in self.tools_for(role)]
+        return [ToolSpec(d.name, d.description, d.parameters) for d in self.tools_for(role, view)]
 
     async def call_for_llm(self, role: str, name: str, arguments: dict[str, Any], ctx: CallContext) -> str:
         """Appel déclenché par un modèle : toujours une chaîne JSON sûre (jamais d'exception de transport)."""
@@ -351,6 +602,9 @@ class ToolRegistry:
             if d is None or role not in d.roles:
                 error_code = "tool_not_allowed"
                 return ToolResult(False, {"error": {"code": error_code}}, error_code)
+            if d.gm_only and ctx.view != "gm":
+                error_code = "forbidden"  # la mémoire complète n'est jamais lue pour un contenu destiné aux joueurs
+                return ToolResult(False, {"error": {"code": error_code}}, error_code)
             if d.planned and not self.enable_planned:
                 error_code = "tool_unavailable"
                 return ToolResult(False, {"error": {"code": error_code}}, error_code)
@@ -370,6 +624,9 @@ class ToolRegistry:
                 value = getattr(ctx, attr)
                 if value is not None:
                     args[arg] = value
+            if d.service == "hub" and "ident" not in args:
+                error_code = "campaign_required"  # jamais d'appel au hub sans la campagne de la session
+                return ToolResult(False, {"error": {"code": error_code}}, error_code)
             cache = ctx.read_cache
             if cache is not None and d.character_arg:
                 key = f"get_character:{args[d.character_arg]}"
@@ -402,10 +659,10 @@ class ToolRegistry:
                     if not token:
                         raise Forbidden("A user token is required for this operation", reason="user_token_required")
                 else:
-                    token = await self._tokens.token(d.audience, [d.scope], view=view)
+                    token = await self._tokens.token(d.audience, [d.scope, *d.extra_scopes], view=view)
                 if ctx.authorize:
                     await ctx.authorize()
-                res = await backend.call(d.name, args, token=token, request_id=ctx.request_id)
+                res = await backend.call(d.mcp_name, args, token=token, request_id=ctx.request_id)
                 # Mutations return their receipt before the caller rechecks authority:
                 # an already committed effect must survive expiry/cancellation.
                 if ctx.authorize and d.scope.endswith(':read'):
@@ -418,6 +675,8 @@ class ToolRegistry:
                     res = ToolResult(True, scrub_for_players(res.data) or {})
             if cache is not None and d.name in CACHED_READS and res.ok and d.character_arg:
                 cache[f"get_character:{args[d.character_arg]}"] = copy.deepcopy(res.data)
+            if res.ok and d.service == "rules":
+                ctx.rules_read.update(read_refs(d.name, args, res.data))
             ok, error_code = res.ok, res.error_code
             return res
         except GMError as e:

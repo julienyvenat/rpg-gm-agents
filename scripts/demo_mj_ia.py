@@ -157,6 +157,7 @@ def free_port():
 def parse_sse(text):
     out = []
     for block in text.strip().split("\n\n"):
+        block = "\n".join(line for line in block.split("\n") if not line.startswith(":"))  # signe de vie
         if block.strip():
             fields = dict(line.split(": ", 1) for line in block.split("\n"))
             out.append({"event": fields["event"], "data": json.loads(fields["data"])})

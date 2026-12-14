@@ -14,7 +14,10 @@ from rpg_gm_agents.llm.types import Usage
 
 
 def cost_eur(price: Price, usage: Usage) -> float:
-    return (usage.input_tokens * price.input + usage.output_tokens * price.output) / 1_000_000
+    """Coût dans l'unité de LLM_PRICES (EUR par défaut, voir LLM_COST_CURRENCY)."""
+    cost = (usage.input_tokens * price.input + usage.cache_read_tokens * price.read
+            + usage.cache_write_tokens * price.write + usage.output_tokens * price.output) / 1_000_000
+    return cost / 2 if usage.batch else cost
 
 
 @dataclass
@@ -38,7 +41,9 @@ class SessionBudget:
     reserved_eur: float = 0.0
     committed_tokens: int = field(default=0)  # part déjà persistée en base (voir turns.add_spend)
     committed_eur: float = field(default=0.0)
+    demo: bool = False  # partie de démo du hub : le faux fournisseur réactif la joue (voir rpg_gm_agents/demo.py)
     _turn: "TurnBudget | None" = field(default=None, repr=False)
+    session_id: str | None = None  # séance de gm-agents : son fournisseur peut être celui d'un membre (llm/members.py)
 
     def __post_init__(self) -> None:
         self.committed_tokens, self.committed_eur = self.spent_tokens, self.spent_eur  # l'état initial vient de la base
@@ -106,7 +111,8 @@ class TurnBudget:
         if room_tokens <= 0:
             raise self._binding("tokens")
         out = min(wanted_output, room_tokens)
-        room_eur = self.remaining_eur() - est_input * price.input / 1_000_000
+        # L'entrée est réservée au pire tarif : une écriture complète dans le cache coûte plus qu'une entrée simple.
+        room_eur = self.remaining_eur() - est_input * price.worst_input / 1_000_000
         if room_eur <= 0 and (price.input > 0 or price.output > 0):
             raise self._binding("eur")
         if price.output > 0:
@@ -114,7 +120,7 @@ class TurnBudget:
         if out < 1:
             raise self._binding("eur")
         r = Reservation(out, est_input, price, held_tokens=est_input + out,
-                        held_eur=cost_eur(price, Usage(est_input, out)))
+                        held_eur=(est_input * price.worst_input + out * price.output) / 1_000_000)
         for b in (self, self.session):
             b.reserved_tokens += r.held_tokens
             b.reserved_eur += r.held_eur
@@ -167,10 +173,11 @@ class SessionBudgets:
         self._d: "OrderedDict[str, SessionBudget]" = OrderedDict()
         self._max = max_entries
 
-    def get(self, session_id: str, limits: Limits, spent_tokens: int, spent_eur: float) -> SessionBudget:
+    def get(self, session_id: str, limits: Limits, spent_tokens: int, spent_eur: float, *,
+            demo: bool = False) -> SessionBudget:
         sb = self._d.get(session_id)
         if sb is None:
-            sb = SessionBudget(limits, spent_tokens=spent_tokens, spent_eur=spent_eur)
+            sb = SessionBudget(limits, spent_tokens=spent_tokens, spent_eur=spent_eur, session_id=session_id)
             self._d[session_id] = sb
             while len(self._d) > self._max:
                 key = next(iter(self._d))
@@ -180,4 +187,5 @@ class SessionBudgets:
                 self._d.pop(key)
         else:
             self._d.move_to_end(session_id)
+        sb.demo = demo
         return sb

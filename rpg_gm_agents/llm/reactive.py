@@ -1,7 +1,10 @@
 """Fournisseur factice réactif : répond seul, de façon plausible et déterministe, aux agents d'un tour de jeu.
 
 Sert à jouer et à tester de bout en bout sans clé (`LLM_PROVIDER=fake`, `GM_AGENTS_ENV=dev`) : aucun réseau, coût nul.
-Jamais d'appel d'outil ; une sortie structurée est toujours valide pour le schéma demandé. L'architecte d'univers
+Un seul appel d'outil, scripté : quand les faits du tour portent `return_to_scenario` (délai hors scénario écoulé,
+préparation du scénario, PS-16), le narrateur appelle `return_to_scenario` puis narre l'événement qui ramène au scénario.
+Une sortie structurée est toujours valide pour le schéma demandé. Le narrateur raconte en fiction
+l'issue des jets cachés du MJ présents dans les faits du tour (`hidden_outcomes`, `hidden_requests`), sans difficulté. L'architecte d'univers
 reçoit un brouillon d'exemple complet (`world_draft`), pour tester « Nouvel univers » → génération IA sans clé. Aucune qualité narrative
 visée. Les tests qui maîtrisent chaque réponse utilisent `FakeProvider` (scriptable), le banc aussi.
 """
@@ -12,13 +15,14 @@ import json
 import re
 from typing import Any
 
-from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, Usage
+from rpg_gm_agents.llm.types import LLMRequest, LLMResponse, ToolCall, Usage
 
 MODEL = "fake-reactive"
 PLAYER_TEXT = re.compile(r"<player_text>(.*?)</player_text>", re.S)
 ACTOR = re.compile(r"^PLAYER (.{1,60}) \(data\):$", re.M)
 INSTRUCTION = re.compile(r"<instruction>(.*?)</instruction>", re.S)
 RULE_BLOCK = re.compile(r"<(target|current_recipe|unparsed|examples)>(.*?)</\1>", re.S)
+PREP_BLOCK = re.compile(r"<(world|scenario|scene|location|npcs|encounters|requested)>(.*?)</\1>", re.S)
 
 NARRATIONS = (
     "{name} s'avance ; la scène retient son souffle un instant avant de reprendre son cours.",
@@ -26,9 +30,31 @@ NARRATIONS = (
     "{name} agit sans hésiter. Une brise froide traverse les lieux, et quelque chose semble avoir changé.",
     "Le geste de {name} ne passe pas inaperçu ; au loin, une porte grince, comme une réponse discrète.",
 )
+SCENE = {"fr": "Autour d'eux, {title} garde le silence.", "en": "Around them, {title} stays silent."}
 QA_ANSWER = "Le MJ factice ne dispose pas de cette information : consultez la fiche du personnage ou les règles."
 ARBITER_NOTE = "Aucune règle à appliquer : l'action se résout par la narration."
 SHORT_TEXT = "Rien de notable : la partie continue."
+FACTS = re.compile(r"^FACTS OF THIS TURN \(authoritative\):\n(.*)$", re.M)
+LANG = re.compile(r"réponds en (\w+)|Answer in (\w+)", re.I)
+# Issues des jets cachés, en fiction : ni difficulté, ni « réussite » / « échec » (IA-3).
+HIDDEN = {
+    "fr": {"check": {"success": "{who} remarque ce qui devait l'être : un détail trahit ce que cache la scène.",
+                     "failure": "{who} ne remarque rien d'inhabituel, et la scène garde ses secrets."},
+           "secret": {"success": "Rien ne semble bouger ; pourtant, quelque part, quelque chose a changé.",
+                      "failure": "Un bruit ténu traverse les lieux, comme si quelqu'un avait trahi sa présence."},
+           "group": {"success": "Ensemble, {who} se couvrent les uns les autres et passent sans encombre.",
+                     "failure": "Malgré les efforts de {who}, le groupe se trahit et la situation leur échappe."},
+           "gm_decides": "{who} retient son souffle : la suite reste en suspens.",
+           "request": "C'est au tour de {who} de lancer les dés.", "and": " et "},
+    "en": {"check": {"success": "{who} notices what matters: a detail betrays what the scene was hiding.",
+                     "failure": "{who} notices nothing unusual, and the scene keeps its secrets."},
+           "secret": {"success": "Nothing seems to move; yet somewhere, something has changed.",
+                      "failure": "A faint sound crosses the room, as if someone had betrayed their presence."},
+           "group": {"success": "Together, {who} cover one another and get through unnoticed.",
+                     "failure": "Despite the efforts of {who}, the group gives itself away and things slip from their grasp."},
+           "gm_decides": "{who} holds their breath: what follows remains uncertain.",
+           "request": "It is {who}'s turn to roll the dice.", "and": " and "},
+}
 
 
 def _estimate(request: LLMRequest) -> int:
@@ -56,6 +82,70 @@ def _actor(request: LLMRequest) -> str:
             if found:
                 return found[-1].strip()
     return "Le personnage"
+
+
+def _facts(request: LLMRequest) -> dict[str, Any]:
+    found = FACTS.findall(_last_user(request))
+    try:
+        value = json.loads(found[-1]) if found else {}
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _lang(request: LLMRequest) -> str:
+    system = next((m.content or "" for m in request.messages if m.role == "system"), "")
+    found = LANG.search(system)
+    lang = (found.group(1) or found.group(2) or "").lower() if found else ""
+    return "en" if lang.startswith("en") else "fr"
+
+
+def hidden_narration(request: LLMRequest) -> str:
+    """Une phrase de fiction par issue de jet caché, puis l'invitation des joueurs attendus ; vide sans jet caché."""
+    facts, words = _facts(request), HIDDEN[_lang(request)]
+    lines = []
+    for item in facts.get("hidden_outcomes") or []:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("kind") if item.get("kind") in ("check", "secret", "group") else "secret"
+        outcome = item.get("gm_outcome")
+        if kind == "group":
+            who = words["and"].join(str(m.get("character")) for m in item.get("members") or [] if isinstance(m, dict))
+        else:
+            who = str(item.get("character") or _actor(request))
+        template = words[kind].get(outcome) if outcome in ("success", "failure") else words["gm_decides"]
+        lines.append(template.format(who=who or _actor(request)))
+    for item in facts.get("hidden_requests") or []:
+        if isinstance(item, dict):
+            lines.append(words["request"].format(who=item.get("character") or _actor(request)))
+    return " ".join(lines)
+
+
+RETURN = {"fr": "Soudain, un événement ramène {name} et ses compagnons vers {title} : le fil de l'histoire reprend.",
+          "en": "Suddenly, an event draws {name} and their companions back to {title}: the story picks up its thread."}
+
+
+def scenario_return(request: LLMRequest) -> ToolCall | None:
+    """Délai hors scénario écoulé (faits du code) : un appel à `return_to_scenario`, une seule fois par tour."""
+    due = _facts(request).get("return_to_scenario")
+    if not isinstance(due, dict) or not due.get("due") or "return_to_scenario" not in {t.name for t in request.tools}:
+        return None
+    if any(m.role == "tool" and m.name == "return_to_scenario" for m in request.messages):
+        return None
+    return ToolCall("fake-return", "return_to_scenario", {"scene_id": due["scene_id"]} if due.get("scene_id") else {})
+
+
+def narration(request: LLMRequest, index: int = 0) -> str:
+    """Narration factice : les issues des jets cachés en fiction, une phrase d'ambiance (banc : élément de script), puis le
+    titre de la scène en cours du scénario s'il y en a une."""
+    hidden = hidden_narration(request)
+    text = (hidden + " " if hidden else "") + NARRATIONS[index % len(NARRATIONS)].format(name=_actor(request))
+    scenario = _facts(request).get("scenario")
+    current = scenario.get("current_scene") if isinstance(scenario, dict) else None
+    scene = current.get("title") if isinstance(current, dict) else None
+    if isinstance(scene, str) and scene.strip():  # le lieu de la scène en cours, comme l'écrirait un MJ (démo de recette)
+        text += " " + SCENE[_lang(request)].format(title=scene.strip()[:80])
+    return text
 
 
 def world_draft(request: LLMRequest) -> dict[str, Any]:
@@ -137,6 +227,182 @@ def character_proposal(request: LLMRequest) -> dict[str, Any]:
             "limitations": ""}
 
 
+def _label(value: Any, lang: str = "fr") -> str:
+    if isinstance(value, dict):
+        return str(value.get(lang) or value.get("fr") or value.get("en") or "")
+    return str(value or "")
+
+
+def _words(value: Any, count: int) -> str:
+    return " ".join(_label(value).split()[:count])
+
+
+def scene_preparation(request: LLMRequest) -> dict[str, Any]:
+    """Préparation factice d'une scène (agent de préparation) : seulement les parties de `<requested>`, construites à
+    partir des noms et des premiers mots de la scène, du lieu et des PNJ. Une entrée modifiée change donc la sortie."""
+    blocks: dict[str, Any] = {}
+    for name, raw in PREP_BLOCK.findall(_last_user(request)):
+        try:
+            blocks[name] = json.loads(raw)
+        except ValueError:
+            blocks[name] = None
+    wanted = blocks.get("requested") if isinstance(blocks.get("requested"), dict) else {}
+    scene = blocks.get("scene") if isinstance(blocks.get("scene"), dict) else {}
+    place = blocks.get("location") if isinstance(blocks.get("location"), dict) else {}
+    world = blocks.get("world") if isinstance(blocks.get("world"), dict) else {}
+    npcs = {n.get("id"): n for n in blocks.get("npcs") or [] if isinstance(n, dict)}
+    where = _label(place.get("name")) or _label(world.get("name")) or "ce lieu"
+    title = _label(scene.get("name")) or where
+    out: dict[str, Any] = {"narration": None, "image_prompt": None, "music_mood": None, "music_query": None,
+                           "npc_lines": [], "waiting_texts": []}
+    if wanted.get("narration"):
+        out["narration"] = f"{title}. Vous arrivez : {where}. {_words(scene.get('body'), 30)} {_words(place.get('body'), 20)}".strip()
+    if wanted.get("image_prompt"):
+        out["image_prompt"] = f"Wide shot of {where}, {title}, cinematic fantasy lighting, no text"
+    if wanted.get("music"):
+        out["music_mood"] = f"Ambiance de {where}"
+        out["music_query"] = f"{where} ambience"[:200]
+        out["music_ambiance"] = "mystere"
+    for item in wanted.get("npc_lines") or []:
+        npc = npcs.get(item.get("npc_id"), {})
+        name = _label(npc.get("name")) or "Le PNJ"
+        out["npc_lines"].append({"npc_id": item.get("npc_id"), "lines": [
+            f"{name} ({index + 1}) : « {_words(npc.get('body'), 12) or 'Bienvenue'}. »" for index in range(int(item.get("count", 0)))]})
+    count = wanted.get("waiting_texts") or 0
+    out["waiting_texts"] = [f"{where} : un instant passe ({index + 1})." for index in range(int(count))]
+    # Butin (lot 2) : un titre et un objet par source demandée, une pièce d'or par créature de la rencontre.
+    encounters = {e.get("id"): e for e in blocks.get("encounters") or [] if isinstance(e, dict)}
+    out["loot"] = []
+    for item in wanted.get("loot") or []:
+        source = item.get("source") if isinstance(item, dict) else None
+        found = encounters.get(source) or {}
+        creatures = sum(int(c.get("count", 1)) for c in found.get("creatures") or [] if isinstance(c, dict))
+        out["loot"].append({"source": source, "title": f"Butin : {_label(found.get('name')) or where}",
+                            "discovery": "En fouillant", "items": [{"name": "Dague ébréchée", "quantity": 1},
+                                                                    {"name": "Fiole trouble", "unknown": True}],
+                            "coins": {"gp": creatures or 1}})
+    # Garde-fous (GF-5) : un thème est proposé quand son identifiant figure dans le texte du scénario ou de la scène.
+    told = json.dumps([blocks.get("scenario"), scene], ensure_ascii=False).lower()
+    out["sensitive_themes"] = [theme for theme in wanted.get("sensitive_themes") or [] if isinstance(theme, str)
+                               and theme.replace("-", " ") in told.replace("-", " ")]
+    return out
+
+
+def covered_themes(request: LLMRequest) -> dict[str, Any]:
+    """Contrôle au lancement (garde-fous GF-7) : un thème est couvert quand son identifiant figure dans une limite."""
+    text = _last_user(request)
+    found = re.search(r"<themes>(.*?)</themes>", text, re.S)
+    themes = [t.strip() for t in (found.group(1) if found else "").split(",") if t.strip()]
+    limits = " ".join(re.findall(r"<limit>(.*?)</limit>", text, re.S)).lower().replace("-", " ")
+    return {"themes": [theme for theme in themes if theme.replace("-", " ") in limits]}
+
+
+IDENTITY_BLOCK = re.compile(r"<(character|place|creator_description|requested)>\n?(.*?)\n?</\1>", re.S)
+
+
+def npc_identity(request: LLMRequest, title: str) -> dict[str, Any]:
+    """Identité factice d'un PNJ (architecte, CDC Identité des PNJ) : construite à partir de son nom et des premiers mots
+    de sa fiche, ou de la description plus précise du créateur. Une entrée modifiée change donc la sortie."""
+    blocks: dict[str, Any] = {}
+    for name, raw in IDENTITY_BLOCK.findall(_last_user(request)):
+        try:
+            blocks[name] = json.loads(raw)
+        except ValueError:
+            blocks[name] = None
+    character = next((blocks[k] for k in ("character", "place") if isinstance(blocks.get(k), dict)), {})
+    name = _label(character.get("name")) or "Le PNJ"
+    hint = blocks.get("creator_description") if isinstance(blocks.get("creator_description"), str) else None
+    about = hint or _words(character.get("body"), 12) or name
+    if title == "PlaceDesign":
+        return {"description": f"{name} : {about}.", "prompt": f"Wide establishing view of {name}, {about}, no text"}
+    if title == "PortraitDesign":
+        return {"description": f"{name} : {about}.", "prompt": f"Head and shoulders portrait of {name}, {about}, neutral background"}
+    if title == "VoiceDesign":
+        return {"description": f"Voice of {name}: {about}"[:600],
+                "sample": f"Je suis {name}. {about}. Approchez, je n'ai pas toute la journée, et vous non plus."}
+    keys = blocks.get("requested") if isinstance(blocks.get("requested"), list) else []
+    return {"lines": [{"key": key, "text": f"{name} ({key}) : « {about}. »"} for key in keys if isinstance(key, str)]}
+
+
+MEMORY_BLOCK = re.compile(r"<(planned|known)>(.*?)</\1>", re.S)
+TRANSCRIPT = re.compile(r"<transcript>\n?(.*?)\n?</transcript>", re.S)
+FRIENDLY = ("merci", "ami", "aide", "thank", "friend", "help")
+PROMISE = ("promet", "promis", "promise", "jure", "swear")
+LEAD = ("je me demande", "j'enquête", "je cherche", "i wonder", "i investigate", "i look for")
+ARTICLE = re.compile(r"^(?:le |la |les |l'|l’|the )", re.I)
+
+
+def _mentioned(name: str, text: str) -> bool:
+    """Nom cité dans le texte, avec ou sans son article (« le phare » est cité par « au phare »)."""
+    name = name.casefold().strip()
+    return bool(name) and (name in text or ARTICLE.sub("", name) in text)
+
+
+def memory_observations(request: LLMRequest) -> dict[str, Any]:
+    """Relevé factice de l'IA de mémoire : lieux et PNJ prévus dont le nom apparaît dans la transcription, une piste par
+    question ou recherche d'un joueur (« je me demande… »), une promesse par engagement d'un joueur. Déterministe : même transcription, même relevé."""
+    from rpg_gm_agents.agents.memory_keeper import slugify
+    last = _last_user(request)
+    blocks: dict[str, Any] = {}
+    for name, raw in MEMORY_BLOCK.findall(last):
+        try:
+            blocks[name] = json.loads(raw)
+        except ValueError:
+            blocks[name] = None
+    plan = blocks.get("planned") if isinstance(blocks.get("planned"), dict) else {}
+    found = TRANSCRIPT.search(last)
+    lines = [line for line in (found.group(1) if found else "").split("\n") if line.strip()]
+    text = " ".join(lines).casefold()
+    fr = "in French" in next((m.content or "" for m in request.messages if m.role == "system"), "")
+    out: list[dict[str, Any]] = []
+    for place in plan.get("places") or []:
+        name = place.get("name") if isinstance(place, dict) else None
+        if isinstance(name, str) and _mentioned(name, text):
+            out.append({"kind": "place_visited", "ref": place.get("id"), "title": name,
+                        "text": f"Le groupe s'est rendu à {name}." if fr else f"The party went to {name}."})
+    for npc in plan.get("npcs") or []:
+        name = npc.get("name") if isinstance(npc, dict) else None
+        if isinstance(name, str) and _mentioned(name, text):
+            near = [line.casefold() for line in lines if _mentioned(name, line.casefold())]
+            friendly = any(word in line for line in near for word in FRIENDLY)
+            out.append({"kind": "npc", "ref": npc.get("id"), "title": name,
+                        "attitude": "friendly" if friendly else "indifferent",
+                        "text": f"{name} a croisé la route du groupe." if fr else f"{name} crossed paths with the party."})
+    for line in lines:
+        if not line.startswith("player: "):
+            continue
+        said = line.removeprefix("player: ").split(": ", 1)[-1].strip()  # « player: <nom du PJ>: <texte> »
+        slug = slugify(" ".join(said.split()[:6]))
+        if ("?" in said or any(word in said.casefold() for word in LEAD)) and slug:
+            out.append({"kind": "lead", "slug": slug, "title": said[:120],
+                        "text": f"Question restée ouverte : {said[:300]}" if fr else f"Open question: {said[:300]}"})
+        elif any(word in said.casefold() for word in PROMISE) and slug:
+            out.append({"kind": "promise", "slug": slug, "title": said[:120], "text": said[:300]})
+    return {"observations": out[:40]}
+
+
+def session_recap(request: LLMRequest, *, player: bool) -> dict[str, Any]:
+    """Résumé factice de fin de séance : reprend la transcription reçue (narration d'abord), donc ne contient que ce que
+    la requête contient ; le résumé joueurs est préfixé et court. Déterministe."""
+    last = _last_user(request)
+    found = TRANSCRIPT.search(last)
+    lines = [line for line in (found.group(1) if found else "").split("\n") if line.strip()]
+    said = [line.split(": ", 1)[-1] for line in lines if line.startswith("gm: ")] or [line.split(": ", 1)[-1] for line in lines]
+    fr = "in French" in next((m.content or "" for m in request.messages if m.role == "system"), "")
+    if player:
+        head = "Précédemment dans la campagne : " if fr else "Previously in the campaign: "
+        return {"text": (head + " ".join(said[:2]))[:600].strip() or head.strip()}
+    return {"text": (" ".join(lines) or ("Séance sans événement notable." if fr else "Uneventful session."))[:3000]}
+
+
+def next_session_ideas(request: LLMRequest) -> dict[str, Any]:
+    """Une proposition factice par piste ou lieu reçu (ids de la requête). Déterministe."""
+    found = re.search(r"<items>(.*)</items>", _last_user(request), re.S)
+    items = json.loads(found.group(1)) if found else []
+    return {"ideas": [{"id": item["id"], "idea": f"Un PNJ ramène « {item['title']} » dans la conversation."}
+                      for item in items if isinstance(item, dict) and item.get("id")]}
+
+
 def minimal_instance(schema: dict[str, Any]) -> Any:
     """Instance minimale valide d'un JSON Schema (pydantic) : champs requis seulement, premier enum, `null` si permis,
     `$ref` locaux résolus. Les références récursives sont coupées par `null`/vide quand le schéma le permet."""
@@ -194,6 +460,12 @@ class ReactiveFakeProvider:
     - monteur de scène (`SceneDecision`) : `ignore` ; narrateur avec outils : narration FR en rotation ;
     - traducteur de règles (`RuleTranslation`) : recette en vigueur ou premier exemple, voir `rule_translation` ;
     - proposition de personnage (`Proposal`) : références du catalogue reçu, voir `character_proposal` ;
+    - agent de préparation (`ScenePreparation`) : seulement les parties demandées, voir `scene_preparation` ;
+    - contrôle des limites au lancement (`CoveredThemes`) : identifiant du thème cité dans une limite, voir `covered_themes` ;
+    - architecte, identité des PNJ (`PortraitDesign`, `VoiceDesign`, `SignatureLines`) : voir `npc_identity` ;
+    - IA de mémoire de campagne (`MemoryObservations`) : lieux, PNJ, pistes et promesses, voir `memory_observations` ;
+      résumés de fin de séance (`GMSessionSummary`, `PlayerRecap`) : reprise de la transcription reçue, voir `session_recap` ;
+      suggestions entre séances (`NextSessionIdeas`) : une proposition par élément reçu, voir `next_session_ideas` ;
     - autre schéma : instance minimale valide ; ni outils ni schéma (résumés…) : texte court non vide.
     Déterministe : seule la rotation des narrations dépend d'un compteur. `requests` garde les requêtes reçues.
     """
@@ -211,6 +483,9 @@ class ReactiveFakeProvider:
         if request.response_schema is not None:
             content = json.dumps(self._structured(request), ensure_ascii=False)
         elif request.tools:
+            call = scenario_return(request) if request.role == "narrator" else None
+            if call is not None:
+                return LLMResponse(content=None, tool_calls=[call], usage=Usage(_estimate(request), 8), model=MODEL)
             content = self._text_with_tools(request)
         else:
             content = SHORT_TEXT
@@ -238,10 +513,24 @@ class ReactiveFakeProvider:
             return rule_translation(request)
         if title == "Proposal":
             return character_proposal(request)
+        if title == "ScenePreparation":
+            return scene_preparation(request)
+        if title == "CoveredThemes":
+            return covered_themes(request)
+        if title == "CorrectionCheck":
+            return {"contradicts": False, "reason": ""}  # démo : la correction d'un joueur s'applique (GF-12)
+        if title in ("PortraitDesign", "VoiceDesign", "SignatureLines", "PlaceDesign"):
+            return npc_identity(request, title)
+        if title == "MemoryObservations":
+            return memory_observations(request)
+        if title in ("GMSessionSummary", "PlayerRecap"):
+            return session_recap(request, player=title == "PlayerRecap")
+        if title == "NextSessionIdeas":
+            return next_session_ideas(request)
         if title == "SceneSuggestion":
             return {"ambiance": "Lumière tamisée, crépitement du feu, odeur de bois humide ; tempo lent.",
                     "gm_tip": "Laissez un silence avant de faire parler le premier PNJ.", "image_worthy": False,
-                    "image_prompt": None}
+                    "image_prompt": None, "music": "calme"}
         return minimal_instance(schema)
 
     def _text_with_tools(self, request: LLMRequest) -> str:
@@ -250,6 +539,9 @@ class ReactiveFakeProvider:
         system = next((m.content or "" for m in request.messages if m.role == "system"), "")
         if "QUESTION HORS PERSONNAGE" in system:
             return QA_ANSWER
-        variant = NARRATIONS[self._narrations % len(NARRATIONS)]
+        if any(m.role == "tool" and m.name == "return_to_scenario" for m in request.messages):
+            due = _facts(request).get("return_to_scenario") or {}
+            return RETURN[_lang(request)].format(name=_actor(request), title=due.get("title") or "le scénario")
+        text = narration(request, self._narrations)
         self._narrations += 1
-        return variant.format(name=_actor(request))
+        return text

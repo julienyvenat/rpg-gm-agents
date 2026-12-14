@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Protocol
 
@@ -11,6 +12,8 @@ from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 
 from rpg_gm_agents.errors import UpstreamUnavailable
+
+CODE = re.compile(r"[a-z0-9_.]{1,60}")
 
 
 @dataclass
@@ -39,10 +42,22 @@ def parse_call_result(result: Any) -> ToolResult:
     if result.is_error:
         err = data.get("error")
         code = err.get("code") if isinstance(err, dict) else None
+        if not (isinstance(code, str) and CODE.fullmatch(code)):
+            code = None  # un code hors du format commun ne part ni dans les journaux ni vers le modèle
         if code is None and "Unknown tool" in json.dumps(data) + " ".join(
                 getattr(c, "text", "") or "" for c in result.content):
             code = "tool_not_found"  # le serveur ne publie pas cet outil (catalogue en avance ou en retard)
-        return ToolResult(False, {"error": {"code": code or "internal_error"}}, code or "internal_error")
+        out: dict[str, Any] = {"code": code or "internal_error"}
+        details = err.get("details") if isinstance(err, dict) else None
+        if isinstance(details, list) and details:
+            # Détails d'une écriture refusée (chemin, problème, correction), bâtis par le service sans valeur fournie :
+            # seulement des chaînes et des entiers courts, bornés.
+            out["details"] = [{k: v if isinstance(v, int) and not isinstance(v, bool) else str(v)[:300]
+                               for k, v in list(d.items())[:8] if isinstance(k, str) and isinstance(v, (str, int))}
+                              for d in details[:20] if isinstance(d, dict)]
+            if isinstance(err.get("message"), str):
+                out["message"] = err["message"][:300]
+        return ToolResult(False, {"error": out}, code or "internal_error")
     return ToolResult(True, data)
 
 

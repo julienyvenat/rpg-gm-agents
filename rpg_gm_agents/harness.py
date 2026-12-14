@@ -3,7 +3,8 @@
 Modes : `--fake` (modèle et MCP factices, sans réseau : non-régression) ; sinon vrais MCP (RULES_MCP_URL, …) et vrai
 modèle (LLM_PROVIDER, clés). Le script est un JSON :
   {"universe_ref", "edition_id", "lang", "seed", "characters": [{"name": ..., "ref"?}], "turns": [{"actor": 0, "text": "…"}],
-   "llm": [... réponses du faux modèle, pour --fake ; absent : fournisseur réactif, qui répond seul ...]}
+   "llm": [... réponses du faux modèle, pour --fake ; absent : fournisseur réactif, qui répond seul ...],
+   "summary"?, "memory"?: [{"role", "text"}] (séance déjà commencée : résumé et messages publics de départ)}
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from sqlmodel import Session
 
 from rpg_gm_agents.db import GameSession, make_engine
 from rpg_gm_agents.errors import ValidationFailed
+from rpg_gm_agents.logging_utils import CONTEXT, begin
 from rpg_gm_agents.refs import normalize_universe_ref
 from rpg_gm_agents.turns import TurnRequest, character_id
 
@@ -41,15 +43,33 @@ async def play_script(script: dict[str, Any], services, character_ids: list[str]
         s.add(g)
         s.commit()
         sid = g.id
+        if script.get("table_session_id"):
+            # Partie liée à une table (double en mémoire) : jets de la table, jets cachés du MJ IA.
+            from rpg_gm_agents.table_dice import TableLink
+            s.add(TableLink(session_id=sid, table_session_id=script["table_session_id"], campaign_ref=g.campaign_ref))
+            s.commit()
+        if script.get("summary"):
+            from rpg_gm_agents.db import MemorySummary
+            s.add(MemorySummary(session_id=sid, scope="all", text=script["summary"]))
+            s.commit()
+    for message in script.get("memory") or []:  # séance déjà commencée (cas du banc tiré d'une correction)
+        services.memory.append(sid, message["role"], message["text"], visibility="all")
     transcript: list[dict[str, Any]] = []
     for i, turn in enumerate(script["turns"]):
+        if callable(turn.get("before")):
+            turn["before"]()  # ex. le joueur lance le jet demandé sur son téléphone (banc)
         actor = character_ids[int(turn.get("actor", 0))]
         req = TurnRequest(session_id=sid, actor_ref=f"characters:character/{actor}", actor_name=names[int(turn.get("actor", 0))],
                           text=turn["text"], lang=script.get("lang", "en"), mode=turn.get("mode", "ai_gm"),
-                          operation_id=str(uuid.uuid4()), request_id=str(uuid.uuid4()))
-        events = [{"seq": ev.seq, "event": ev.event, "visibility": ev.visibility, "data": ev.data}
-                  async for ev in await services.turns.start(req, "gm")]
-        await services.turns.drain()  # le directeur de scène tourne en tâche de fond : on l'attend avant le tour suivant
+                          operation_id=str(uuid.uuid4()), request_id=str(uuid.uuid4()), trigger=turn.get("trigger", ""),
+                          x_card=bool(turn.get("x_card")))
+        context = begin(req.request_id)  # un tour joué hors HTTP : une action, son request_id dans journaux et appels
+        try:
+            events = [{"seq": ev.seq, "event": ev.event, "visibility": ev.visibility, "data": ev.data}
+                      async for ev in await services.turns.start(req, "gm")]
+            await services.turns.drain()  # le directeur de scène tourne en tâche de fond : on l'attend avant le tour suivant
+        finally:
+            CONTEXT.reset(context)
         transcript.append({"turn": i + 1, "text": turn["text"], "events": events})
     return transcript
 
@@ -109,7 +129,9 @@ def _fake_provider(script: dict[str, Any], ids: list[str]):
 
 
 def _resolve(item: Any, ids: list[str]) -> Any:
-    """Remplace `{{pc0}}`, `{{pc1}}`… par l'UUID réel du PJ dans les réponses scriptées."""
+    """Remplace `{{pc0}}`, `{{pc1}}`… par l'UUID réel du PJ dans les réponses scriptées (un élément calculé reste tel quel)."""
+    if callable(item):
+        return item
     text = json.dumps(item)
     for i, cid in enumerate(ids):
         text = text.replace("{{pc%d}}" % i, cid)

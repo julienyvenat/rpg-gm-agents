@@ -23,6 +23,7 @@ CAMPAIGN = "campaign/demo"
 def parse_sse(text: str) -> list[dict]:
     out = []
     for block in text.strip().split("\n\n"):
+        block = "\n".join(line for line in block.split("\n") if not line.startswith(":"))  # signe de vie
         if not block.strip():
             continue
         fields = dict(line.split(": ", 1) for line in block.split("\n"))

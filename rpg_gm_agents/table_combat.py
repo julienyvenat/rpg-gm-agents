@@ -75,25 +75,126 @@ def plan(snapshot: dict, actor_id: str, pc_ids: frozenset[str] | set[str], wante
     return CombatPlan(ids, names, unresolved)
 
 
-def scene_facts(snapshot: dict | None, lang: str = 'en') -> str:
-    """Bounded public facts for the arbiter/narrator; malformed snapshots provide no facts."""
+def scene_facts(snapshot: dict | None, lang: str = 'en', vision: dict | None = None) -> str:
+    """Bounded public facts for the arbiter/narrator; malformed snapshots provide no facts. On a map with walls
+    (`vision`, MV-29), a creature no character sees clearly is counted, never named; if the vision of a map with walls
+    cannot be read, no creature is named."""
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get('tokens'), list):
         return ""
+    hidden = unperceived(vision)
+    table = snapshot.get('vision') if isinstance(snapshot.get('vision'), dict) else {}
+    walled = bool(table.get('walls')) or table.get('status') == 'failed'  # computation failed at the table: walls
+    if walled and not (isinstance(vision, dict) and vision.get('walls') is True):  # vision unreadable: fail closed
+        hidden = {t.get('id') for t in snapshot['tokens'] if isinstance(t, dict)}
+    unclear = sum(1 for t in snapshot['tokens'] if isinstance(t, dict) and t.get('id') in hidden
+                  and str(t.get("source_ref", "")).startswith("codex:") and t.get("visibility") == "public")
+    if hidden:
+        snapshot = {**snapshot, 'tokens': [t | {'visibility': 'gm'} if isinstance(t, dict) and t.get('id') in hidden else t
+                                           for t in snapshot['tokens']]}
     combat = snapshot.get("combat")
     if combat is not None:
         if (not isinstance(combat, dict) or type(combat.get('round')) is not int or combat['round'] < 1):
             return ""
-        return f"Table: a combat is IN PROGRESS (round {combat.get('round')}): never declare starts_combat."
+        return " ".join(filter(None, [f"Table: a combat is IN PROGRESS (round {combat.get('round')}): never declare starts_combat.",
+                                      condition_facts(snapshot, lang)]))
     npcs = sorted({display_name(t.get("name"), lang)[:60] for t in snapshot.get("tokens", []) if isinstance(t, dict)
                    and str(t.get("source_ref", "")).startswith("codex:") and t.get("visibility") == "public"})[:30]
-    if not npcs:
-        return "Table: no combat in progress and no NPC/monster token on the map: never declare starts_combat."
-    return "Table: no combat in progress. NPC/monster tokens on the map: " + "; ".join(npcs) + "."
+    shapes = f" {unclear} creature(s) no character sees clearly are on the map (never name them)." if unclear else ""
+    if not npcs and not unclear:
+        facts = "Table: no combat in progress and no NPC/monster token on the map: never declare starts_combat."
+    elif not npcs:
+        facts = "Table: no combat in progress." + shapes
+    else:
+        facts = "Table: no combat in progress. NPC/monster tokens on the map: " + "; ".join(npcs) + "." + shapes
+    return " ".join(filter(None, [facts, condition_facts(snapshot, lang)]))
+
+
+def condition_facts(snapshot: dict, lang: str = 'en') -> str:
+    """Conditions on the tokens (CDC États, ET-15) for the narrator, who speaks to the players: those on public tokens
+    that are not hidden, and the durations of an hour or more that ran out, which the AI GM must decide on. A secret one
+    (hidden condition or GM-only token) is only counted, never named: the AI GM reads it with list_due_conditions."""
+    shown, due, secret_due = [], [], 0
+    for token in snapshot.get("tokens", []):
+        if not isinstance(token, dict) or not isinstance(token.get("rules"), dict):
+            continue
+        rules, name = token["rules"], display_name(token.get("name"), lang)[:60]
+        ident = token.get("id") if isinstance(token.get("id"), str) and TOKEN_ID.fullmatch(token["id"]) else None
+        meta = rules.get("condition_meta") if isinstance(rules.get("condition_meta"), dict) else {}
+        for condition in rules.get("conditions") or []:
+            if not isinstance(condition, dict) or not isinstance(condition.get("id"), str) or condition.get("parent"):
+                continue
+            key = condition.get("instance") or f"{condition['id']}#{condition.get('source') or ''}"
+            info = meta.get(key) if isinstance(meta.get(key), dict) else {}
+            secret = info.get("visibility") == "hidden" or token.get("visibility") != "public"
+            if info.get("due") is not None:
+                if secret or ident is None or len(key) > 400:
+                    secret_due += 1
+                else:
+                    due.append(f"{condition['id'][:80]} on {name} (token_id {ident}, instance {key})")
+            elif not secret:
+                shown.append(f"{name}: {condition['id'][:80]}")
+    parts = []
+    if shown:
+        parts.append("Conditions on public tokens (players see them when they see the token): " + "; ".join(shown[:20]) + ".")
+    if due:
+        parts.append("Durations of an hour or more have run out, the table did not end them: decide for each whether it "
+                     "ends (remove_condition) and reflect it in the narration: " + "; ".join(due[:10]) + ".")
+    if secret_due:
+        parts.append(f"{secret_due} secret duration(s) have run out: read list_due_conditions and decide, without telling the players.")
+    return " ".join(parts)
+
+
+def unperceived(vision: dict | None) -> set:
+    """Tokens of the creatures no character sees clearly (out of sight, a silhouette, or seen but not identified)."""
+    if not isinstance(vision, dict) or vision.get('walls') is not True or not isinstance(vision.get('creatures'), list):
+        return set()
+    return {c.get('token_id') for c in vision['creatures'] if isinstance(c, dict)
+            and not (c.get('perceived') == 'seen' and c.get('identified', True) is not False)}
+
+
+def vision_facts(vision: dict | None, lang: str = 'en') -> str:
+    """MV-29 (CDC Murs, portes, vision et éclairage): what each character perceives, for the narrator who speaks to
+    the players. Bounded; a map without walls or a malformed answer gives nothing (everything visible as before)."""
+    if not isinstance(vision, dict) or vision.get('walls') is not True or not isinstance(vision.get('characters'), list):
+        return ""
+    parts = []
+    for character in vision['characters'][:10]:
+        if not isinstance(character, dict):
+            continue
+        creatures = [c for c in character.get('creatures') or [] if isinstance(c, dict)][:20]
+        # A creature seen but not identified (CB-DA-4) is, for the players, an unknown shape: never named either.
+        clear = [c for c in creatures if c.get('perception') == 'seen' and c.get('identified', True) is not False]
+        seen = [display_name(c.get('name'), lang)[:60] for c in clear]
+        spotted = len(creatures) - len(clear)
+        doors = [str(d.get('door')) for d in character.get('doors') or [] if isinstance(d, dict)][:10]
+        text = f"{display_name(character.get('name'), lang)[:60]} (light {str(character.get('light'))[:10]}) sees " + (
+            ", ".join(seen) if seen else "no creature")
+        if spotted:
+            text += f", makes out {spotted} unclear shape(s) (never name them)"
+        if doors:
+            text += f", knows {len(doors)} door(s) ({', '.join(doors)})"
+        parts.append(text)
+    # Counted, never named: hidden creatures stay out of the narrator's context (as in scene_facts).
+    unseen = sum(1 for c in vision.get('creatures') or [] if isinstance(c, dict) and c.get('perceived') is None)
+    facts = "Vision (narrate only what the characters perceive): " + "; ".join(parts) + "." if parts else ""
+    if unseen:
+        facts += f" {unseen} creature(s) on the map are perceived by no character: never describe them nor what they do."
+    return facts.strip()
 
 
 class TableCombat:
     def __init__(self, table: TableDice):
         self.table = table
+
+    async def vision(self, session_id: str) -> dict | None:
+        """Vision par personnage de la table (MV-29) ; None si la partie n'est pas liée ou la table muette."""
+        if self.table.linked(session_id) is None:
+            return None
+        try:
+            data = await self.table.party_vision(session_id)
+        except Exception:  # noqa: BLE001 - vision illisible (table ancienne, panne) : jamais de blocage du tour
+            return None
+        return data if isinstance(data, dict) else None
 
     def linked(self, session_id: str) -> bool:
         return self.table.linked(session_id) is not None
