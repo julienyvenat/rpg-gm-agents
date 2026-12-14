@@ -227,6 +227,39 @@ def character_proposal(request: LLMRequest) -> dict[str, Any]:
             "limitations": ""}
 
 
+def level_up_suggestion(request: LLMRequest) -> dict[str, Any]:
+    """Suggestion factice de montée de niveau : pour chaque champ, les options dont le libellé ou le slug figure dans
+    la question, complétées par les premières options ; seulement des options reçues. Les nombres ne sont pas suggérés."""
+    try:
+        data = json.loads(_last_user(request))
+    except ValueError:
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    text = " ".join(str(data.get("question") or "").lower().split())
+    words = set(re.findall(r"\w+", text))
+    picks = []
+    for field in data.get("fields") or []:
+        if not isinstance(field, dict) or field.get("kind") not in ("select", "multiple"):
+            continue
+        refs = [o["ref"] for o in field.get("options") or [] if isinstance(o, dict) and isinstance(o.get("ref"), str)]
+        labels = {o["ref"]: str(o.get("label") or "").lower() for o in field.get("options") or [] if isinstance(o, dict)}
+
+        def cited(ref: str) -> bool:
+            slug = set(ref.split("/")[-1].split("-"))
+            return bool(slug & words) or any(w in text for w in labels.get(ref, "").split() if len(w) > 3)
+        ordered = [r for r in refs if cited(r)] + [r for r in refs if not cited(r)]
+        if not ordered:
+            continue
+        if field["kind"] == "select":
+            picks.append({"field": field["name"], "value": ordered[0]})
+        elif isinstance(field.get("count"), int) and field["count"] <= len(ordered):
+            picks.append({"field": field["name"], "value": ordered[:field["count"]]})
+    fr = data.get("lang") != "en"
+    return {"picks": picks,
+            "explanation": ("Suggestion factice : choix pris parmi ceux du moteur de règles, d'après la question." if fr
+                            else "Fake suggestion: choices taken from the rules engine's options, based on the question.")}
+
+
 def _label(value: Any, lang: str = "fr") -> str:
     if isinstance(value, dict):
         return str(value.get(lang) or value.get("fr") or value.get("en") or "")
@@ -460,6 +493,7 @@ class ReactiveFakeProvider:
     - monteur de scène (`SceneDecision`) : `ignore` ; narrateur avec outils : narration FR en rotation ;
     - traducteur de règles (`RuleTranslation`) : recette en vigueur ou premier exemple, voir `rule_translation` ;
     - proposition de personnage (`Proposal`) : références du catalogue reçu, voir `character_proposal` ;
+    - suggestion de montée de niveau (`LevelUpSuggestion`) : options reçues, voir `level_up_suggestion` ;
     - agent de préparation (`ScenePreparation`) : seulement les parties demandées, voir `scene_preparation` ;
     - contrôle des limites au lancement (`CoveredThemes`) : identifiant du thème cité dans une limite, voir `covered_themes` ;
     - architecte, identité des PNJ (`PortraitDesign`, `VoiceDesign`, `SignatureLines`) : voir `npc_identity` ;
@@ -513,6 +547,8 @@ class ReactiveFakeProvider:
             return rule_translation(request)
         if title == "Proposal":
             return character_proposal(request)
+        if title == "LevelUpSuggestion":
+            return level_up_suggestion(request)
         if title == "ScenePreparation":
             return scene_preparation(request)
         if title == "CoveredThemes":
