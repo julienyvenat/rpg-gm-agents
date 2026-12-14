@@ -606,6 +606,11 @@ class ClaudeGateway:
             if grant is None:
                 code = "not_found"  # campagne étrangère, rôle insuffisant ou aide du joueur coupée : même réponse
                 return error(code, rid)
+            # Partie au MJ humain lancée depuis le hub : la campagne est accordée à ce service après l'émission du jeton
+            # machine en cache, qui ne la porte pas ; sans séance du MJ IA, rien d'autre ne l'oublie.
+            forget = getattr(getattr(self.introspector, "tokens", None), "forget_without", None)
+            if forget is not None:
+                forget(grant.ref)
             lang = arguments.pop("lang", "fr")
             if lang not in ("fr", "en"):
                 code = "validation_error"

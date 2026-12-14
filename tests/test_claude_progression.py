@@ -2,6 +2,8 @@
 
 rpg-characters est simulé ici (ses règles de partage, d'absents et de validation sont testées dans rpg-characters,
 tests/test_experience.py) ; on vérifie ce que la passerelle envoie, avec quelle campagne et quelle idempotence."""
+from types import SimpleNamespace
+
 from rpg_gm_agents.mcp_clients.backend import CallableBackend, ToolResult
 from tests.test_claude_gateway import MINE, Rpc
 from tests.test_claude_play import GINA, ANA, GOBLIN, HERO, SESSION, play  # noqa: F401
@@ -76,3 +78,15 @@ def test_claude_proposes_milestones_and_reads_progression_but_a_player_cannot(pl
     player = Rpc(client, ANA)
     assert "gm_propose_milestone" not in player.tools()
     assert player.call("gm_propose_milestone", campaign_ref=MINE, title="Triche")[0] is True
+
+
+def test_a_campaign_granted_after_the_cached_service_token_is_reached_at_once(play):
+    """Partie au MJ humain lancée depuis le hub : la campagne est accordée à gm-agents après l'émission du jeton machine
+    en cache (jusqu'à 5 min), qui ne la porte pas. La passerelle l'oublie avant d'appeler le service, sinon rpg-characters
+    répond not_found (recette YVE-182)."""
+    client, table = play
+    calls = characters_backend(client, mode="milestones")
+    client.app.state.claude_gateway.introspector.tokens = SimpleNamespace(forget_without=lambda ref: calls.append(("forget", ref)))
+    rpc = Rpc(client, GINA)
+    assert not rpc.call("gm_propose_milestone", campaign_ref=MINE, title="Le phare est rallumé")[0]
+    assert [c[0] for c in calls][:2] == ["forget", "award_milestone"] and calls[0][1] == MINE, calls
