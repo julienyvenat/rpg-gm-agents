@@ -9,10 +9,11 @@ on:
 permissions:
   contents: read
 
-# Un nouvel envoi sur la même branche (ou la même demande de fusion) annule le run devenu inutile.
+# Un nouvel envoi sur la même branche (ou la même demande de fusion) annule le run devenu inutile ; jamais sur main,
+# dont chaque commit garde son résultat (badge).
 concurrency:
   group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   pytest:
@@ -39,7 +40,7 @@ jobs:
           .venv/bin/pip install --no-index --no-deps --force-reinstall vendor/rpg_kit-0.1.1-py3-none-any.whl
       - name: Tests
         env:
-          # Mandataire mort pour tout ce qui sort de la machine : un test qui tenterait une vraie API échoue.
+          # Mandataire mort pour les clients HTTP qui lisent l'environnement ; les autres (trust_env=False) échouent faute de clé.
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           NO_PROXY: localhost,127.0.0.1,::1
