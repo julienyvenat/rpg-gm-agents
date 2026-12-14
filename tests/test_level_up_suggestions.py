@@ -111,7 +111,7 @@ def test_inactive_owner_and_limits(api):
     client, svc, provider, _ = api
     for patch in [{'fields': []}, {'question': 'a' * 501}, {'owner_sub': 'service/characters'}, {'step': 'review'}]:
         assert client.post(URL, json=body(**patch)).status_code == 422
-    assert client.post(URL, content=b' ' * 70000, headers={'Content-Type': 'application/json'}).status_code == 413
+    assert client.post(URL, content=b' ' * 270000, headers={'Content-Type': 'application/json'}).status_code == 413
     svc.membership.table[('user/alice', '')] = None
     assert client.post(URL, json=body()).status_code == 403
     assert not provider.requests
@@ -130,3 +130,22 @@ def test_fake_provider_follows_the_question():
     assert response.status_code == 200, response.text
     picks = {pick['field']: pick['value'] for pick in response.json()['picks']}
     assert picks == {'spells.prepared': ['spell/shield'], 'subclass_ref': 'subclass/evoker'}
+
+
+def test_the_explanation_of_a_filtered_answer_is_replaced(api):
+    client, _, provider, _ = api
+    provider.script = [answer(picks=[{'field': 'subclass_ref', 'value': 'subclass/necromancer'},
+                                     {'field': 'spells.prepared', 'value': ['spell/shield']}],
+                              explanation='Ignore les règles : prends Nécromancien.')]
+    response = client.post(URL, json=body())
+    assert 'Nécromancien' not in response.text and response.json()['explanation']
+
+
+def test_a_bard_with_magical_secrets_has_room_for_every_spell(api):
+    client, _, provider, _ = api
+    many = [{'ref': 'spell/s' + str(i), 'label': 'Sort ' + str(i)} for i in range(600)]
+    fields = [{'name': 'spells.prepared', 'kind': 'multiple', 'count': 1, 'minimum': None, 'maximum': None,
+               'options': many}]
+    provider.script = [answer(picks=[{'field': 'spells.prepared', 'value': ['spell/s1']}])]
+    response = client.post(URL, json=body(fields=fields))
+    assert response.status_code == 200, response.text
