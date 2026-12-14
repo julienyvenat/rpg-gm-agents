@@ -154,8 +154,8 @@ def register_level_up_suggestions(app, svc):
             if result.picks and not picks:
                 raise InvalidModelOutput()
             await authorize()
-            # Un choix écarté peut encore être conseillé dans le texte : l'explication est alors remplacée.
-            explanation = result.explanation if len(picks) == len(result.picks) else FILTERED[body.lang]
+            # Sans choix rendu, ou avec un choix écarté, le texte pourrait conseiller un choix interdit : il est remplacé.
+            explanation = result.explanation if picks and len(picks) == len(result.picks) else FILTERED[body.lang]
             return {'picks': picks, 'explanation': explanation}
         except asyncio.TimeoutError:
             raise UpstreamUnavailable() from None

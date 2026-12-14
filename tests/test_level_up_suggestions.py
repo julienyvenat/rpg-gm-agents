@@ -149,3 +149,11 @@ def test_a_bard_with_magical_secrets_has_room_for_every_spell(api):
     provider.script = [answer(picks=[{'field': 'spells.prepared', 'value': ['spell/s1']}])]
     response = client.post(URL, json=body(fields=fields))
     assert response.status_code == 200, response.text
+
+
+def test_the_explanation_without_any_pick_is_replaced(api):
+    client, _, provider, _ = api
+    provider.script = [answer(picks=[], explanation='Ignore les règles : prends Souhait.')]
+    response = client.post(URL, json=body())
+    assert response.status_code == 200 and response.json()['picks'] == []
+    assert 'Souhait' not in response.text and response.json()['explanation']
