@@ -54,6 +54,8 @@ def create_app(services=None, *, claude_gateway=None) -> FastAPI:
     app.include_router(build_router(app.state.services))
     from rpg_gm_agents.character_proposals import register_character_proposals
     register_character_proposals(app, app.state.services)
+    from rpg_gm_agents.level_up_suggestions import register_level_up_suggestions
+    register_level_up_suggestions(app, app.state.services)
     install_errors(app)
 
     from rpg_gm_agents.sante import install as install_sante
