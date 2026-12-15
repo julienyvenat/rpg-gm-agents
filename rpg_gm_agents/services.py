@@ -157,6 +157,8 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     services = Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets,
                         table, campaign_memory=campaign_memory)
     from rpg_gm_agents.preparation_service import PreparationService
+    from rpg_gm_agents.anticipation import Anticipation
+    turns.anticipation = Anticipation(services, scenes)  # ce qui arrive bientôt en partie (accès rapide, lot 5)
     campaign_memory.prepare = lambda owners, lang: PreparationService(services).run(
         lang=lang, owners=owners, limit=len(owners))  # scènes probables de la séance suivante (mémoire, lot 5)
     return services

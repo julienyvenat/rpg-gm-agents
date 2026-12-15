@@ -345,6 +345,9 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_speech", extra_scopes=("media:prepare",)),
     ToolDef("get_prepared_job", "media", "media:read", "Read a preparation media job.",
             _obj({"ident": _S}, ["ident"]), (ENGINE,), remote="get_job", extra_scopes=("media:prepare",)),
+    # Génération anticipée devenue improbable (Accès rapide aux tables, lot 5) : annulée tant qu'elle attend en file.
+    ToolDef("cancel_prepared_job", "media", "media:generate", "Cancel a queued anticipated preparation job.",
+            _obj({"ident": _S}, ["ident"]), (ENGINE,), remote="cancel_job", extra_scopes=("media:prepare",)),
     ToolDef("get_prepared_asset", "media", "media:read", "Read a preparation asset.",
             _obj({"ident": _S}, ["ident"]), (ENGINE,), {"lang": "lang"}, remote="get_asset", extra_scopes=("media:prepare",)),
     ToolDef("apply_damage", "characters", "characters:state", "Apply arbitrated damage to a character.",
@@ -414,6 +417,10 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({}), (ENGINE,), {**_HUB_INJECT, "lang": "lang"}),
     ToolDef("read_scenario", "codex", "codex:read", "Read a scenario (GM view) with its sensitive themes.",
             _obj({"entity_id": _S}, ["entity_id"]), (ENGINE,), _CODEX_INJECT, remote="get_entity"),
+    # Ce qui arrive bientôt pour le groupe (Accès rapide aux tables, lot 5) : vue MJ lue par le code, jamais par un modèle.
+    ToolDef("get_upcoming", "codex", "codex:read", "Read the scenes coming next for the party and what is ready (GM view).",
+            _obj({"scene_id": _S, "depth": {"type": "integer", "minimum": 0, "maximum": 2}}, ["scene_id"]), (ENGINE,),
+            _CODEX_WRITE_INJECT),
     ToolDef("list_scenes", "codex", "codex:read", "List the scenes of a scenario in act/scene order (GM view).",
             _obj({"scenario_id": _S, **_PAGE}, ["scenario_id"]), (ENGINE,), _CODEX_INJECT),
     # Écriture codex : toujours au nom de l'UTILISATEUR (spec §8.1), jamais avec les droits du service.

@@ -18,7 +18,7 @@ mémoire de campagne (lot 5, voir `campaign-memory.md`).
 
 | Rattachement | Éléments (clé) |
 | --- | --- |
-| Scène | `narration` (`main`), `image` (`main`, prompt anglais), `music` (`main` : humeur + requête de banque de sons + ton de la scène `ambiance` : calme, tension, mystere, victoire, repos ou taverne, écarté s'il sort de ce vocabulaire ; pupitre d'ambiance, lot 2), `npc_line` (`<pnj>#1`, `<pnj>#2` par PNJ présent), `waiting_text` (`1` à `3`), `loot` (`encounter/<slug>` par rencontre de la scène, `location/<slug>` pour son lieu) |
+| Scène | `narration` (`main`), `image` (`main`, prompt anglais), `music` (`main` : humeur + requête de banque de sons + ton de la scène `ambiance` : calme, tension, mystere, victoire, repos ou taverne, écarté s'il sort de ce vocabulaire ; pupitre d'ambiance, lot 2), `npc_line` (`<pnj>#1`, `<pnj>#2` par PNJ présent), `waiting_text` (`1` à `3`), `loot` (`encounter/<slug>` par rencontre de la scène, `location/<slug>` pour son lieu), `image` (`encounter/<slug>` : carte de combat de chaque rencontre, prompt écrit par le code à partir du lieu et de la rencontre, sans le modèle) |
 | Univers | `waiting_text` (`1` à `8`), stock de secours (PS-7) |
 
 Narration, répliques, textes d'attente et butin sont `ready`.
@@ -41,7 +41,7 @@ action du créateur (PS-2, PS-4) ; code : `rpg_gm_agents/agents/prepared_media.p
 | --- | --- | --- |
 | `narration` | voix (`generate_speech`) | `GM_AGENTS_PREPARER_SPEECH_PROVIDER` (`default` = Piper), `_SPEECH_FORMAT` (`wav`), `_NARRATOR_VOICE` |
 | `npc_line` | voix clonée de la voix confirmée du PNJ (ou de son type de créature) ; sans voix confirmée, une voix de l'opérateur, la même d'une scène à l'autre | `GM_AGENTS_IDENTITY_SPEECH_PROVIDER` (`default` = GPU local) ; sinon `GM_AGENTS_PREPARER_NPC_VOICES` (liste ; vide = voix du narrateur) |
-| `image` | image de scène 1536×1024 (`generate_image`) | `GM_AGENTS_PREPARER_IMAGE_PROVIDER` (`openrouter-image`) |
+| `image` | image de scène 1536×1024 (`generate_image`) ; carte de combat d'une rencontre (`encounter/<slug>`) : `battlemap` 1024×1024, grille de 16×16 cases tracée par media | `GM_AGENTS_PREPARER_IMAGE_PROVIDER` (`openrouter-image`) |
 | `music` | son de banque (`generate_sound`) : source, licence et attribution gardées, `origin: sound_bank` | `GM_AGENTS_PREPARER_SOUND_PROVIDER` (`default`) |
 | `waiting_text` | aucune (texte en v1) | |
 
@@ -65,6 +65,29 @@ action du créateur (PS-2, PS-4) ; code : `rpg_gm_agents/agents/prepared_media.p
   `reference_text`). Confirmer une nouvelle voix remet les scènes du PNJ en file : la demande change, la réplique est
   réenregistrée. Si media retombe sur une voix générique (GPU local arrêté), la réplique reste `in_progress` et attend
   le retour du GPU : jamais une autre voix que celle du PNJ. Voir [identité des PNJ](npc-identity.md).
+
+## Pendant la partie : ce qui arrive bientôt (CDC Accès rapide aux tables, lot 5)
+
+Avec les médias (`GM_AGENTS_PREPARER_MEDIA=on`), chaque tour terminé lance en tâche de fond, jamais attendue, la
+préparation anticipée (`rpg_gm_agents/anticipation.py`, tests : `tests/test_anticipation.py`) :
+
+1. **Repérage** (ART-14) : la scène en cours est lue à la table (`get_prepared_scenes`), puis ce qui arrive bientôt au
+   codex (`get_upcoming`, profondeur 1 : la scène en cours et ses suites directes, avec PNJ, rencontres, éléments prêts
+   ou non). Vue MJ lue par le code, jamais montrée à un modèle.
+2. **Préparation** (ART-15) : une scène proche qui n'est pas prête (jamais préparée, élément sans fichier, rencontre
+   sans carte de combat) passe par la préparation ordinaire ci-dessus ; ses médias sont demandés à rpg-media en
+   priorité `anticipated`, servis avant les autres jobs. La priorité reste hors de l'empreinte `input` : la préparation
+   ordinaire retrouve le même job.
+3. **Annulation** : une scène qui sort de l'horizon (le groupe a pris un autre chemin, ou l'a quittée) voit ses jobs
+   encore en file annulés (`cancel_prepared_job`). Un job annulé (`cancelled`) est redemandé plus tard comme une panne
+   passagère, si la scène redevient proche ou repasse dans la file du codex.
+4. **Rien n'est envoyé** à la table ni aux joueurs (ART-17) : les éléments préparés et leurs médias de préparation
+   restent MJ seul ; ce qui a été préparé et n'a pas servi reste dans les éléments de l'univers, pour une séance
+   suivante (ART-18).
+
+Un passage à la fois par campagne ; une table, un codex ou un media indisponible est journalisé
+(`anticipation.failed`) et le tour suivant réessaie. Le service a besoin, en plus des droits de la préparation, de la
+lecture `codex:read` de la campagne (délégation déjà utilisée par la mémoire de campagne).
 
 ## Repréparation partielle (PS-3) et corrections (PS-6)
 
