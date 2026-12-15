@@ -75,11 +75,13 @@ préparation anticipée (`rpg_gm_agents/anticipation.py`, tests : `tests/test_an
    codex (`get_upcoming`, profondeur 1 : la scène en cours et ses suites directes, avec PNJ, rencontres, éléments prêts
    ou non). Vue MJ lue par le code, jamais montrée à un modèle.
 2. **Préparation** (ART-15) : une scène proche qui n'est pas prête (jamais préparée, élément sans fichier, rencontre
-   sans carte de combat) passe par la préparation ordinaire ci-dessus ; ses médias sont demandés à rpg-media en
-   priorité `anticipated`, servis avant les autres jobs. La priorité reste hors de l'empreinte `input` : la préparation
-   ordinaire retrouve le même job.
+   sans carte de combat ; un élément improvisé, corrigé ou « à revoir » ne compte pas) passe par la préparation
+   ordinaire ci-dessus ; ses médias sont demandés à rpg-media en priorité `anticipated`, servis avant les autres jobs.
+   La priorité reste hors de l'empreinte `input` : la préparation ordinaire retrouve le même job, et un job ordinaire
+   déjà en file est remonté par la même demande, anticipée.
 3. **Annulation** : une scène qui sort de l'horizon (le groupe a pris un autre chemin, ou l'a quittée) voit ses jobs
-   encore en file annulés (`cancel_prepared_job`). Un job annulé (`cancelled`) est redemandé plus tard comme une panne
+   encore en file annulés (`cancel_prepared_job`), sauf ceux qu'une scène encore proche partage (même demande, même
+   job), y compris pour une autre campagne du même univers. Un job annulé (`cancelled`) est redemandé plus tard comme une panne
    passagère, si la scène redevient proche ou repasse dans la file du codex.
 4. **Rien n'est envoyé** à la table ni aux joueurs (ART-17) : les éléments préparés et leurs médias de préparation
    restent MJ seul ; ce qui a été préparé et n'a pas servi reste dans les éléments de l'univers, pour une séance

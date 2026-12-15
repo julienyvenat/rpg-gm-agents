@@ -144,6 +144,11 @@ class PreparationService:
                 if not res.ok:
                     return None if res.error_code in TRANSIENT else self._media_failed(element, want, job_id, res.error_code)
                 job = res.data or {}
+                if priority != "normal" and job.get("status") == "queued" and job.get("priority") != priority:
+                    # Déjà en file en priorité ordinaire : la même demande, anticipée, le fait passer devant (même job).
+                    raised = await reg.call(ENGINE, tool, {"body": {**body, "priority": priority}}, ctx)
+                    if raised.ok and isinstance(raised.data, dict) and raised.data.get("id") == job.get("id"):
+                        job = raised.data
             ident = job.get("id") or job_id
             if job.get("status") == "failed":
                 return self._media_failed(element, want, ident, job.get("error_code"))

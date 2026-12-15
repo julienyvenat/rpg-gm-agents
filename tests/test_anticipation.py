@@ -4,6 +4,7 @@ Le faux codex suit le contrat de `get_upcoming` (rpg-codex, docs/preparation.md)
 priorité `anticipated` et de `cancel_job` (rpg-media, docs/jobs.md).
 """
 import asyncio
+import json
 from dataclasses import replace
 
 from rpg_gm_agents.agents.prepared_media import request_for
@@ -61,28 +62,44 @@ class Crypt(FakeCodex):
 
     def handle(self, tool, args, token):
         if tool == "get_upcoming":
-            assert args["universe_id"] == U and args["campaign_ref"] == "campaign/a"
+            assert args["universe_id"] == U and args["campaign_ref"] in ("campaign/a", "campaign/a2")
             self.upcoming_calls.append(args["scene_id"])
             return self.upcoming(args["scene_id"], args["depth"])
         return super().handle(tool, args, token)
 
 
 class PriorityMedia(FakeMedia):
+    """Contrat de rpg-media : la priorité est hors de l'empreinte ; une demande anticipée remonte un job identique en file."""
+
     def __init__(self):
         super().__init__()
-        self.cancelled = []
+        self.cancelled, self.priority, self.keys = [], {}, {}
 
     def handle(self, tool, args, token):
+        if tool.startswith("generate_"):
+            key = json.dumps([tool, {k: v for k, v in args["body"].items() if k != "priority"}], sort_keys=True)
+            known = self.keys.get(key)
+            if known is not None and self.jobs[known]["status"] in ("queued", "done"):
+                if args["body"].get("priority") == "anticipated" and self.jobs[known]["status"] == "queued":
+                    self.priority[known] = "anticipated"
+                self.submitted.append((tool, args["body"], token))
+                return {k: v for k, v in self.jobs[known].items() if k != "kind"}
+            job = self._submit(tool, args, token)
+            self.keys[key] = job["id"]
+            self.priority[job["id"]] = args["body"].get("priority", "normal")
+            return job
         if tool == "cancel_job":
             job = self.jobs["job/" + args["ident"]]
             if job["status"] == "queued":
                 job.update(status="failed", error_code="cancelled")
                 self.cancelled.append(job["id"])
             return {k: v for k, v in job.items() if k != "kind"}
-        if tool.startswith("generate_"):
-            image = args["body"].get("image") or {}
-            if image.get("type") == "battlemap":  # le faux media ne sait faire que des images de scène
-                args = {**args, "body": {**args["body"], "image": {**image, "type": "scene"}}}
+        return super().handle(tool, args, token)
+
+    def _submit(self, tool, args, token):
+        image = args["body"].get("image") or {}
+        if image.get("type") == "battlemap":  # le faux media ne sait faire que des images de scène
+            args = {**args, "body": {**args["body"], "image": {**image, "type": "scene"}}}
         return super().handle(tool, args, token)
 
 
@@ -187,3 +204,40 @@ def test_without_preparation_media_nothing_runs():
     service = Anticipation(svc, Scenes("scene/dock"))
     service.after_turn("s1", ctx())
     assert not service._tasks and codex.upcoming_calls == []
+
+
+def test_a_queued_ordinary_job_is_raised_when_its_scene_comes_near():
+    """Revue : la préparation d'avant séance a déjà mis la porte en file, en priorité ordinaire ; la porte devient proche."""
+    from rpg_gm_agents.preparation_service import PreparationService
+    codex, media = Crypt(), PriorityMedia()
+    service = anticipation(codex, media)
+    asyncio.run(PreparationService(service.s).run(owners=[(U, "scene/door")]))
+    door = {e["media"]["job"] for (o, _, _), e in codex.elements.items() if o == "scene/door" and (e.get("media") or {}).get("job")}
+    assert door and all(media.priority[job] == "normal" for job in door)
+    asyncio.run(service.run(ctx(), "scene/dock"))
+    assert all(media.priority[job] == "anticipated" for job in door)  # même job, remonté devant la file
+
+
+def test_improvised_corrected_or_failed_elements_do_not_restart_the_preparation():
+    scene = {"prepared": [{"kind": "npc_line", "ready": False, "status": "ready", "improvised": True},
+                          {"kind": "narration", "ready": False, "status": "ready", "corrected": True},
+                          {"kind": "image", "ready": False, "status": "error"},
+                          {"kind": "music", "ready": True, "status": "ready"}],
+             "encounters": [{"id": "encounter/x", "battlemap": "prepared/x"}]}
+    assert not needs(scene)
+    scene["prepared"].append({"kind": "image", "ready": False, "status": "in_progress"})
+    assert needs(scene)
+
+
+def test_a_campaign_never_cancels_what_another_campaign_on_the_same_universe_still_needs():
+    codex, media = Crypt(), PriorityMedia()
+    service = anticipation(codex, media)
+    other = CallContext(view="player", session_id="s2", turn_id="t2", campaign_ref="campaign/a2",
+                        universe_ref="codex:" + U, lang="fr")
+    asyncio.run(service.run(ctx(), "scene/dock"))
+    asyncio.run(service.run(other, "scene/lighthouse"))  # l'autre table est au phare
+    report = asyncio.run(service.run(ctx(), "scene/door"))
+    lighthouse = {e["media"]["job"] for (o, _, _), e in codex.elements.items()
+                  if o == "scene/lighthouse" and (e.get("media") or {}).get("job")}
+    assert lighthouse and not lighthouse & set(report["cancelled"])
+    assert report["cancelled"]  # le quai, quitté par les deux tables, est bien annulé

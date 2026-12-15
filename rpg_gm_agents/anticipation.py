@@ -28,7 +28,10 @@ MAX_HORIZON = 6  # scènes préparées au plus par passage
 def needs(scene: dict[str, Any]) -> bool:
     """Une scène proche à (re)préparer : jamais préparée, un élément pas encore prêt, ou une rencontre sans carte."""
     prepared = scene.get("prepared") or []
-    return (not prepared or any(not element.get("ready") for element in prepared)
+    # Improvisé, corrigé à la main ou en erreur (« à revoir ») : la préparation ne les fait plus avancer.
+    pending = [e for e in prepared if not e.get("ready") and not e.get("improvised") and not e.get("corrected")
+               and e.get("status") != "error"]
+    return (not prepared or bool(pending)
             or any(not encounter.get("battlemap") for encounter in scene.get("encounters") or []))
 
 
@@ -80,7 +83,8 @@ class Anticipation:
             scenes = [s for s in res.data.get("scenes") or [] if isinstance(s, dict) and isinstance(s.get("id"), str)]
             horizon = {s["id"] for s in scenes[:MAX_HORIZON]}
             todo = [(universe, s["id"]) for s in scenes[:MAX_HORIZON] if needs(s)]
-            cancelled = await self._cancel(read, *self._dropped(campaign, universe, horizon))
+            cancelled = await self._cancel(read, *self._dropped(campaign, universe, horizon),
+                                           kept=horizon | self._others(campaign, universe))
             report: dict[str, Any] = {"results": [], "counts": {}}
             if todo:
                 from rpg_gm_agents.preparation_service import PreparationService
@@ -95,26 +99,33 @@ class Anticipation:
 
     def _dropped(self, campaign: str, universe: str, horizon: set[str]) -> tuple[str, list[str]]:
         previous_universe, previous = self._horizon.get(campaign, (universe, set()))
-        return previous_universe, sorted(previous - horizon)
+        return previous_universe, sorted(previous - horizon - self._others(campaign, previous_universe))
 
-    async def _cancel(self, ctx: CallContext, universe: str, owners: list[str]) -> list[str]:
-        """Jobs anticipés encore en file des scènes devenues improbables : annulés (rpg-media les refuse sinon)."""
+    def _others(self, campaign: str, universe: str) -> set[str]:
+        """Scènes proches des autres campagnes du même univers : les jobs de préparation leur sont communs."""
+        return set().union(*(scenes for key, (u, scenes) in self._horizon.items() if key != campaign and u == universe))
+
+    async def _jobs(self, ctx: CallContext, universe: str, owner: str) -> set[str]:
+        read = await self.s.registry.call(ENGINE, "get_preparation_material", {"universe_id": universe, "owner_id": owner}, ctx)
+        if not read.ok or not isinstance(read.data, dict):
+            return set()
+        return {job for element in read.data.get("elements") or [] if element.get("status") == "in_progress"
+                and isinstance(job := (element.get("media") or {}).get("job"), str)}
+
+    async def _cancel(self, ctx: CallContext, universe: str, owners: list[str], *, kept: set[str]) -> list[str]:
+        """Jobs anticipés encore en file des scènes devenues improbables : annulés (rpg-media refuse les autres). Une
+        demande identique est un seul job pour plusieurs scènes : jamais celui d'une scène encore proche."""
         cancelled: list[str] = []
         if not owners:
             return cancelled
         prepare = CallContext(view="gm", session_id=ctx.session_id, turn_id=ctx.turn_id, lang=ctx.lang)
-        for owner in owners:
-            read = await self.s.registry.call(ENGINE, "get_preparation_material",
-                                              {"universe_id": universe, "owner_id": owner}, prepare)
-            if not read.ok or not isinstance(read.data, dict):
-                continue
-            for element in read.data.get("elements") or []:
-                job = (element.get("media") or {}).get("job")
-                if element.get("status") != "in_progress" or not isinstance(job, str):
-                    continue
-                res = await self.s.registry.call(ENGINE, "cancel_prepared_job", {"ident": job.removeprefix("job/")}, prepare)
-                if res.ok and isinstance(res.data, dict) and res.data.get("error_code") == "cancelled":
-                    cancelled.append(job)
+        dropped: set[str] = set().union(*[await self._jobs(prepare, universe, owner) for owner in owners])
+        if dropped:
+            dropped -= set().union(*[await self._jobs(prepare, universe, owner) for owner in sorted(kept)])
+        for job in sorted(dropped):
+            res = await self.s.registry.call(ENGINE, "cancel_prepared_job", {"ident": job.removeprefix("job/")}, prepare)
+            if res.ok and isinstance(res.data, dict) and res.data.get("error_code") == "cancelled":
+                cancelled.append(job)
         return cancelled
 
     async def drain(self) -> None:
