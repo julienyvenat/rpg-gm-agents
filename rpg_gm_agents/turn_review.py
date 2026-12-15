@@ -513,7 +513,8 @@ class TurnReviewer:
                 if verdict.verdict == "unavailable":
                     return Outcome(text, cites, 0, "unavailable", total_ms, [], attempts)
                 stage, last = max(stage, verdict.stage), verdict
-                earlier = [p.code for p in first.problems] if attempt == 2 else []
+                # first est posé au premier tour (refus) ; ruff ne suit pas la variable d'un tour de boucle à l'autre.
+                earlier = [p.code for p in first.problems] if attempt == 2 else []  # noqa: F821
                 if late is not None:
                     return Outcome(text, cites, 2, "late", total_ms, earlier + [p.code for p in verdict.unsure], attempts,
                                    late)

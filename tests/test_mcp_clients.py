@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import stat
+import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -19,6 +20,9 @@ from rpg_gm_agents.mcp_clients.backend import CallableBackend, HttpMcpBackend, T
 from rpg_gm_agents.mcp_clients.registry import (CATALOG, CREATOR, ENGINE, LLM_ROLES, CallContext, ToolDef, ToolRegistry,
                                                 _obj, compact_result)
 from rpg_gm_agents.mcp_clients.tokens import FileTokenProvider, HubTokenProvider, StaticTokenProvider
+
+if sys.version_info < (3, 11):  # Python 3.10 de la CI : le rétroportage installé avec anyio
+    from exceptiongroup import ExceptionGroup
 
 SECRET = "SENTINEL-SECRET-TOKEN"
 
