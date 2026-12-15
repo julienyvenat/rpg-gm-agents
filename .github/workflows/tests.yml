@@ -1,22 +1,37 @@
 name: tests
 
+# CDC Intégration continue, lot 0 (CI-1, CI-2) : à chaque envoi sur n'importe quelle branche et à chaque demande de fusion.
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
 
 permissions:
   contents: read
 
+# Un nouvel envoi sur la même branche (ou la même demande de fusion) annule le run devenu inutile ; jamais sur main,
+# dont chaque commit garde son résultat (badge).
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   pytest:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
+    env:
+      # CI-3 : faux fournisseur forcé, aucune clé d'IA ni secret dans la CI. Les piles multi-services (tests real_*)
+      # sont réservées à la préprod : leurs dépôts voisins sont absents ici et ces tests sont sautés (visibles avec -rs).
+      LLM_PROVIDER: fake
+      GM_AGENTS_ENV: dev
+      GM_AGENTS_SKIP_REAL_SERVICES: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install
         run: |
           python -m venv .venv
@@ -24,4 +39,9 @@ jobs:
           echo "1cba45d139ae7a4abb571dd66b20755260de1303f5260f0f0e3c799684e835b1  vendor/rpg_kit-0.1.1-py3-none-any.whl" | sha256sum -c -
           .venv/bin/pip install --no-index --no-deps --force-reinstall vendor/rpg_kit-0.1.1-py3-none-any.whl
       - name: Tests
-        run: .venv/bin/python -m pytest -q -rfEs
+        env:
+          # Mandataire mort pour les clients HTTP qui lisent l'environnement ; les autres (trust_env=False) échouent faute de clé.
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: localhost,127.0.0.1,::1
+        run: .venv/bin/python -m pytest -q --durations=15 -rfEs
