@@ -83,14 +83,14 @@ class Anticipation:
             scenes = [s for s in res.data.get("scenes") or [] if isinstance(s, dict) and isinstance(s.get("id"), str)]
             horizon = {s["id"] for s in scenes[:MAX_HORIZON]}
             todo = [(universe, s["id"]) for s in scenes[:MAX_HORIZON] if needs(s)]
-            cancelled = await self._cancel(read, *self._dropped(campaign, universe, horizon),
-                                           kept=horizon | self._others(campaign, universe))
+            dropped = self._dropped(campaign, universe, horizon)
+            self._horizon[campaign] = (universe, horizon)  # avant la préparation : une autre campagne n'annule pas ses jobs
+            cancelled = await self._cancel(read, *dropped, kept=horizon | self._others(campaign, universe))
             report: dict[str, Any] = {"results": [], "counts": {}}
             if todo:
                 from rpg_gm_agents.preparation_service import PreparationService
                 report = await PreparationService(self.s).run(lang=self.s.settings.preparer_lang, owners=todo,
                                                               limit=len(todo), priority="anticipated")
-            self._horizon[campaign] = (universe, horizon)
             log_event("anticipation.pass", reason="prepared" if todo else "ready", session_id=ctx.session_id)
             return {"outcome": "prepared" if todo else "ready", "scene_id": scene_id, "horizon": sorted(horizon),
                     "prepared": [owner for _, owner in todo], "counts": report.get("counts", {}), "cancelled": cancelled}
