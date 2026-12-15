@@ -1,0 +1,46 @@
+name: verifications
+
+# CDC Intégration continue, lot 2 : vérifications rapides (moins de 2 min) à côté des tests : style et types (CI-6),
+# motifs de secrets (CI-7). Mêmes déclencheurs que tests.yml.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verifications-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  rapides:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # gitleaks parcourt tout l'historique de la branche
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Outils
+        # Versions figées : une nouvelle version de ruff ou de mypy ne doit pas faire rougir main sans modification.
+        run: python -m pip install ruff==0.17.7 mypy==2.4.1 mypy-baseline==0.7.4
+      - name: Style (ruff)
+        run: ruff check --output-format github .
+      - name: Types (mypy, base de départ mypy-baseline.txt)
+        # Sans les dépendances du service (modules tiers vus comme Any) : rapide et identique partout. Seule une erreur
+        # absente de mypy-baseline.txt fait échouer ; une erreur corrigée aussi, tant que la base n'est pas resynchronisée
+        # (`mypy | mypy-baseline sync`, dans un environnement sans les dépendances du service).
+        run: "{ mypy || test $? -eq 1; } | mypy-baseline filter --no-colors"
+      - name: Secrets (gitleaks)
+        # Base de départ : .gitleaksignore (faux secrets de test déjà dans l'historique). Un faux secret de test nouveau
+        # porte `gitleaks:allow` en commentaire sur sa ligne ; un vrai secret poussé est à révoquer, pas à ignorer.
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose .

@@ -1,6 +1,6 @@
 # rpg-gm-agents
 
-[![tests](https://github.com/julienyvenat/rpg-gm-agents/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/julienyvenat/rpg-gm-agents/actions/workflows/tests.yml)
+[![tests](https://github.com/julienyvenat/rpg-gm-agents/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/julienyvenat/rpg-gm-agents/actions/workflows/tests.yml) [![verifications](https://github.com/julienyvenat/rpg-gm-agents/actions/workflows/verifications.yml/badge.svg?branch=main)](https://github.com/julienyvenat/rpg-gm-agents/actions/workflows/verifications.yml)
 
 Service de la plateforme JDR (dossier racine `/home/julieny/rpg-platform`). Spec : [docs/spec-v1.md](docs/spec-v1.md).
 
