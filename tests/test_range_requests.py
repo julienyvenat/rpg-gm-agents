@@ -54,6 +54,7 @@ def test_ai_gm_grants_an_exception_an_ability_justifies():
     assert "intent" not in names and "narration" not in names and names[-1] == "turn.completed"
     [event] = [e for e in played["events"] if e["event"] == "range_request.decided"]
     assert event["data"] == {"range_request_id": REQUEST, "accepted": True, "reason": verdict["reason"]}
+    assert event["visibility"] == "gm"  # the table shows the decision to the requesting player only
     # One model call, which saw the request and the character's sheet.
     [request] = svc.llm.provider.requests
     prompt = request.messages[-1].content

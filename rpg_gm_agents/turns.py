@@ -619,8 +619,9 @@ class TurnService:
         decision = await range_requests.verdict(self.llm, budget, req.text, sheet.data if sheet.ok else None, req.lang)
         await self._authority(req, ctx.turn_id)
         await self.table.decide_range_request(req.session_id, req.range_request_id, decision.accept, decision.reason)
+        # Au MJ seulement : la table montre la décision au seul joueur qui l'a demandée (MD-12).
         emit(Event("range_request.decided", {"range_request_id": req.range_request_id, "accepted": decision.accept,
-                                             "reason": decision.reason}))
+                                             "reason": decision.reason}, "gm"))
 
     async def _correct(self, req, ctx: CallContext, budget, emit) -> None:
         """Réécrit la dernière narration publique selon la correction d'un joueur, sauf si elle contredit les faits établis
