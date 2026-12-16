@@ -117,7 +117,8 @@ réappliqués par table. Les dés sont déjà journalisés par table et portent
 ## Garde-fous de table : carte X, correction, retour en arrière
 
 Le corps d'un tour accepte aussi `x_card: true` (carte X jouée depuis le tour précédent, sans auteur) et
-`trigger: "correction" | "correction_forced"`. Événements ajoutés : `x_card.applied`, `correction.applied`,
+`trigger: "correction" | "correction_forced"` (ou `"range_request"` avec `range_request_id`, exception de portée : voir
+[table-dice.md](table-dice.md)). Événements ajoutés : `x_card.applied`, `correction.applied`,
 `correction.refused`. `POST /api/v1/sessions/{gm_uuid}/turns/{turn_uuid}/rewind` (MJ de la campagne, délégué par la
 table) efface la transcription du dernier tour avant que la table ne restaure son état. Détail :
 [table-safety.md](table-safety.md).

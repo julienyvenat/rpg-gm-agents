@@ -417,6 +417,20 @@ class TableDice:
                                                    'decision': decision, 'status': status}, write=True, retry=True)
         return {'decided': data.get('status') in ('decided', 'dismissed'), 'status': data.get('status')}
 
+    async def decide_range_request(self, session_id, request_id, accepted, reason):
+        """« Demander au MJ » (CDC Mesure des distances, MD-14) : la décision du MJ IA, une seule fois par demande."""
+        try:
+            ident = str(UUID(str(request_id).removeprefix('range-request/')))
+        except ValueError:
+            raise ValidationFailed('Unknown range request', reason='invalid_range_request') from None
+        table_id = self._table_id(session_id)
+        if table_id is None:
+            return {'decided': False, 'reason': 'no_table_binding'}
+        operation = str(uuid5(NAMESPACE_URL, f'rpg-table-range-request:{table_id}:{ident}'))
+        data = await self.call('decide_range_request', {'session_id': table_id, 'range_request_id': ident, 'operation_id': operation,
+                                                        'accepted': bool(accepted), 'reason': reason}, write=True, retry=True)
+        return {'decided': data.get('status') in ('accepted', 'refused'), 'status': data.get('status')}
+
     async def advance_clock(self, session_id, change, turn_id, lang='en'):
         table_id = self._table_id(session_id)
         if table_id is None:

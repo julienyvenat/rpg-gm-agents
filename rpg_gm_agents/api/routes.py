@@ -10,7 +10,7 @@ from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, model_validator
 from sqlalchemy import func
 from sqlmodel import Session, select
 
@@ -108,9 +108,17 @@ class TurnBody(Strict):
     operation_id: uuid.UUID
     # Posé par la table quand un joueur a lancé un jet demandé par le MJ IA : le tour narre l'issue (jets cachés, IA-3).
     # Garde-fous (GF-12, GF-13) : `correction` reprend la dernière narration ; `correction_forced` quand l'hôte tranche.
-    trigger: Optional[Literal["hidden_roll", "correction", "correction_forced"]] = None
+    # `range_request` (CDC Mesure des distances, MD-14) : un joueur demande une exception de portée, le MJ IA la tranche.
+    trigger: Optional[Literal["hidden_roll", "correction", "correction_forced", "range_request"]] = None
     # Carte X jouée depuis le tour précédent (GF-9) : posée par la table, sans auteur.
     x_card: bool = False
+    range_request_id: Optional[str] = Field(default=None, pattern=r"^range-request/[0-9a-f-]{36}$")
+
+    @model_validator(mode="after")
+    def range_request(self):
+        if (self.trigger == "range_request") != (self.range_request_id is not None):
+            raise ValueError("A range_request turn names its request, and only it does")
+        return self
 
 
 class MediaOut(Strict):
@@ -692,7 +700,7 @@ def build_router(svc: Services) -> APIRouter:
             if body.subject_sub is not None:
                 raise Forbidden('Delegation requires the table identity')
             if body.trigger is not None or body.x_card:
-                raise Forbidden('Only the linked table sends a hidden-roll, correction or X card turn')
+                raise Forbidden('Only the linked table sends a hidden-roll, correction, range request or X card turn')
             role = await require_member(p, g.campaign_ref, svc.membership)  # écriture : appartenance courante
         if body.mode == "human_gm" and role != "gm":
             raise Forbidden("GM role required")
@@ -709,10 +717,11 @@ def build_router(svc: Services) -> APIRouter:
                           request_id=request_id_var.get() or str(uuid.uuid4()),
                           subject_sub=authority.subject_sub if authority else p.sub,
                           command_hash=fingerprint(body.model_dump(mode='json', exclude={key for key, unset in
-                              (('trigger', body.trigger is None), ('x_card', not body.x_card)) if unset})),
+                              (('trigger', body.trigger is None), ('x_card', not body.x_card),
+                               ('range_request_id', body.range_request_id is None)) if unset})),
                           authority_hash=authority.stamp if authority else '',authorize=guard,
                           roster_revision=bridge.roster_revision(g.id) if authority else None, trigger=body.trigger or '',
-                          x_card=body.x_card)
+                          x_card=body.x_card, range_request_id=body.range_request_id or '')
         # La table liée range chaque événement à sa visibilité (événements MJ pour la seule console de l'hôte, refus de la
         # relecture compris, GF-24) : elle reçoit tout le tour, même celui d'un joueur. Un joueur qui appelle avec son
         # propre jeton garde la vue de son rôle.

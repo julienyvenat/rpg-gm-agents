@@ -117,6 +117,21 @@ Vérification : `tests/test_table_rules.py` (double de table, modèle scripté) 
 (vrais hub, rules, characters, codex, media et table ; l'arbitre scripté lance un jet de sauvegarde, pose un état,
 voit un sort non traduit renvoyé au MJ et le tranche ; la console de l'hôte le liste).
 
+## Exceptions de portée (CDC Mesure des distances, lot 2)
+
+« Demander au MJ » (MD-12 à MD-14) : un joueur vise une cible hors de portée et demande une exception. La table envoie un
+tour `trigger: "range_request"` avec `range_request_id` (`range-request/<uuid>`) ; le texte du tour dit qui vise quoi, à
+quelle distance, avec quelle arme ou quel sort, et la portée. Le tour ne passe ni par le routeur ni par l'arbitre et ne
+narre rien : le MJ IA lit la fiche du personnage (`get_character`), décide en une sortie structurée `RangeVerdict`
+(`accept`, `reason`), puis répond par l'outil de la table `decide_range_request` (`table:write`, opération stable par
+demande : rejouée, la table n'enregistre qu'une décision). Il accepte si une capacité de la fiche ou la situation le
+justifie, sinon il refuse ; la raison est toujours envoyée et montrée au joueur. Sans raison, rien n'est envoyé et le
+tour échoue (`range_decision_unexplained`) : la demande reste en attente à la table. Événement du tour :
+`range_request.decided` (`range_request_id`, `accepted`, `reason`). Faux modèle réactif (démo) : refus expliqué.
+
+Vérification : `tests/test_range_requests.py` (accord justifié par une capacité, refus expliqué, refus sans raison
+non envoyé, `range_request_id` seulement avec ce déclencheur).
+
 ## États sur les jetons (lot 5)
 
 Source : CDC « États sur les jetons » v1.0, ET-15. Le MJ IA pose, révèle et retire des états par les mêmes routes que
