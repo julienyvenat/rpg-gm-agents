@@ -19,7 +19,8 @@ READS = ('get_table_state', 'list_private_messages', 'list_referrals', 'list_con
          'zone_catalog', 'list_zones', 'get_prepared_scenes', 'get_prepared_scene', 'get_unused_elements',
          'get_party_vision', 'get_map_walls')
 # Murs, portes, vision et éclairage (lots 4, 5, 8) : portes, lumières et ambiance, comme le MJ humain.
-VISION_WRITES = ('update_door', 'use_door', 'toggle_light', 'set_ambiance')
+# The map as the GM keeps it: doors, lights, ambiance (lots 4 and 5) and the altitude of tokens (CDC Hauteur, lot 1).
+VISION_WRITES = ('update_door', 'use_door', 'toggle_light', 'set_ambiance', 'set_token_altitude')
 # Pupitre d'ambiance (lot 2) : vocabulaire de la bibliothèque libre de rpg-media, comme la table.
 MUSIC_AMBIANCES = ('narration', 'exploration', 'combat', 'calme', 'tension', 'mystere', 'victoire', 'repos', 'taverne')
 ZONE_WRITES = ('check_zone', 'place_zone', 'apply_zone', 'cancel_zone', 'move_zone', 'end_zone', 'reveal_zone')
@@ -764,6 +765,15 @@ def register_rules_tools(registry, table):
         _obj({'on': {'type': 'boolean'}, 'light_id': {'type': 'string', 'maxLength': 40}, 'token_id': {'type': 'string'}},
              ['on']), ('narrator',)),
         lighting('toggle_light', ('on', 'light_id', 'token_id'), 'switches lights'))
+    registry.register_local(ToolDef(
+        'set_token_altitude', 'local', 'local:table_token_altitude',
+        "Set the altitude of a token in metres above the ground (0: on the ground), without movement rules: a winged "
+        "enemy takes off, a mistake to fix. Players and the TV see it only on the tokens they see. A fall is not set "
+        "here: pose the condition that causes it (pose_condition, e.g. condition/prone) and the table makes the flying "
+        "creature fall, with the rules engine's damage.",
+        _obj({'token_id': {'type': 'string'}, 'altitude_m': {'type': 'number', 'minimum': -10000, 'maximum': 10000}},
+             ['token_id', 'altitude_m']), ('arbiter', 'narrator')),
+        lighting('set_token_altitude', ('token_id', 'altitude_m'), 'sets altitudes'))
     registry.register_local(ToolDef(
         'set_ambiance', 'local', 'local:table_ambiance',
         "Ambiance of the map: 'clock' follows the game clock (day 7-18 h, dusk 6-7 h and 18-20 h, night otherwise); "

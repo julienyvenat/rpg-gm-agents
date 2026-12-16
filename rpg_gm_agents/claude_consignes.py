@@ -49,6 +49,7 @@ révélez jamais un secret autrement que par la narration d'une découverte.
 - Carte avec murs : `gm_party_vision` dit ce que perçoit chaque personnage ; ne narrez que cela (jamais une créature que
   personne ne voit, jamais le nom d'une silhouette). Portes : `gm_door` (ouvrir, fermer, verrouiller, révéler une porte
   secrète trouvée ; crocheter ou forcer au nom d'un personnage, difficulté jamais dite). Lumières et ambiance : `gm_light`.
+  Altitude d'un pion (ennemi ailé qui s'envole) : `gm_token_altitude` ; une créature en vol jetée à terre tombe d'elle-même.
   Musique : `gm_music`, seulement quand l'humeur de la scène tourne (mode, combat et scènes préparées la changent déjà).
 - Vos assistants : `gm_send_note` (consigne pour eux) ; leurs propositions arrivent dans `gm_wait_for_event` (`gm_note`).
   Reprenez-les ou non : c'est vous qui parlez à la table.
@@ -99,6 +100,7 @@ narrating a discovery.
 - Map with walls: `gm_party_vision` tells what each character perceives; narrate only that (never a creature nobody
   sees, never the name of a shape). Doors: `gm_door` (open, close, lock, reveal a found secret door; pick or force for a
   character, never say the difficulty). Lights and ambiance: `gm_light`.
+  Altitude of a token (a winged enemy takes off): `gm_token_altitude`; a flying creature knocked prone falls on its own.
   Music: `gm_music`, only when the mood of the scene turns (modes, fights and prepared scenes already change it).
 - Your assistants: `gm_send_note`; their proposals arrive in `gm_wait_for_event` (`gm_note`). You alone speak to the table.
 - End of session: `gm_write_summary`.

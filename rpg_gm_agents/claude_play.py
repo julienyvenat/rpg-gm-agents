@@ -348,6 +348,11 @@ class ClaudeTable:
             raise PlayRefused("validation_error")
         return await self.command(ctx, "update_door", body, versioned=True)
 
+    async def token_altitude(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        """Hauteur et altitude, lot 1 (HA-4) : l'altitude d'un pion, corrigée par le MJ sans règle de déplacement."""
+        return await self.command(ctx, "set_token_altitude", {"token_id": str(args["token_id"]).removeprefix("token/"),
+                                                              "altitude_m": args["altitude_m"]}, versioned=True)
+
     async def music(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         """Pupitre d'ambiance (lot 2) : l'ambiance sonore ; la table refuse une ambiance verrouillée par le MJ."""
         return await self.command(ctx, "set_music_ambiance", {"ambiance": args["ambiance"]}, versioned=True)
@@ -436,6 +441,7 @@ HANDLERS: dict[str, Handler] = {
     "gm_party_vision": ClaudeTable.party_vision,
     "gm_door": ClaudeTable.door,
     "gm_light": ClaudeTable.light,
+    "gm_token_altitude": ClaudeTable.token_altitude,
     "gm_music": ClaudeTable.music,
 }
 

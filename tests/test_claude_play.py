@@ -19,7 +19,7 @@ GINA, ANA = "rpgca_" + "G" * 43, "rpgca_" + "P" * 43
 PC = "characters:character/11111111-1111-4111-8111-111111111111"
 TABLE_WRITES = {"pose_condition", "remove_condition", "place_zone", "apply_zone", "end_zone", "reveal_zone", "start_combat",
                 "next_turn", "end_combat", "update_door", "use_door", "toggle_light", "set_ambiance",
-                "set_music_ambiance"}
+                "set_music_ambiance", "set_token_altitude"}
 GOBLIN = "7b0e7e1e-2f6c-4a8e-9a43-9d8f5d1c0002"
 HERO = "8c0e7e1e-2f6c-4a8e-9a43-9d8f5d1c0003"
 FIGHT = (  # un combat court mené par le Claude principal (CDC §14, critère 2), dans l'ordre
@@ -318,6 +318,19 @@ def test_claude_reads_the_party_vision_and_handles_doors_lights_and_ambiance(pla
         failed, body = rpc.call("gm_door", campaign_ref=MINE, **args)
         assert failed and body["error"]["code"] == "validation_error"
     failed, body = rpc.call("gm_light", campaign_ref=MINE, light_id="brazier")  # sans on : refusé, jamais éteint
+    assert failed and body["error"]["code"] == "validation_error"
+
+
+def test_claude_sets_the_altitude_of_a_token(play):
+    """Hauteur et altitude, lot 1 (HA-4) : le Claude MJ corrige l'altitude d'un pion, à la version lue de la table."""
+    client, table = play
+    rpc = Rpc(client, GINA)
+    failed, body = rpc.call("gm_token_altitude", campaign_ref=MINE, token_id="token/" + GOBLIN, altitude_m=9)
+    assert not failed, body
+    sent = called(table, "set_token_altitude")[0]
+    assert {k: sent[k] for k in ("token_id", "altitude_m", "expected_version")} == {"token_id": GOBLIN, "altitude_m": 9,
+                                                                                   "expected_version": 3}
+    failed, body = rpc.call("gm_token_altitude", campaign_ref=MINE, token_id=GOBLIN)  # sans altitude : refusé
     assert failed and body["error"]["code"] == "validation_error"
 
 

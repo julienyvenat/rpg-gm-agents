@@ -175,6 +175,7 @@ silhouette reste permis. Carte sans murs : rien ne change.
 | `update_door` | narrateur | `update_door` | Ouvre, ferme, verrouille une porte, révèle une porte secrète trouvée (`discovered`) |
 | `use_door` | arbitre, narrateur | `use_door` | Un personnage ouvre ou ferme une porte adjacente ; verrouillée : `method` `pick` ou `force`, jet de rpg-rules à difficulté cachée (refus `door_locked` sans méthode) |
 | `toggle_light` | narrateur | `toggle_light` | Allume ou éteint une lumière de la carte (`light_id`) ou portée (`token_id`) |
+| `set_token_altitude` | arbitre, narrateur | `set_token_altitude` | Altitude d'un pion en mètres, sans règle (HA-4) ; la table fait tomber une créature en vol quand un état l'arrête |
 | `set_ambiance` | narrateur | `set_ambiance` | Ambiance : `clock`, `day`, `dusk`, `night`, `underground`, `null` |
 
 Commandes versionnées, `operation_id` dérivé du tour et de la demande : un tour rejoué n'agit qu'une fois. En

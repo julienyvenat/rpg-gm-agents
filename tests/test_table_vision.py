@@ -112,7 +112,7 @@ class VisionTable(RulesTable):
     """Table double for the vision tools: the party's vision, versioned door, light and ambiance commands."""
 
     async def call(self, tool, arguments, *, token, request_id):
-        if tool not in ('get_party_vision', 'update_door', 'use_door', 'toggle_light', 'set_ambiance'):
+        if tool not in ('get_party_vision', 'update_door', 'use_door', 'toggle_light', 'set_ambiance', 'set_token_altitude'):
             return await super().call(tool, arguments, token=token, request_id=request_id)
         self.calls.append((tool, dict(arguments)))
         assert arguments['session_id'] == TABLE
@@ -162,6 +162,10 @@ def test_the_ai_gm_reads_the_vision_and_handles_doors_lights_and_ambiance_throug
     assert call(registry, 'toggle_light', {'light_id': 'brazier', 'on': False}).ok
     assert call(registry, 'set_ambiance', {'ambiance': 'night'}).ok
     assert [args['ambiance'] for tool, args in backend.calls if tool == 'set_ambiance'] == ['night']
+    # Hauteur et altitude, lot 1 (HA-4): the AI GM sets the altitude of a winged enemy, the table takes the bare UUID.
+    assert call(registry, 'set_token_altitude', {'token_id': HERO, 'altitude_m': 9}).ok
+    assert [(a['token_id'], a['altitude_m']) for t, a in backend.calls if t == 'set_token_altitude'] == [
+        (HERO.removeprefix('token/'), 9)]
 
 
 def test_in_a_human_gm_consultation_the_ai_only_reads():
@@ -169,7 +173,8 @@ def test_in_a_human_gm_consultation_the_ai_only_reads():
     gm = CallContext(view='gm', session_id='gm-session', turn_id='turn-1', lang='fr')
     assert call(registry, 'party_vision', {}, gm).ok
     for name, args in (('update_door', {'wall_id': 'gate', 'door': 'open'}), ('toggle_light', {'light_id': 'b', 'on': True}),
-                       ('set_ambiance', {'ambiance': 'day'}), ('use_door', {'wall_id': 'gate', 'token_id': HERO})):
+                       ('set_ambiance', {'ambiance': 'day'}), ('use_door', {'wall_id': 'gate', 'token_id': HERO}),
+                       ('set_token_altitude', {'token_id': HERO, 'altitude_m': 3})):
         with pytest.raises(GMError) as refused:
             call(registry, name, args, gm)
         assert refused.value.reason == 'vision_change_not_allowed', name
