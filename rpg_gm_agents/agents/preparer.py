@@ -30,6 +30,7 @@ VERSION = "1"  # changer la consigne ou le découpage : incrémenter (toutes les
 NPC_LINES = 2  # répliques préparées par PNJ présent
 SCENE_WAITING = 3  # textes d'attente propres à la scène
 UNIVERSE_WAITING = 8  # stock général de l'univers, utilisé en secours (PS-7)
+BATTLEMAP_PROMPT_CHARS = 1_500  # carte de combat d'une rencontre : prompt écrit par le code
 MAX_FIELD_CHARS = 3_000  # par texte et par langue : le prompt et les empreintes lisent la même version bornée
 LANG_NAME = {"fr": "French", "en": "English"}
 # Champs `data` du codex lus par type : les mêmes servent au prompt et aux empreintes (une entrée du prompt qui change
@@ -181,6 +182,12 @@ def plan(material: dict[str, Any], lang: str) -> list[Part]:
         parts.append(Part(f"loot:{encounter['id']}", "loot", [(encounter["id"], position, None)],
                           fingerprint("loot", lang, {"encounter": _text(encounter, *FIELDS["encounter"]), "scene": moment,
                                                      "location": place, "world": world})))
+    # Carte de combat de chaque rencontre (Accès rapide aux tables, lot 5 : ART-15) : prompt écrit par le code, sans le
+    # modèle ; l'image vient de rpg-media comme celle de la scène.
+    for position, encounter in enumerate(material.get("encounters") or []):
+        parts.append(Part(f"battlemap:{encounter['id']}", "image", [(encounter["id"], position + 1, None)],
+                          fingerprint("battlemap", lang, {"encounter": _text(encounter, *FIELDS["encounter"]),
+                                                          "location": place, "world": world})))
     if place:
         parts.append(Part(f"loot:{place['id']}", "loot", [(place["id"], len(material.get("encounters") or []), None)],
                           fingerprint("loot", lang, {"scene": moment, "location": place, "world": world})))
@@ -345,6 +352,33 @@ def elements_from(output: ScenePreparation, todo: list[Part], lang: str, existin
     return out
 
 
+def battlemap_prompt(material: dict[str, Any], encounter_id: str) -> str | None:
+    """Ce que montre la carte de combat d'une rencontre : le lieu de la scène et la situation de la rencontre. Le style de
+    rpg-media (vue de dessus, sans texte) s'y ajoute ; la grille est tracée par le service."""
+    encounter = next((e for e in material.get("encounters") or [] if e.get("id") == encounter_id), None)
+    if encounter is None:
+        return None
+    pick = lambda value: next((v.strip() for v in (value or {}).values() if isinstance(v, str) and v.strip()), None) \
+        if isinstance(value, dict) else (value.strip() if isinstance(value, str) and value.strip() else None)
+    place = material.get("location") or {}
+    bits = [pick(place.get("name")), pick((place.get("data") or {}).get("terrain")), pick(place.get("body")),
+            pick((encounter.get("data") or {}).get("context")), pick(encounter.get("body"))]
+    text = ". ".join(bit for bit in bits if bit)
+    return text[:BATTLEMAP_PROMPT_CHARS] if text else None
+
+
+def battlemap_elements(material: dict[str, Any], parts: list[Part], existing: list[dict[str, Any]],
+                       lang: str) -> list[dict[str, Any]]:
+    out = []
+    for part in parts:
+        for key in part.todo:
+            prompt = battlemap_prompt(material, key[0])
+            base = {"kind": "image", "key": key[0], "position": key[1], "npc_id": None, "source_hash": part.source_hash}
+            out.append({**base, "data": {"prompt": prompt, "prompt_lang": lang},
+                        "status": "in_progress"} if prompt else error_element(part, key, "missing_output", existing))
+    return out
+
+
 async def prepare_material(llm: LLMClient, material: dict[str, Any], budget: TurnBudget, *, lang: str,
                            max_tokens: int) -> dict[str, Any]:
     """Prépare une scène (ou le stock de l'univers) à partir de son matériau codex.
@@ -353,13 +387,16 @@ async def prepare_material(llm: LLMClient, material: dict[str, Any], budget: Tur
     enregistrer. Aucun appel au modèle si rien n'est touché."""
     existing = material.get("elements") or []
     todo, retire = touched(plan(material, lang), existing)
+    maps = [part for part in todo if part.name.startswith("battlemap:")]
+    drawn = battlemap_elements(material, maps, existing, lang)
+    todo = [part for part in todo if part not in maps]
     if not todo:  # rien à refaire : aucun appel au modèle, même pour les thèmes (PS-3)
-        return {"todo": [], "retire": retire, "elements": [], "sensitive_themes": None}
+        return {"todo": maps, "retire": retire, "elements": drawn, "sensitive_themes": None}
     themes = wants_themes(material)
     system = (SYSTEM if material.get("scene") is not None else UNIVERSE_SYSTEM).format(lang_name=LANG_NAME.get(lang, "French"))
     messages = [Message("system", system), Message("user", material_prompt(material, todo))]
     output = await llm.structured(ROLE, messages, ScenePreparation, budget, max_tokens=max_tokens, retries=1)
     # Proposition seulement si le modèle en trouve : une scène sans thème n'empêche pas une autre scène d'en proposer.
     proposed = [theme for theme in THEMES if theme in output.sensitive_themes] if themes else []
-    return {"todo": todo, "retire": retire, "elements": elements_from(output, todo, lang, existing),
+    return {"todo": todo + maps, "retire": retire, "elements": elements_from(output, todo, lang, existing) + drawn,
             "sensitive_themes": proposed or None}

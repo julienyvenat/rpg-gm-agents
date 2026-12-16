@@ -400,7 +400,8 @@ def test_preparation_proposes_the_loot_of_each_encounter_and_of_the_place():
     codex.edit("encounter/ambush", body="Deux pillards blessés.")
     codex.save("scene/dock")  # le codex remet la scène en file quand une de ses rencontres change
     report = run(svc)
-    assert report["results"][0]["generated"] == ["loot:encounter/ambush"]
+    # Sa carte de combat (accès rapide aux tables, lot 5) est refaite aussi, par le code : le modèle ne la voit pas.
+    assert report["results"][0]["generated"] == ["loot:encounter/ambush", "battlemap:encounter/ambush"]
     wanted = json.loads(provider.requests[-1].messages[-1].content.split("<requested>")[1].split("</requested>")[0])
     assert wanted["loot"] == [{"source": "encounter/ambush"}]
     # Rencontre supprimée : son butin est retiré (non corrigé).

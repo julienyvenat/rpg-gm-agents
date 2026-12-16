@@ -21,8 +21,10 @@ FIELDS = ("kind", "key", "position", "npc_id", "text", "data", "media", "origin"
           "source_hash")
 # Codes d'un job qui méritent une nouvelle tentative à un passage suivant ; tout autre échec rend l'élément « à revoir ».
 TRANSIENT = {"hub_unavailable", "worker_interrupted", "provider_rate_limited", "rate_limited", "upstream_unavailable",
-             "upstream_timeout", "upstream_not_configured"}
+             "upstream_timeout", "upstream_not_configured",
+             "cancelled"}  # génération anticipée annulée, devenue improbable : redemandée quand elle redevient utile
 SCENE_IMAGE = (1536, 1024)  # format « scene » de rpg-media
+BATTLEMAP = (1024, 16)  # format « battlemap » de rpg-media (carré) et cases par côté
 
 
 def element_in(element: dict[str, Any]) -> dict[str, Any]:
@@ -78,6 +80,14 @@ def request_for(element: dict[str, Any], universe_ref: str, lang: str, settings,
         if voice:
             speech["voice_id"] = voice
         return "prepare_speech", {"speech": speech, "provider": settings.preparer_speech_provider, "universe_ref": universe_ref}
+    if kind == "image" and isinstance(data.get("prompt"), str) and data["prompt"].strip() and (
+            element.get("key") or "").startswith("encounter/"):
+        # Carte de combat d'une rencontre (Accès rapide aux tables, lot 5) : carrée, grille tracée par rpg-media.
+        size, cells = BATTLEMAP
+        image = {"type": "battlemap", "prompt": data["prompt"].strip(), "width": size, "height": size,
+                 "lang": data.get("prompt_lang") if data.get("prompt_lang") in ("fr", "en") else "en",
+                 "grid": {"columns": cells, "rows": cells, "cell_size_px": size // cells}}
+        return "prepare_image", {"image": image, "provider": settings.preparer_image_provider, "universe_ref": universe_ref}
     if kind == "image" and isinstance(data.get("prompt"), str) and data["prompt"].strip():
         width, height = SCENE_IMAGE
         image = {"type": "scene", "prompt": data["prompt"].strip(), "width": width, "height": height, "lang": "en"}

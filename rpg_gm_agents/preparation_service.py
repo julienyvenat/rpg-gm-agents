@@ -16,7 +16,7 @@ from typing import Any
 from rpg_gm_agents.agents.identity import CLONING
 from rpg_gm_agents.agents.prepared_media import (TRANSIENT, digest, element_in, license_from, request_for, safe_code,
                                                  uuid_of)
-from rpg_gm_agents.agents.preparer import ROLE, error_element, plan, prepare_material, touched
+from rpg_gm_agents.agents.preparer import ROLE, battlemap_elements, error_element, plan, prepare_material, touched
 from rpg_gm_agents.config import Limits
 from rpg_gm_agents.errors import BudgetExceeded, GMError
 from rpg_gm_agents.llm.budget import SessionBudget
@@ -42,7 +42,7 @@ class PreparationService:
                 if isinstance(item, dict) and item.get("universe_id") and item.get("owner_id")]
 
     async def prepare_owner(self, ctx: CallContext, universe_id: str, owner_id: str, budget, *, model: str,
-                            max_tokens: int) -> dict[str, Any]:
+                            max_tokens: int, priority: str = "normal") -> dict[str, Any]:
         result: dict[str, Any] = {"universe_id": universe_id, "owner_id": owner_id}
         read = await self.s.registry.call(ENGINE, "get_preparation_material", {"universe_id": universe_id, "owner_id": owner_id}, ctx)
         if not read.ok:
@@ -57,14 +57,17 @@ class PreparationService:
         except GMError as exc:
             # Échec du modèle ou du fournisseur : les parties touchées passent « à revoir » (en gardant leur dernier
             # contenu) et la demande reste en file pour le prochain passage.
-            todo, retire = touched(plan(material, ctx.lang), material.get("elements") or [])
-            prepared = {"todo": todo, "retire": [], "elements": [error_element(part, key, "generation_failed",
-                        material.get("elements") or []) for part in todo for key in part.todo]}
+            existing = material.get("elements") or []
+            todo, retire = touched(plan(material, ctx.lang), existing)
+            maps = [part for part in todo if part.name.startswith("battlemap:")]  # écrites par le code, sans le modèle
+            prepared = {"todo": todo, "retire": [], "elements": [
+                error_element(part, key, "generation_failed", existing) for part in todo if part not in maps
+                for key in part.todo] + battlemap_elements(material, maps, existing, ctx.lang)}
             result["error"] = exc.reason or exc.code
             acknowledge = 0
         elements, pending = prepared["elements"], False
         if self.s.settings.preparer_media and material.get("scene") is not None:
-            elements, pending = await self.attach_media(ctx, universe_id, material, prepared)
+            elements, pending = await self.attach_media(ctx, universe_id, material, prepared, priority=priority)
             if pending:
                 acknowledge = 0  # un média tourne encore : la demande repasse en fin de file, sans nouvel appel au modèle
         submit = {"request_revision": acknowledge, "generator": {"agent": ROLE, "model": model},
@@ -88,7 +91,7 @@ class PreparationService:
                 "errors": sum(1 for element in elements if element.get("status") == "error")}
 
     async def attach_media(self, ctx: CallContext, universe_id: str, material: dict[str, Any],
-                           prepared: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+                           prepared: dict[str, Any], *, priority: str = "normal") -> tuple[list[dict[str, Any]], bool]:
         """Demande ou rattache le média de chaque élément de la scène (lot 2). Rend les éléments à enregistrer (ceux de
         l'étape texte, plus ceux dont le média a avancé) et si un média est encore en cours.
 
@@ -115,7 +118,7 @@ class PreparationService:
             if media.get("input") == want and (media.get("assets") or media.get("error")):
                 continue  # déjà rattaché (ou en échec) pour cette demande exacte
             updated = await self._media_step(ctx, element_in(element), tool, body, want,
-                                             media.get("job") if media.get("input") == want else None)
+                                             media.get("job") if media.get("input") == want else None, priority)
             if updated is not None:
                 out[key] = updated
                 pending = pending or updated["status"] == "in_progress"
@@ -124,11 +127,13 @@ class PreparationService:
         return list(out.values()), pending
 
     async def _media_step(self, ctx: CallContext, element: dict[str, Any], tool: str, body: dict[str, Any], want: str,
-                          job_id: str | None) -> dict[str, Any] | None:
+                          job_id: str | None, priority: str = "normal") -> dict[str, Any] | None:
         reg = self.s.registry
         try:
             if job_id is None:
-                res = await reg.call(ENGINE, tool, {"body": body}, ctx)
+                # Hors de l'empreinte `want` : une demande anticipée et la préparation ordinaire visent le même job.
+                send = {**body, "priority": priority} if priority != "normal" else body
+                res = await reg.call(ENGINE, tool, {"body": send}, ctx)
                 if not res.ok:
                     return self._media_failed(element, want, None, res.error_code)
                 job = res.data or {}
@@ -139,6 +144,11 @@ class PreparationService:
                 if not res.ok:
                     return None if res.error_code in TRANSIENT else self._media_failed(element, want, job_id, res.error_code)
                 job = res.data or {}
+                if priority != "normal" and job.get("status") == "queued" and job.get("priority") != priority:
+                    # Déjà en file en priorité ordinaire : la même demande, anticipée, le fait passer devant (même job).
+                    raised = await reg.call(ENGINE, tool, {"body": {**body, "priority": priority}}, ctx)
+                    if raised.ok and isinstance(raised.data, dict) and isinstance(raised.data.get("id"), str):
+                        job = raised.data  # le même job, ou celui qui le remplace s'il vient d'échouer : suivi, jamais orphelin
             ident = job.get("id") or job_id
             if job.get("status") == "failed":
                 return self._media_failed(element, want, ident, job.get("error_code"))
@@ -173,8 +183,10 @@ class PreparationService:
         return {**element, "status": "error", "error_code": code, "media": media}
 
     @in_action  # un passage hors requête : son propre request_id
-    async def run(self, *, lang: str = "fr", owners: list[tuple[str, str]] | None = None, limit: int = 10) -> dict[str, Any]:
-        """Prépare `owners` ((univers, scène ou univers)), ou les `limit` premières demandes de la file du codex."""
+    async def run(self, *, lang: str = "fr", owners: list[tuple[str, str]] | None = None, limit: int = 10,
+                  priority: str = "normal") -> dict[str, Any]:
+        """Prépare `owners` ((univers, scène ou univers)), ou les `limit` premières demandes de la file du codex.
+        `priority="anticipated"` : ce qui arrive bientôt en partie, généré avant le reste par rpg-media (lot 5)."""
         if not 1 <= limit <= MAX_OWNERS_PER_RUN or lang not in ("fr", "en"):
             raise GMError("Invalid limit", reason="bad_limit")
         cfg = self.s.settings
@@ -188,7 +200,7 @@ class PreparationService:
         for index, (universe_id, owner_id) in enumerate(todo):
             try:
                 result = await self.prepare_owner(ctx, universe_id, owner_id, budget, model=model,
-                                                  max_tokens=min(4000, cfg.preparer_max_tokens // 4))
+                                                  max_tokens=min(4000, cfg.preparer_max_tokens // 4), priority=priority)
             except BudgetExceeded:
                 results.extend({"universe_id": u, "owner_id": o, "outcome": "budget_exceeded"} for u, o in todo[index:])
                 break
