@@ -63,6 +63,8 @@ class TurnRequest:
     trigger: str = ''
     # Carte X jouée depuis le tour précédent (garde-fous GF-9), sans auteur : ce tour change de direction.
     x_card: bool = False
+    # `range_request` : la demande d'exception de portée à trancher (CDC Mesure des distances, MD-14).
+    range_request_id: str = ''
 
 
 @dataclass
@@ -94,6 +96,7 @@ class TurnService:
         self.media = media  # MediaDirector | None : jamais attendu par le tour
         self.hidden = hidden  # HiddenRollTable | None : issues des jets cachés du MJ IA à narrer (IA-3)
         self.campaign_memory = None  # CampaignMemoryService | None : relevé par lots de la mémoire de campagne
+        self.table: Any = None  # TableDice : décision du MJ IA sur une exception de portée (mesure des distances, MD-14)
         self.anticipation: Any = None  # Anticipation | None : ce qui arrive bientôt, préparé après les tours (accès rapide, lot 5)
         self.budgets = budgets or SessionBudgets()
         self._locks: dict[str, asyncio.Lock] = {}
@@ -361,6 +364,14 @@ class TurnService:
                                        "models": budget.models,
                                        "model_choice_version": model_snapshot.choice_version if model_snapshot else None}))
             actor = character_id(req.actor_ref)
+            if req.trigger == "range_request" and not human:
+                # « Demander au MJ » (MD-14) : rien à jouer, une décision selon les règles, envoyée à la table.
+                state["intent"] = "range_request"
+                await self._range_request(req, ctx, budget, emit, actor)
+                state["status"] = "completed"
+                emit(Event("turn.completed", {"turn_id": turn_id, "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)},
+                                              "duration_ms": int((time.monotonic() - t0) * 1000)}))
+                return
             if req.trigger in guard.SAFETY_TURNS and not human:
                 # « Corriger » (GF-12, GF-13) : rien à jouer, la dernière narration à reprendre ; jamais annulable seul.
                 state["intent"] = "correction"
@@ -599,6 +610,17 @@ class TurnService:
         if self.media and self.media.eligible(mode=req.mode, intent=intent.intent, refused=refused, narration=narration.text) \
                 and narration.visibility == "all":
             state["media"] = narration.text
+
+    async def _range_request(self, req, ctx: CallContext, budget, emit, actor) -> None:
+        """Exception de portée (CDC Mesure des distances, MD-14) : le MJ IA lit la fiche, accepte si une capacité ou la
+        situation le justifie, sinon refuse en expliquant pourquoi ; la table enregistre et montre la décision."""
+        from rpg_gm_agents import range_requests
+        sheet = await self.registry.call(ENGINE, "get_character", {"ident": actor}, ctx)
+        decision = await range_requests.verdict(self.llm, budget, req.text, sheet.data if sheet.ok else None, req.lang)
+        await self._authority(req, ctx.turn_id)
+        await self.table.decide_range_request(req.session_id, req.range_request_id, decision.accept, decision.reason)
+        emit(Event("range_request.decided", {"range_request_id": req.range_request_id, "accepted": decision.accept,
+                                             "reason": decision.reason}))
 
     async def _correct(self, req, ctx: CallContext, budget, emit) -> None:
         """Réécrit la dernière narration publique selon la correction d'un joueur, sauf si elle contredit les faits établis
