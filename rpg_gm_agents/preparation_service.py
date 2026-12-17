@@ -22,6 +22,7 @@ from rpg_gm_agents.errors import BudgetExceeded, GMError
 from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.logging_utils import in_action, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
+from rpg_gm_agents.random_tables import draw_treasure
 
 MAX_OWNERS_PER_RUN = 50
 
@@ -65,6 +66,11 @@ class PreparationService:
                 for key in part.todo] + battlemap_elements(material, maps, existing, ctx.lang)}
             result["error"] = exc.reason or exc.code
             acknowledge = 0
+        if not result.get("error"):
+            # Tables aléatoires, lot 2 (TA-7) : un objet du butin tiré par rpg-rules au niveau des créatures de la scène.
+            treasure = await draw_treasure(self.s.registry, ctx, material, prepared["elements"], ctx.lang)
+            if treasure:
+                result["treasure"] = treasure
         elements, pending = prepared["elements"], False
         if self.s.settings.preparer_media and material.get("scene") is not None:
             elements, pending = await self.attach_media(ctx, universe_id, material, prepared, priority=priority)
@@ -88,7 +94,8 @@ class PreparationService:
         return {**result, "outcome": outcome, "generated": [part.name for part in prepared["todo"]],
                 "written": len(report.get("written", [])), "skipped_corrected": report.get("skipped_corrected", []),
                 "retired": report.get("retired", []),
-                "errors": sum(1 for element in elements if element.get("status") == "error")}
+                "errors": sum(1 for element in elements if element.get("status") == "error"),
+                **({"treasure": result["treasure"]} if result.get("treasure") else {})}
 
     async def attach_media(self, ctx: CallContext, universe_id: str, material: dict[str, Any],
                            prepared: dict[str, Any], *, priority: str = "normal") -> tuple[list[dict[str, Any]], bool]:

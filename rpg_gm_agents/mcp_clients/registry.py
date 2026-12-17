@@ -158,6 +158,8 @@ class CallContext:
     rules_read: set[str] = field(default_factory=set, repr=False)
     # Jets cachés créés par le MJ IA pendant ce tour (hidden-roll/<uuid>) : leur issue est narrée puis close (IA-3).
     hidden_rolls: list[str] = field(default_factory=list, repr=False)
+    # Tirages de tables aléatoires de ce tour (empreinte de la demande) : un tour relancé relit les mêmes dés.
+    random_table_rolls: list[str] = field(default_factory=list, repr=False)
 
     @property
     def codex_universe_id(self) -> str | None:
@@ -245,7 +247,7 @@ CATALOG: tuple[ToolDef, ...] = (
             "condition, class, subclass, species, background, feat, glossary_term. Slugs are English kebab-case (longsword, burning-hands). "
             "Cite it as rules:<type>/<slug>.",
             _obj({"type": _S, "slug_or_name": _S}, ["type", "slug_or_name"]),
-            ("arbiter", "narrator", "architect", *CLAUDE), _RULES_INJECT),
+            ("arbiter", "narrator", "architect", *CLAUDE, ENGINE), _RULES_INJECT),
     ToolDef("query_entities", "rules", "rules:read",
             "List entities using only the filters declared by list_entity_types.",
             _obj({"type": _S, "filters": {"type": "object", "maxProperties": 10}, **_PAGE}, ["type"]),
@@ -388,6 +390,17 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"owner_id": _S, "kind": {"type": "string", "enum": ["loot"]},
                   "status": {"type": "string", "enum": ["ready"]}, **_PAGE}, ["owner_id", "kind"]),
             (ENGINE,), _CODEX_WRITE_INJECT, remote="list_prepared_elements"),
+    # Tables aléatoires (CDC Tables aléatoires, lot 2) : tables de l'univers (codex, vue MJ seule) et de base (rpg-rules),
+    # tirées par rpg-rules ; jamais exposées telles quelles à un modèle (outils locaux de random_tables.py).
+    ToolDef("list_universe_random_tables", "codex", "codex:read", "List the random tables of the universe (GM view).",
+            _obj({"category": _S, **_PAGE}), (ENGINE,), _CODEX_WRITE_INJECT, remote="list_random_tables"),
+    ToolDef("get_random_table_rules_context", "codex", "codex:read",
+            "Read a universe random table and the tables it links to, ready for the rules engine (GM view).",
+            _obj({"table_id": _S}, ["table_id"]), (ENGINE,), _CODEX_WRITE_INJECT),
+    ToolDef("list_base_random_tables", "rules", "rules:read", "List the base random tables of the rules system.",
+            _obj({"category": _S}), (ENGINE,), _RULES_INJECT, remote="list_random_tables"),
+    ToolDef("resolve_action", "rules", "rules:read", "Resolve a rules action (here: roll_table) with the rules engine.",
+            _obj({"request": {"type": "object"}}, ["request"]), (ENGINE,), _RULES_INJECT),
     ToolDef("get_party_inventory", "characters", "characters:read", "Read the party inventory, purse, loot and journal.",
             _obj({}), (ENGINE, "claude_gm"), {"campaign": "characters_campaign_id", "lang": "lang"}),
     ToolDef("prepare_loot", "characters", "characters:state", "Put a loot into the party inventory (found or prepared).",

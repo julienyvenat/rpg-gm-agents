@@ -58,7 +58,9 @@ PNJ QUI PARLENT — quand un PNJ présent (ou une créature) prend la parole, fa
 fétiche (`key` : greeting, farewell, threat…) si elle convient, sinon `text` ; la table montre son portrait et joue sa voix.
 Ne répète pas la réplique dans ta narration.
 HORS SCÉNARIO — si les joueurs partent clairement hors du scénario prévu, appelle UNE fois `flag_off_scenario`, puis improvise ;
-un PNJ, un lieu ou une scène que tu inventes est enregistré avec `improvise_element`. Si les faits contiennent
+un PNJ, un lieu ou une scène que tu inventes est enregistré avec `improvise_element`. Pour nommer ce PNJ ou tirer une
+rencontre en route, tire d'abord dans une table aléatoire (`list_random_tables`, puis `roll_random_table`) : le résultat est
+pour toi seul, garde-le ou non ; ce que tu gardes s'enregistre avec `improvise_element`. Si les faits contiennent
 `return_to_scenario`, le délai réglé par l'hôte est écoulé : narre un événement qui ramène les personnages vers le scénario
 principal (la scène indiquée), puis appelle `return_to_scenario` avec son scene_id.
 MESSAGES PRIVÉS — si le scénario donne une information à UN seul personnage (vision, détail qu'il est seul à remarquer, offre
