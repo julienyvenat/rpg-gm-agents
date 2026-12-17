@@ -107,6 +107,8 @@ class FakeCodex:
             return found
         if tool == "get_universe_dashboard":  # lot 3 : calculé par le codex, sans IA
             return {"summary": {"fr": f"{len(u['entities'])} élément(s)"}, "gaps": [], "fingerprint": "f" + str(len(u["entities"]))}
+        if tool == "request_random_table_proposal":  # tables aléatoires, lot 1 : tâche de la liste, traitée par l'architecte
+            return {"kind": "random_tables", "target_id": ident, "status": "queued", "revision": 1}
         if tool == "undo_conversation_writes":
             return {"undone": [e for e, v in u["entities"].items() if v.get("conversation_id") == args["request"]["conversation_id"]]}
         if tool == "attach_rules_system":
@@ -425,6 +427,9 @@ def test_dashboard_tasks_pending_and_undo_of_lots_3_to_5_are_exposed_in_the_univ
     board = ok(Rpc(client, CELIA).call("creator_get_universe_dashboard", universe_id="universe/brumes"))
     assert board["fingerprint"] == "f1" and codex.calls[-1][1] == {"universe_id": "universe/brumes"}
     assert codex.calls[-1][2] == "codex|user/celia|universe/brumes"
+    asked = ok(Rpc(client, CELIA).call("creator_request_random_tables", universe_id="universe/brumes"))
+    assert asked["kind"] == "random_tables" and codex.calls[-1][1] == {"universe_id": "universe/brumes"}
+    assert codex.calls[-1][2] == "codex|user/celia|universe/brumes"  # jeton du membre, limité à son univers
     undone = ok(Rpc(client, CELIA).call("creator_undo_conversation_writes", universe_id="universe/brumes",
                                         request={"conversation_id": CONV, "count": "all"}))
     assert undone["undone"] == ["location/port"]

@@ -10,7 +10,9 @@ sans action du créateur (ID-3) :
 - `npc_lines` : le modèle écrit les répliques fétiches manquantes, chacune est enregistrée par clonage de la voix
   confirmée (celle du PNJ, sinon celle de son type de créature), puis `set_npc_lines` ;
 - `location_image` (liste de tâches de l'univers, CDC « Créer un univers par chat », lot 4) : le modèle décrit le lieu,
-  rpg-media génère une image au format scène ; la tâche est prête avec la référence de l'image et sa description.
+  rpg-media génère une image au format scène ; la tâche est prête avec la référence de l'image et sa description ;
+- `random_tables` (CDC « Tables aléatoires », lot 1) : le modèle propose les tables de l'univers à partir de son lore,
+  enregistrées dans le codex au statut « proposée » (`store_proposed_random_tables`), sans job de media.
 
 Rien n'est confirmé ici : seul le créateur humain confirme, dans le Studio. Les jobs de media tournent entre deux
 passages ; le travail en cours est gardé en mémoire et suivi à chaque passage (`--watch`, ou `--until-done` pour un
@@ -20,12 +22,14 @@ la tâche en file, sans nouvel appel au modèle, jusqu'à son retour. Jamais pen
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import uuid
 from itertools import zip_longest
 from dataclasses import dataclass, field
 from typing import Any
 
 from rpg_gm_agents.agents import identity as agent
+from rpg_gm_agents.agents import random_tables
 from rpg_gm_agents.agents.prepared_media import TRANSIENT, license_from, safe_code, uuid_of
 from rpg_gm_agents.config import Limits
 from rpg_gm_agents.errors import BudgetExceeded, GMError
@@ -33,12 +37,12 @@ from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.logging_utils import in_action, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 
-KINDS = ("npc_portrait", "npc_voice", "creature_cry", "npc_lines", "location_image")
+KINDS = ("npc_portrait", "npc_voice", "creature_cry", "npc_lines", "location_image", "random_tables")
 # Codes qui attendent le retour d'un fournisseur (GPU local arrêté…) : la tâche reste en file, ses jobs repartiront.
 WAITING = TRANSIENT | {"provider_unavailable", "voice_fallback"}
 MAX_TASKS_PER_RUN = 50
 TOOLS = {"npc_portrait": "prepare_image", "npc_voice": "prepare_speech", "npc_lines": "prepare_speech",
-         "creature_cry": "prepare_sound", "location_image": "prepare_image"}
+         "creature_cry": "prepare_sound", "location_image": "prepare_image", "random_tables": None}
 
 
 @dataclass
@@ -230,11 +234,38 @@ class IdentityService:
             design = await agent.design_place(self.s.llm, material, budget, lang=lang, max_tokens=tokens)
             body = agent.place_request(design, universe_ref, cfg.identity_image_provider, agent.seed(owner, revision, 0))
             return Work(revision, [Job(body, {})], {"tool": TOOLS[kind], "design": design.model_dump()})
+        if kind == "random_tables":
+            output = await random_tables.propose(self.s.llm, material, budget, lang=lang,
+                                                 max_tokens=min(8000, cfg.architect_max_tokens // 2))
+            rules_ctx = dataclasses.replace(ctx, edition_id=(material.get("universe") or {}).get("edition_id"))
+            tables, dropped = await random_tables.to_codex(output, material, lang, self._monster_check(rules_ctx))
+            if not tables:
+                raise GMError("No valid table proposed", reason="no_valid_table")
+            return Work(revision, [], {"tool": TOOLS[kind], "tables": tables, "dropped": dropped})
         raise GMError("Unsupported task", reason="unsupported_task")
+
+    def _monster_check(self, ctx: CallContext):
+        """Monstre du SRD confirmé par rpg-rules (slug exact), ou None : inconnu, ou rpg-rules indisponible."""
+        seen: dict[str, str | None] = {}
+
+        async def check(slug: str) -> str | None:
+            if slug not in seen:
+                res = await self.s.registry.call("architect", "get_entity", {"type": "monster", "slug_or_name": slug}, ctx)
+                ident = (res.data.get("data") or {}).get("id") if res.ok and isinstance(res.data, dict) else None
+                seen[slug] = ident.split("/", 1)[1] if isinstance(ident, str) and ident.startswith("monster/") else None
+            return seen[slug]
+        return check
 
     # ---------- proposition au créateur ----------
     async def finish(self, ctx, task, work: Work) -> str:
         kind, owner, universe = task["kind"], task["target_id"], task["universe_id"]
+        if kind == "random_tables":  # une table corrigée par le créateur n'est jamais réécrite (codex)
+            stored = await self._call(ctx, "store_proposed_random_tables", {
+                "universe_id": universe, "proposal": {"tables": work.data["tables"]}}) or {}
+            await self.report(ctx, task, work.revision, "ready", result={
+                "written": stored.get("written", []), "skipped_corrected": stored.get("skipped_corrected", []),
+                "dropped_rows": work.data["dropped"]})
+            return "proposed"
         done = [job for job in work.jobs if job.view is not None]
         if kind == "npc_lines":
             return await self.finish_lines(ctx, task, work, done)
