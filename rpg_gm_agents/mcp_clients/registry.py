@@ -429,6 +429,12 @@ CATALOG: tuple[ToolDef, ...] = (
     ToolDef("share_party_loot", "characters", "characters:state", "Share a found loot into the shared bag and purse.",
             _obj({"loot": _S, "operation_id": _S}, ["loot", "operation_id"]),
             (ENGINE,), {"campaign": "characters_campaign_id", "lang": "lang"}, remote="share_loot"),
+    # Carnet du joueur (lot 2) : entrée automatique d'un PJ présent, seulement ce qu'il sait ; écrite par le code.
+    ToolDef("record_notebook_entry", "characters", "characters:state", "Record an automatic player notebook entry.",
+            _obj({"ident": _S, "kind": {"type": "string", "enum": ["npc", "place", "quest", "item"]},
+                  "codex_ref": {"type": "string", "maxLength": 200}, "title": {"type": "string", "maxLength": 200},
+                  "content": {"type": "string", "maxLength": 4000}}, ["ident", "kind", "codex_ref", "title"]),
+            (ENGINE,), {"lang": "lang"}, character_arg="ident"),
     # IA de mémoire (lot 1) : relevé idempotent par clé stable ; une entrée corrigée par le MJ n'est jamais réécrite.
     ToolDef("record_memory", "hub", "hub:append", "Record a campaign memory observation.",
             _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), _HUB_INJECT, gm_only=True),

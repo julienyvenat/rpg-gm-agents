@@ -1,4 +1,4 @@
-# Mémoire de campagne (CDC « Mémoire de campagne », lots 1, 2 et 5)
+# Mémoire de campagne (CDC « Mémoire de campagne », lots 1, 2 et 5 ; carnet du joueur, lot 2)
 
 La mémoire vit dans le hub (MJ seul, lot 0). Ce service la **remplit** sans action du MJ et rédige les **résumés**.
 
@@ -48,6 +48,29 @@ Code : `rpg_gm_agents/agents/next_session.py`. Tests : `tests/test_campaign_sugg
   choisit quoi préparer, elle n'entre jamais dans ce contenu. Une scène déjà prête et inchangée ne coûte aucun appel au
   modèle. Une scène en échec (codex, scope `codex:prepare` absent, budget) reste en attente : le rattrapage la reprend,
   5 fois au plus. Suivi dans l'état du relevé (`next_session_preparation`).
+
+## Carnet du joueur (CDC « Carnet du joueur », lot 2)
+Code : `rpg_gm_agents/notebook.py`, `rpg_gm_agents/agents/notebook_keeper.py`. Tests : `tests/test_notebook_auto.py`.
+- À chaque lot du relevé, un second appel au modèle de mémoire lit **seulement la partie publique** du lot (messages
+  `all`, jamais `gm`) et la projection joueur du codex pour la campagne (PNJ et lieux prévus révélés, champs révélés,
+  `GM_AGENTS_CODEX_PLAYER_VIEW=projection` ; sans elle, aucune fiche du codex n'est lue). Il relève PNJ rencontrés, lieux
+  visités, quêtes et pistes, objets importants (CJ-2, CJ-3), avec ce que le personnage sait (CJ-9). Le modèle ne voit
+  jamais un identifiant du codex : un id donnerait un nom non révélé.
+- Écriture : `record_notebook_entry` de rpg-characters (contrat du lot 0, `docs/notebook.md`), une entrée par personnage
+  **présent** (participants joueurs de la séance du hub ; séance close, les PJ de la séance du MJ IA). Un absent ne reçoit
+  rien.
+- Le code choisit la référence : entité révélée → `codex:npc/<slug>` ou `codex:location/<slug>` (la table en tire le
+  portrait par la projection joueur) ; sinon `codex:noted_<kind>/<slug>`. Un nom révélé plus tard remplace la description
+  dans la même entrée (« le marchand balafré » → « Tobias »).
+- Pas de doublon : table `notebook_auto_entry` (campagne, personnage, référence) ; une entrée inchangée n'est pas
+  renvoyée. Conséquence voulue : une entrée supprimée par le joueur ne revient que si ce que le personnage sait change.
+- Un appel au modèle par carnet différent : les personnages aux entrées identiques en partagent un ; ce qu'un personnage
+  a appris (séance où un autre était absent) n'est jamais montré pour le carnet d'un autre.
+- Un échec (modèle, budget, service, base) n'arrête jamais le relevé de la mémoire : compté dans l'état du relevé
+  (`notebook_written`, `notebook_rejected`, `notebook_failed`). Le carnet puise dans le budget du passage, jamais en plus.
+- Limites connues : la référence d'un PNJ révélé sans son nom (`codex:npc/<slug>`) est celle que la projection du codex
+  donne déjà aux joueurs ; une partie à MJ humain n'a pas de séance du MJ IA, sa passe finale après clôture n'écrit donc
+  rien dans les carnets (les passes de fin de scène, elles, écrivent).
 
 ## Réglages
 `MODEL_MEMORY` (sinon le modèle du narrateur), `GM_AGENTS_MEMORY_MAX_TOKENS` / `_MAX_EUR` (plafond d'un passage ; la

@@ -68,6 +68,7 @@ MESSAGES = {
     "npc.voice": "NPC improvised voice processed",
     "campaign_memory.pass": "Campaign memory pass processed",
     "campaign_memory.next_session": "Next session suggestions step failed",
+    "notebook.pass": "Automatic notebook entries processed",
     "db.migrate": "Data migration applied",
     "llm.batch_cancelled": "LLM batch cancelled at its deadline; succeeded requests are billed but not recorded",
     "llm.fallback.capped": "Claude API cap reached; the reactive fake provider answers for the rest of the launch",

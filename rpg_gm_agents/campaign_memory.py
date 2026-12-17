@@ -37,6 +37,7 @@ from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.logging_utils import in_action, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.memory import MAX_WINDOW_CHARS, MemoryContext, clean
+from rpg_gm_agents.notebook import NotebookWriter
 from rpg_gm_agents.table_dice import TableLink
 
 BATCH_CHARS = 10_000  # un appel au modèle par tranche de transcription, jamais tronquée : découpée
@@ -111,6 +112,7 @@ class CampaignMemoryService:
         self._planned: dict[str, Planned] = {}  # scénario lu une fois par session et par processus
         self.prepare = None  # async (owners, lang) -> rapport de `PreparationService.run` (lot 5)
         self._preparing: set[str] = set()
+        self.notebook = NotebookWriter(engine=engine, settings=settings, llm=llm, registry=registry)  # carnet, lot 2
 
     # ---------- état ----------
 
@@ -548,25 +550,30 @@ class CampaignMemoryService:
                            demo=is_demo(self.engine, ctx.campaign_ref))
         budget = sb.open_turn()
         counts: dict[str, int] = {}
+        notebook = None
         try:
             planned = await self.planned(ctx, scenario_ref, hub_id)
             known = await self.known(ctx)
+            notebook = await self.notebook.start(ctx, session_id, hub_id, planned, sb) if messages else None  # None : aucun PJ présent
             batches, batch, size = [], [], 0
-            for seq, line, _ in messages:
+            for seq, line, visibility in messages:
                 if batch and size + len(line) > BATCH_CHARS:
                     batches.append(batch)
                     batch, size = [], 0
-                batch.append((seq, line))
+                batch.append((seq, line, visibility))
                 size += len(line) + 1
             if batch:
                 batches.append(batch)
             for chunk in batches[:MAX_BATCHES_PER_PASS]:
-                observations = await observe(self.llm, [line for _, line in chunk], planned, known, budget,
+                observations = await observe(self.llm, [line for _, line, _ in chunk], planned, known, budget,
                                              lang=subject.lang, max_tokens=min(2500, cfg.memory_max_tokens // 4))
                 for body in records(observations, planned, scene_ref=scene_ref, lang=subject.lang):
                     entry = await self._record(ctx, origin({**body, "session_id": hub_id}, known), counts)
                     if entry is not None:
                         known.insert(0, entry)
+                if notebook is not None:  # carnet du joueur : seulement ce que les joueurs ont vu ou entendu
+                    await self.notebook.write(notebook, [line for _, line, seen in chunk if seen == "all"],
+                                              lang=subject.lang)
                 upto = chunk[-1][0]
                 self._save(session_id, upto_seq=upto)
                 report["batches"] += 1
@@ -590,6 +597,10 @@ class CampaignMemoryService:
         finally:
             # Suivie à part : jamais imputée au plafond de la séance, que l'IA de mémoire ne doit pas pouvoir épuiser.
             self._spend(session_id, budget)
+            for turn in notebook.spent if notebook is not None else ():
+                self._spend(session_id, turn)
+        for key, value in (notebook.counts.items() if notebook is not None else ()):
+            counts[f"notebook_{key}"] = value  # carnets : entrées écrites, refusées, lots en échec
         written = sum(counts.get(k, 0) for k in ("created", "updated"))
         outcome = "recorded" if written else "unchanged"
         self._save(session_id, passes=passes + 1, failures=0, last_outcome=outcome, last_error=None, counts=counts,
