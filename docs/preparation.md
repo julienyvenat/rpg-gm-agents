@@ -170,3 +170,26 @@ le codex de la campagne : le butin improvisé y est écrit par la table. Si la t
 butin est donné quand même, sans trace codex (`traced: false`) : le tour n'est jamais bloqué. La consigne du narrateur lui demande de déclencher le contenu préparé plutôt que de le
 réinventer, et de ramener les joueurs quand `return_to_scenario` est présent. Le faux fournisseur réactif le fait :
 il appelle `return_to_scenario` une fois, puis narre l'événement du retour.
+
+### Tables aléatoires (CDC Tables aléatoires, lot 2 : TA-6, TA-7, TA-8)
+
+Code : `rpg_gm_agents/random_tables.py`. Tests : `tests/test_random_tables.py`. Le hasard vient toujours de rpg-rules
+(action `roll_table` de `resolve_action`) ; tables et tirages sont « MJ seul ».
+
+| Outil (narrateur, en partie) | Appels | Rôle |
+|---|---|---|
+| `list_random_tables` | codex `list_random_tables` (vue MJ), rules `list_random_tables` | tables de l'univers (`random-table/…`) et de base (`rules:random_table/…`) |
+| `roll_random_table` | codex `get_random_table_rules_context` (vue MJ), characters `get_character` (niveau du groupe), rules `resolve_action`, table `roll` (visibilité MJ) | hors scénario : nom d'un PNJ improvisé, rencontre en route (TA-6) |
+
+- Chaque dé demandé par rpg-rules est lancé par la table en visibilité MJ (journal de la partie) ; l'opération dérive du
+  tour et de la demande : un tour relancé relit le même dé. Le résultat ne va qu'au modèle et au journal MJ du MJ IA
+  (mémoire `gm`) ; une consultation du MJ humain ne tire rien (`random_table_not_allowed`).
+- Un tirage n'écrit rien dans l'univers : ce que le MJ IA garde, il l'enregistre avec `improvise_element` ou
+  `improvise_loot` (PS-13). Un tirage non utilisé n'est jamais réintégré.
+- Table vide ou entièrement écartée par le niveau du groupe, ou groupe sans fiche lisible : rpg-rules renvoie au MJ
+  (`table_empty`, `table_filtered`, `insufficient_context`), rien n'est tiré, le modèle est prévenu.
+- Préparation (TA-7) : chaque butin préparé reçoit un objet tiré dans la table de base `random_table/treasure`, au niveau
+  conseillé par les créatures de la rencontre (de la scène pour le butin d'un lieu : plus grand facteur de puissance,
+  arrondi au supérieur). La graine dérive de la clé et de l'empreinte du butin : mêmes entrées, même tirage. Le créateur
+  corrige le butin dans le Studio ; un butin corrigé n'est plus touché. Sans rpg-rules ou sans niveau lisible, le butin
+  reste celui du modèle (`preparer.treasure` au journal du service).
