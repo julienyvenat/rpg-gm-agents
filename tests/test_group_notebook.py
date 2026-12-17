@@ -5,7 +5,7 @@ import json
 from rpg_gm_agents.agents.narrator import NarrationRequest, Narrator
 from rpg_gm_agents.errors import UpstreamUnavailable
 from rpg_gm_agents.mcp_clients.backend import CallableBackend, ToolResult
-from rpg_gm_agents.mcp_clients.registry import CATALOG, LLM_ROLES, MAX_RESULT_CHARS
+from rpg_gm_agents.mcp_clients.registry import CATALOG, ENGINE, LLM_ROLES, MAX_RESULT_CHARS
 from tests.support.world import calls
 from tests.test_memory_narrator import narrator_setup
 
@@ -122,4 +122,6 @@ def test_service_error_result_does_not_break_the_turn():
 def test_only_the_narrator_reads_the_group_notebook_and_no_write_tool_exists():
     owners = {r for t in CATALOG if t.name == "read_group_notebook" for r in t.roles}
     assert owners == {"narrator"} and owners <= set(LLM_ROLES)
-    assert not [t.name for t in CATALOG if "notebook" in t.name and t.name != "read_group_notebook"]
+    # Seul le code écrit les entrées automatiques du lot 2 (`record_notebook_entry`) : aucune IA n'écrit au carnet.
+    assert not [t.name for t in CATALOG
+                if "notebook" in t.name and t.name != "read_group_notebook" and set(t.roles) != {ENGINE}]
