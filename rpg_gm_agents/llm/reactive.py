@@ -414,6 +414,35 @@ def memory_observations(request: LLMRequest) -> dict[str, Any]:
     return {"observations": out[:40]}
 
 
+def notebook_observations(request: LLMRequest) -> dict[str, Any]:
+    """Relevé factice du carnet du joueur : PNJ et lieux révélés cités dans la transcription, par leur nom révélé, sinon
+    par leur première description ; reprend l'entrée déjà notée de même titre. Déterministe."""
+    last = _last_user(request)
+    blocks: dict[str, Any] = {}
+    for name, raw in re.findall(r"<(revealed|known)>(.*?)</\1>", last, re.S):
+        try:
+            blocks[name] = json.loads(raw)
+        except ValueError:
+            blocks[name] = None
+    found = TRANSCRIPT.search(last)
+    text = (found.group(1) if found else "").casefold()
+    fr = "in French" in next((m.content or "" for m in request.messages if m.role == "user"), "")
+    known = [k for k in blocks.get("known") or [] if isinstance(k, dict)]
+    out: list[dict[str, Any]] = []
+    for entity in blocks.get("revealed") or []:
+        if not isinstance(entity, dict):
+            continue
+        details = [d for d in entity.get("details") or [] if isinstance(d, str)]
+        title = entity.get("name") if isinstance(entity.get("name"), str) else (details[0] if details else None)
+        if not title or not _mentioned(title, text):
+            continue
+        noted = next((k["handle"] for k in known if k.get("kind") == entity.get("kind")
+                      and (k.get("title") == title or any(k.get("title") == d for d in details))), None)
+        out.append({"kind": entity.get("kind"), "revealed": entity.get("handle"), "known": noted, "title": title,
+                    "text": "Rencontré pendant la séance." if fr else "Met during the session."})
+    return {"observations": out[:30]}
+
+
 def session_recap(request: LLMRequest, *, player: bool) -> dict[str, Any]:
     """Résumé factice de fin de séance : reprend la transcription reçue (narration d'abord), donc ne contient que ce que
     la requête contient ; le résumé joueurs est préfixé et court. Déterministe."""
@@ -500,6 +529,7 @@ class ReactiveFakeProvider:
     - IA de mémoire de campagne (`MemoryObservations`) : lieux, PNJ, pistes et promesses, voir `memory_observations` ;
       résumés de fin de séance (`GMSessionSummary`, `PlayerRecap`) : reprise de la transcription reçue, voir `session_recap` ;
       suggestions entre séances (`NextSessionIdeas`) : une proposition par élément reçu, voir `next_session_ideas` ;
+    - carnet du joueur (`NotebookObservations`) : PNJ et lieux révélés cités, voir `notebook_observations` ;
     - autre schéma : instance minimale valide ; ni outils ni schéma (résumés…) : texte court non vide.
     Déterministe : seule la rotation des narrations dépend d'un compteur. `requests` garde les requêtes reçues.
     """
@@ -562,6 +592,8 @@ class ReactiveFakeProvider:
             return npc_identity(request, title)
         if title == "MemoryObservations":
             return memory_observations(request)
+        if title == "NotebookObservations":
+            return notebook_observations(request)
         if title in ("GMSessionSummary", "PlayerRecap"):
             return session_recap(request, player=title == "PlayerRecap")
         if title == "NextSessionIdeas":

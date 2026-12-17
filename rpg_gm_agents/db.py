@@ -148,6 +148,21 @@ class MemorySummary(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class NotebookAutoEntry(SQLModel, table=True):
+    """Entrée automatique déjà écrite dans le carnet d'un personnage (carnet du joueur, lot 2) : un appel seulement quand
+    ce que le personnage sait change ; sert aussi au modèle pour reprendre la même entrée (nom révélé, faits appris)."""
+    __tablename__ = "notebook_auto_entry"
+    __table_args__ = (UniqueConstraint("campaign_ref", "character_id", "codex_ref"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    campaign_ref: str = Field(index=True)
+    character_id: str  # UUID nu du personnage (rpg-characters)
+    codex_ref: str
+    kind: str
+    title: str
+    content: str = ""
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class UndoPoint(SQLModel, table=True):
     """Seul tour annulable d'une séance (garde-fous GF-14, GF-15) : ses messages, à partir de `from_seq`, restent hors du
     résumé glissant et de la mémoire de campagne tant qu'un autre tour ne l'a pas suivi."""

@@ -33,6 +33,7 @@ rpg_gm_agents/db.py:0: error: Unexpected keyword argument "table" for "__init_su
 rpg_gm_agents/db.py:0: error: Unexpected keyword argument "table" for "__init_subclass__" of "object"  [call-arg]
 rpg_gm_agents/db.py:0: error: Unexpected keyword argument "table" for "__init_subclass__" of "object"  [call-arg]
 rpg_gm_agents/db.py:0: error: Unexpected keyword argument "table" for "__init_subclass__" of "object"  [call-arg]
+rpg_gm_agents/db.py:0: error: Unexpected keyword argument "table" for "__init_subclass__" of "object"  [call-arg]
 rpg_gm_agents/level_up_suggestions.py:0: error: Unsupported operand types for >= ("int" and "None")  [operator]
 rpg_gm_agents/level_up_suggestions.py:0: note: Left operand is of type "int | None"
 rpg_gm_agents/level_up_suggestions.py:0: error: Unsupported operand types for <= ("int" and "None")  [operator]
