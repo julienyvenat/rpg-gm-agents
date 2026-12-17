@@ -134,6 +134,8 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     register_scene_tools(registry, scenes)
     from rpg_gm_agents.table_loot import register_loot_tools
     register_loot_tools(registry, scenes)  # butin, lot 2 : distribuer le butin préparé ou improvisé (BU-8, BU-9)
+    from rpg_gm_agents.random_tables import register_random_table_tools
+    register_random_table_tools(registry, table, memory)  # tables aléatoires, lot 2 : tirer hors scénario (TA-6)
     from rpg_gm_agents.npc_voice import NpcVoice, register_npc_tools
     register_npc_tools(registry, NpcVoice(registry, scenes, table, settings))  # PNJ en session (identité des PNJ, lot 5)
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
