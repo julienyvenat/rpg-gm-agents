@@ -64,7 +64,13 @@ Code : `rpg_gm_agents/notebook.py`, `rpg_gm_agents/agents/notebook_keeper.py`. T
   dans la même entrée (« le marchand balafré » → « Tobias »).
 - Pas de doublon : table `notebook_auto_entry` (campagne, personnage, référence) ; une entrée inchangée n'est pas
   renvoyée. Conséquence voulue : une entrée supprimée par le joueur ne revient que si ce que le personnage sait change.
-- Un échec (modèle, budget, service) n'arrête jamais le relevé de la mémoire ; la dépense est suivie avec celle du relevé.
+- Un appel au modèle par carnet différent : les personnages aux entrées identiques en partagent un ; ce qu'un personnage
+  a appris (séance où un autre était absent) n'est jamais montré pour le carnet d'un autre.
+- Un échec (modèle, budget, service, base) n'arrête jamais le relevé de la mémoire : compté dans l'état du relevé
+  (`notebook_written`, `notebook_rejected`, `notebook_failed`). Le carnet puise dans le budget du passage, jamais en plus.
+- Limites connues : la référence d'un PNJ révélé sans son nom (`codex:npc/<slug>`) est celle que la projection du codex
+  donne déjà aux joueurs ; une partie à MJ humain n'a pas de séance du MJ IA, sa passe finale après clôture n'écrit donc
+  rien dans les carnets (les passes de fin de scène, elles, écrivent).
 
 ## Réglages
 `MODEL_MEMORY` (sinon le modèle du narrateur), `GM_AGENTS_MEMORY_MAX_TOKENS` / `_MAX_EUR` (plafond d'un passage ; la

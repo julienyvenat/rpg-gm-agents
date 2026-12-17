@@ -13,6 +13,7 @@ description (« le marchand balafré » → « Hugo »).
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -27,6 +28,7 @@ ROLE = "memory"  # même modèle et même budget que l'IA de mémoire de campagn
 KINDS = ("npc", "place", "quest", "item")
 CODEX_TYPE = {"npc": "npc", "place": "location"}  # entités du codex qu'une entrée peut désigner
 MAX_OBSERVATIONS = 30
+REF = re.compile(r"^codex:[a-z_]+/[a-z0-9]+(?:[-_][a-z0-9]+)*$")  # `codex_ref` du carnet (rpg-characters)
 MAX_KNOWN = 80
 MAX_TITLE = 200
 MAX_TEXT = 1500
@@ -126,6 +128,9 @@ def entries(observations: list[NotebookObservation], revealed: list[Revealed], k
             previous = None
         if previous is None and entity is not None:
             previous = next((k for k in known if k["codex_ref"] == entity.ref), None)
+        if previous is None:  # nom révélé hors du scénario : l'entrée notée par sa description, pas une seconde
+            seen = {t.casefold() for t in (obs.title, *(entity.details if entity is not None else ())) if t}
+            previous = next((k for k in known if k["kind"] == obs.kind and k["title"].casefold() in seen), None)
         if previous is not None:
             ref = previous["codex_ref"]
             entity = entity or next((r for r in revealed if r.ref == ref), None)
@@ -139,6 +144,6 @@ def entries(observations: list[NotebookObservation], revealed: list[Revealed], k
         title = (entity.name if entity is not None and entity.name else obs.title).strip()[:MAX_TITLE]
         lines = [*(entity.details[:1] if entity is not None else []), obs.text.strip()]
         content = "\n".join(dict.fromkeys(line for line in lines if line))[:4000]
-        if title:
+        if title and REF.match(ref) and len(ref) <= 200:
             out[ref] = {"kind": obs.kind, "codex_ref": ref, "title": title, "content": content}
     return list(out.values())

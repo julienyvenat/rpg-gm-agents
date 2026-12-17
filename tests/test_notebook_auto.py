@@ -3,9 +3,12 @@ seulement ce que le personnage sait. Faux hub (participants présents), faux cod
 rpg-characters qui garde les appels `record_notebook_entry`."""
 import copy
 
+from sqlmodel import Session
+
 from rpg_gm_agents.agents import notebook_keeper
+from rpg_gm_agents.db import NotebookAutoEntry
 from rpg_gm_agents.mcp_clients.backend import CallableBackend, ToolResult
-from tests.test_campaign_memory_keeper import env, headers, link, play
+from tests.test_campaign_memory_keeper import CAMP, env, headers, link, play
 
 SECRET = "Le forgeron cache le sceau du culte sous son enclume"
 
@@ -156,3 +159,35 @@ def test_the_model_never_chooses_a_reference():
     assert [o["codex_ref"] for o in out] == ["codex:noted_place/forge", "codex:noted_npc/npc-x",
                                              "codex:noted_npc/le-vieil-homme"]
     assert out[-1]["title"] == "Brann" and out[-1]["content"] == "forgeron du village\nIl boite."
+
+
+def test_what_one_character_learned_never_reaches_another_one(tmp_path):
+    e = notebook_env(tmp_path, revealed={"npc/maelle": MAELLE}, present="pc pc2")
+    sid = play(e, ["Je salue Maëlle."])
+    with Session(e.services.engine) as db:  # Elarion, seul lors d'une séance précédente, a appris un fait
+        db.add(NotebookAutoEntry(campaign_ref=CAMP, character_id=e.pc, codex_ref="codex:npc/maelle", kind="npc",
+                                 title="Maëlle", content="Elle cache une dague sous sa cape."))
+        db.commit()
+    link(e, sid)
+    scene_end(e, sid)
+    borin = [n for n in e.notebook if n["ident"] == e.pc2]
+    assert borin and "dague" not in str(borin)
+    asked = [" ".join(m.content or "" for m in r.messages) for r in notebook_requests(e)]
+    assert len(asked) == 2 and sum("dague" in a for a in asked) == 1  # un appel par carnet différent
+
+
+def test_a_notebook_failure_never_stops_the_campaign_memory(tmp_path):
+    e = notebook_env(tmp_path, revealed={"npc/maelle": MAELLE})
+    registry = e.services.registry
+    chars = registry._backends["characters"]
+
+    def broken(tool, args, token):
+        if tool == "record_notebook_entry":
+            raise RuntimeError("boom")
+        return chars.handler(tool, args, token)
+    registry._backends["characters"] = CallableBackend(broken)
+    sid = play(e, ["Je débarque sur le quai et je salue Maëlle, merci pour la traversée."])
+    link(e, sid)
+    scene_end(e, sid)
+    status = e.services.campaign_memory.status(sid)
+    assert e.hub.by_kind("npc") and status["upto_seq"] > 0 and status["counts"]["notebook_failed"] == 1

@@ -554,7 +554,7 @@ class CampaignMemoryService:
         try:
             planned = await self.planned(ctx, scenario_ref, hub_id)
             known = await self.known(ctx)
-            notebook = await self.notebook.start(ctx, session_id, hub_id, planned) if messages else None  # None : aucun PJ présent
+            notebook = await self.notebook.start(ctx, session_id, hub_id, planned, sb) if messages else None  # None : aucun PJ présent
             batches, batch, size = [], [], 0
             for seq, line, visibility in messages:
                 if batch and size + len(line) > BATCH_CHARS:
@@ -599,8 +599,8 @@ class CampaignMemoryService:
             self._spend(session_id, budget)
             for turn in notebook.spent if notebook is not None else ():
                 self._spend(session_id, turn)
-        if notebook is not None and notebook.counts.get("written"):
-            counts["notebook"] = notebook.counts["written"]  # entrées écrites dans les carnets
+        for key, value in (notebook.counts.items() if notebook is not None else ()):
+            counts[f"notebook_{key}"] = value  # carnets : entrées écrites, refusées, lots en échec
         written = sum(counts.get(k, 0) for k in ("created", "updated"))
         outcome = "recorded" if written else "unchanged"
         self._save(session_id, passes=passes + 1, failures=0, last_outcome=outcome, last_error=None, counts=counts,

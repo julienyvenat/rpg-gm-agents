@@ -14,17 +14,17 @@ Robustesse : un échec (modèle, budget, service) n'arrête jamais le relevé de
 """
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from rpg_gm_agents.agents import notebook_keeper
 from rpg_gm_agents.agents.memory_keeper import Planned
-from rpg_gm_agents.config import Limits
 from rpg_gm_agents.db import GameSession, NotebookAutoEntry, utcnow
-from rpg_gm_agents.demo import is_demo
 from rpg_gm_agents.errors import GMError
 from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.logging_utils import log_event
@@ -93,57 +93,65 @@ class NotebookWriter:
                     out.append(notebook_keeper.revealed_from(f"codex:{item['id']}", kind, data))
         return out
 
-    async def start(self, ctx: CallContext, session_id: str, hub_id: str, planned: Planned) -> NotebookPass | None:
-        """Prépare le passage ; None quand personne n'est présent ou que le hub ne répond pas (rien à écrire)."""
+    async def start(self, ctx: CallContext, session_id: str, hub_id: str, planned: Planned,
+                    budget: SessionBudget) -> NotebookPass | None:
+        """Prépare le passage ; None quand personne n'est présent ou que le hub ne répond pas (rien à écrire).
+
+        `budget` : celui du passage de la mémoire, jamais un plafond de plus."""
         try:
             present = await self.present(ctx, session_id, hub_id)
             if not present:
                 return None
             revealed = await self.revealed(ctx, planned)
-        except GMError as exc:
-            log_event("notebook.pass", reason="start_failed", session_id=session_id, code=exc.reason or exc.code)
+        except Exception as exc:  # noqa: BLE001 - le carnet n'arrête jamais le relevé de la mémoire
+            log_event("notebook.pass", reason="start_failed", session_id=session_id, code=_code(exc))
             return None
-        cfg = self.settings
-        budget = SessionBudget(Limits(cfg.memory_max_tokens, cfg.memory_max_tokens, cfg.memory_max_eur, cfg.memory_max_eur),
-                               demo=is_demo(self.engine, ctx.campaign_ref))
         return NotebookPass(ctx=replace(ctx, character_ids=frozenset(present)), session_id=session_id, present=present,
                             revealed=revealed, budget=budget)
 
-    def known(self, campaign_ref: str, characters: list[str]) -> list[dict[str, str]]:
-        """Entrées déjà écrites pour ces personnages (la plus récente par référence), pour reprendre la même entrée."""
+    def known(self, campaign_ref: str, character: str) -> list[dict[str, str]]:
+        """Entrées déjà écrites dans le carnet de ce personnage, pour reprendre la même entrée (jamais celles d'un autre :
+        ce qu'un autre personnage a appris n'est pas su de celui-ci)."""
         with Session(self.engine) as db:
             rows = db.exec(select(NotebookAutoEntry).where(NotebookAutoEntry.campaign_ref == campaign_ref,
-                                                           col(NotebookAutoEntry.character_id).in_(characters))
-                           .order_by(col(NotebookAutoEntry.updated_at).desc())).all()
-        out: dict[str, dict[str, str]] = {}
-        for row in rows:
-            out.setdefault(row.codex_ref, {"kind": row.kind, "codex_ref": row.codex_ref, "title": row.title,
-                                           "content": row.content})
-        return list(out.values())
+                                                           NotebookAutoEntry.character_id == character)
+                           .order_by(col(NotebookAutoEntry.updated_at).desc(), col(NotebookAutoEntry.codex_ref))).all()
+        return [{"kind": r.kind, "codex_ref": r.codex_ref, "title": r.title, "content": r.content} for r in rows]
 
     async def write(self, run: NotebookPass, public_lines: list[str], *, lang: str) -> None:
-        """Relève un lot (partie publique seulement) et écrit ce qui a changé chez chaque personnage présent."""
+        """Relève un lot (partie publique seulement) et écrit ce qui a changé chez chaque personnage présent.
+
+        Un appel au modèle par carnet différent : des personnages aux entrées identiques (cas courant, même groupe) en
+        partagent un ; un personnage qui en sait plus ne prête jamais ce qu'il sait à un autre."""
         if not public_lines:
             return
         campaign = run.ctx.campaign_ref or ""
         try:
-            known = self.known(campaign, run.present)
-            turn = run.budget.open_turn()
-            run.spent.append(turn)
-            observations = await notebook_keeper.observe(self.llm, public_lines, run.revealed, known, turn, lang=lang,
-                                                         max_tokens=min(2000, self.settings.memory_max_tokens // 4))
-            for body in notebook_keeper.entries(observations, run.revealed, known):
-                for character in run.present:
-                    await self._record(run, campaign, character, body)
-        except GMError as exc:
-            log_event("notebook.pass", reason="failed", session_id=run.session_id, code=exc.reason or exc.code)
+            groups: dict[str, tuple[list[dict[str, str]], list[str]]] = {}
+            for character in run.present:
+                known = self.known(campaign, character)
+                groups.setdefault(json.dumps(known, sort_keys=True), (known, []))[1].append(character)
+            for known, characters in groups.values():
+                turn = run.budget.open_turn()
+                run.spent.append(turn)
+                observations = await notebook_keeper.observe(self.llm, public_lines, run.revealed, known, turn,
+                                                             lang=lang,
+                                                             max_tokens=min(2000, self.settings.memory_max_tokens // 4))
+                for body in notebook_keeper.entries(observations, run.revealed, known):
+                    for character in characters:
+                        await self._record(run, campaign, character, body)
+        except Exception as exc:  # noqa: BLE001 - le carnet n'arrête jamais le relevé de la mémoire
+            log_event("notebook.pass", reason="failed", session_id=run.session_id, code=_code(exc))
             run.counts["failed"] = run.counts.get("failed", 0) + 1
+
+    def _row(self, db: Session, campaign: str, character: str, ref: str) -> NotebookAutoEntry | None:
+        return db.exec(select(NotebookAutoEntry).where(NotebookAutoEntry.campaign_ref == campaign,
+                                                       NotebookAutoEntry.character_id == character,
+                                                       NotebookAutoEntry.codex_ref == ref)).first()
 
     async def _record(self, run: NotebookPass, campaign: str, character: str, body: dict[str, str]) -> None:
         with Session(self.engine) as db:
-            row = db.exec(select(NotebookAutoEntry).where(NotebookAutoEntry.campaign_ref == campaign,
-                                                          NotebookAutoEntry.character_id == character,
-                                                          NotebookAutoEntry.codex_ref == body["codex_ref"])).first()
+            row = self._row(db, campaign, character, body["codex_ref"])
         if row is not None and (row.kind, row.title, row.content) == (body["kind"], body["title"], body["content"]):
             return  # rien de nouveau : pas d'appel (une entrée supprimée par le joueur ne revient pas à chaque lot)
         res = await self.registry.call(ENGINE, "record_notebook_entry", {"ident": character, **body}, run.ctx)
@@ -151,13 +159,20 @@ class NotebookWriter:
             run.counts["rejected"] = run.counts.get("rejected", 0) + 1  # les autres personnages continuent
             log_event("notebook.pass", reason="rejected", session_id=run.session_id, code=res.error_code)
             return
-        with Session(self.engine) as db:
-            row = db.exec(select(NotebookAutoEntry).where(NotebookAutoEntry.campaign_ref == campaign,
-                                                          NotebookAutoEntry.character_id == character,
-                                                          NotebookAutoEntry.codex_ref == body["codex_ref"])).first()
-            row = row or NotebookAutoEntry(campaign_ref=campaign, character_id=character, codex_ref=body["codex_ref"],
-                                           kind=body["kind"], title=body["title"])
-            row.kind, row.title, row.content, row.updated_at = body["kind"], body["title"], body["content"], utcnow()
-            db.add(row)
-            db.commit()
+        for _ in range(2):  # un autre processus a pu écrire la même ligne entre-temps : relire, puis mettre à jour
+            try:
+                with Session(self.engine) as db:
+                    row = self._row(db, campaign, character, body["codex_ref"]) or NotebookAutoEntry(
+                        campaign_ref=campaign, character_id=character, codex_ref=body["codex_ref"], kind=body["kind"],
+                        title=body["title"])
+                    row.kind, row.title, row.content, row.updated_at = body["kind"], body["title"], body["content"], utcnow()
+                    db.add(row)
+                    db.commit()
+                break
+            except IntegrityError:
+                continue
         run.counts["written"] = run.counts.get("written", 0) + 1
+
+
+def _code(exc: Exception) -> str:
+    return (exc.reason or exc.code) if isinstance(exc, GMError) else type(exc).__name__
