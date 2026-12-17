@@ -179,17 +179,22 @@ Code : `rpg_gm_agents/random_tables.py`. Tests : `tests/test_random_tables.py`. 
 | Outil (narrateur, en partie) | Appels | Rôle |
 |---|---|---|
 | `list_random_tables` | codex `list_random_tables` (vue MJ), rules `list_random_tables` | tables de l'univers (`random-table/…`) et de base (`rules:random_table/…`) |
-| `roll_random_table` | codex `get_random_table_rules_context` (vue MJ), characters `get_character` (niveau du groupe), rules `resolve_action`, table `roll` (visibilité MJ) | hors scénario : nom d'un PNJ improvisé, rencontre en route (TA-6) |
+| `roll_random_table` | codex `get_random_table_rules_context` (vue MJ), characters `get_character` (niveau du groupe), hub `get_table_limits` (lignes des joueurs, en cache), rules `resolve_action`, table `roll` (visibilité MJ) | hors scénario : nom d'un PNJ improvisé, rencontre en route (TA-6) |
 
 - Chaque dé demandé par rpg-rules est lancé par la table en visibilité MJ (journal de la partie) ; l'opération dérive du
   tour et de la demande : un tour relancé relit le même dé. Le résultat ne va qu'au modèle et au journal MJ du MJ IA
   (mémoire `gm`) ; une consultation du MJ humain ne tire rien (`random_table_not_allowed`).
 - Un tirage n'écrit rien dans l'univers : ce que le MJ IA garde, il l'enregistre avec `improvise_element` ou
   `improvise_loot` (PS-13). Un tirage non utilisé n'est jamais réintégré.
-- Table vide ou entièrement écartée par le niveau du groupe, ou groupe sans fiche lisible : rpg-rules renvoie au MJ
-  (`table_empty`, `table_filtered`, `insufficient_context`), rien n'est tiré, le modèle est prévenu.
+- Lot 4 (TA-9) : les thèmes sur la ligne d'un joueur et ceux que le créateur a retirés du scénario (ids seuls, ni voile,
+  ni texte libre, ni nom) partent à rpg-rules dans `action.lines` ; il écarte avant le tirage les lignes marquées d'un de
+  ces thèmes, renvois compris. Le tour les relit avec le scénario (`ctx.table_lines`) ; limites illisibles : rien n'est
+  tiré (`limits_unavailable`).
+- Table vide ou entièrement écartée par le niveau du groupe ou les lignes des joueurs, ou groupe sans fiche lisible :
+  rpg-rules renvoie au MJ (`table_empty`, `table_filtered`, `insufficient_context`), rien n'est tiré, le modèle est prévenu.
 - Préparation (TA-7) : chaque butin préparé reçoit un objet tiré dans la table de base `random_table/treasure`, au niveau
   conseillé par les créatures de la rencontre (de la scène pour le butin d'un lieu : plus grand facteur de puissance,
   arrondi au supérieur). La graine dérive de la clé et de l'empreinte du butin : mêmes entrées, même tirage. Le créateur
-  corrige le butin dans le Studio ; un butin corrigé n'est plus touché. Sans rpg-rules ou sans niveau lisible, le butin
+  corrige le butin dans le Studio ; un butin corrigé n'est plus touché. Avant toute table, pas de ligne de joueur : seuls
+  les thèmes retirés du scénario sont écartés (`lines`). Sans rpg-rules ou sans niveau lisible, le butin
   reste celui du modèle (`preparer.treasure` au journal du service).

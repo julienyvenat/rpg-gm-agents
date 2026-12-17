@@ -204,3 +204,14 @@ def test_launch_check_route_answers_unavailable_when_the_hub_is_down(tmp_path):
     gm = {"Authorization": "Bearer " + env.token("mj", scope=("gm-agents:launch_check",), campaigns={CAMPAIGN: "gm"})}
     response = env.client.post(path, json={"scenario_ref": "scenario/phare"}, headers=gm)
     assert response.status_code == 200 and response.json() == {"status": "unavailable", "warnings": [], "free_text": "unchecked"}
+
+
+def test_random_table_lines_are_the_players_lines_and_the_themes_removed_from_the_scenario():
+    """Tables aléatoires, lot 4 (TA-9) : thèmes seuls (ni voile, ni texte libre, ni nom) ; illisibles → None."""
+    registry, _ = services()
+    safety = TableSafety(registry, llm([])[0])
+    assert asyncio.run(safety.lines(CTX, "scenario/phare")) == ["torture", "confinement"]
+    assert asyncio.run(safety.lines(CTX, None)) == ["torture"]
+    assert asyncio.run(safety.lines(CallContext(view="gm", session_id="s1"), None)) == []  # sans campagne, sans joueur
+    registry, _ = services(limits=RuntimeError("hub down"))
+    assert asyncio.run(TableSafety(registry, llm([])[0]).lines(CTX, "scenario/phare")) is None

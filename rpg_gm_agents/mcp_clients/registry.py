@@ -162,6 +162,8 @@ class CallContext:
     hidden_rolls: list[str] = field(default_factory=list, repr=False)
     # Tirages de tables aléatoires de ce tour (empreinte de la demande) : un tour relancé relit les mêmes dés.
     random_table_rolls: list[str] = field(default_factory=list, repr=False)
+    # Thèmes écartés des tables aléatoires (lignes des joueurs, thèmes retirés du scénario), relus par le tour ; None : à lire.
+    table_lines: list[str] | None = field(default=None, repr=False)
 
     @property
     def campaign_slug(self) -> str | None:

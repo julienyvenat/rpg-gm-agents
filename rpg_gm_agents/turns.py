@@ -96,6 +96,7 @@ class TurnService:
         self.media = media  # MediaDirector | None : jamais attendu par le tour
         self.hidden = hidden  # HiddenRollTable | None : issues des jets cachés du MJ IA à narrer (IA-3)
         self.campaign_memory = None  # CampaignMemoryService | None : relevé par lots de la mémoire de campagne
+        self.safety: Any = None  # TableSafety | None : limites de la table (garde-fous GF-4, tables aléatoires TA-9)
         self.table: Any = None  # TableDice : décision du MJ IA sur une exception de portée (mesure des distances, MD-14)
         self.anticipation: Any = None  # Anticipation | None : ce qui arrive bientôt, préparé après les tours (accès rapide, lot 5)
         self.budgets = budgets or SessionBudgets()
@@ -569,6 +570,7 @@ class TurnService:
             nreq.scenario, scenario_id, overview = await self._scenario(req)
             if getattr(self, "safety", None) is not None:
                 nreq.limits = await self.safety.block(ctx, scenario_id)
+                ctx.table_lines = await self.safety.lines(ctx, scenario_id)  # tables aléatoires, lot 4 (TA-9)
             nreq.steer = (guard.x_card(self.engine, req.session_id) if req.x_card else
                           guard.x_card_notes(self.engine, req.session_id))
             reviewer = getattr(self, "reviewer", None) if ctx.view == "player" else None
@@ -644,6 +646,7 @@ class TurnService:
         nreq.scenario, scenario_id, _ = await self._scenario(req)
         if getattr(self, "safety", None) is not None:
             nreq.limits = await self.safety.block(ctx, scenario_id)
+            ctx.table_lines = await self.safety.lines(ctx, scenario_id)  # tables aléatoires, lot 4 (TA-9)
         nreq.steer = "\n\n".join(part for part in (guard.correction_block(target.text, req.text),
                                                     guard.x_card_notes(self.engine, req.session_id)) if part)
         narration = await self.narrator.narrate(nreq, ctx, budget)

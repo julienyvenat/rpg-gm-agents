@@ -134,8 +134,10 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     register_scene_tools(registry, scenes)
     from rpg_gm_agents.table_loot import register_loot_tools
     register_loot_tools(registry, scenes)  # butin, lot 2 : distribuer le butin préparé ou improvisé (BU-8, BU-9)
+    from rpg_gm_agents.safety import TableSafety
+    safety = TableSafety(registry, llm)  # limites de la table : narrateur (garde-fous GF-4) et tables aléatoires (TA-9)
     from rpg_gm_agents.random_tables import register_random_table_tools
-    register_random_table_tools(registry, table, memory)  # tables aléatoires, lot 2 : tirer hors scénario (TA-6)
+    register_random_table_tools(registry, table, memory, safety)  # tables aléatoires, lots 2 et 4 : tirer hors scénario
     from rpg_gm_agents.npc_voice import NpcVoice, register_npc_tools
     register_npc_tools(registry, NpcVoice(registry, scenes, table, settings))  # PNJ en session (identité des PNJ, lot 5)
     turns = TurnService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
@@ -143,8 +145,7 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
                         combat=TableCombat(table), hidden=hidden)
     turns.scenes = scenes
     turns.table = table  # « Demander au MJ » : la décision du MJ IA va à la table (mesure des distances, MD-14)
-    from rpg_gm_agents.safety import TableSafety
-    turns.safety = TableSafety(registry, llm)  # limites de la table dans le contexte du narrateur (garde-fous GF-4)
+    turns.safety = safety
     from rpg_gm_agents.campaign_memory import CampaignMemoryService
     campaign_memory = CampaignMemoryService(engine=engine, settings=settings, llm=llm, registry=registry, memory=memory,
                                             membership=membership)
