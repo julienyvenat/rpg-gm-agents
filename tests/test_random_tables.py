@@ -1,6 +1,6 @@
 """Tables aléatoires, lot 2 (CDC « Tables aléatoires » v1.0 : TA-6, TA-7, TA-8 ; §13) : le MJ IA tire hors scénario,
 la préparation tire le butin. rpg-rules et le codex sont simulés au contrat de leurs PR du lot 0 (action `roll_table`,
-`get_random_table_rules_context`) ; `test_random_tables_real.py` rejoue le tirage avec le vrai moteur."""
+`get_random_table_rules_context`), formes vérifiées contre le vrai moteur (PR #74)."""
 import asyncio
 import copy
 import hashlib
@@ -277,8 +277,8 @@ def test_the_preparation_fills_a_chest_from_the_treasure_table_of_the_encounter_
     report = run(svc)
     scene = codex.scene_elements()
     ambush, place = scene[('loot', 'encounter/ambush')], scene[('loot', 'location/dock')]
-    potion = {'ref': 'rules:magic_item/potion-of-healing', 'name': {'fr': 'Potion de soins'}, 'quantity': 1,
-              'identified': False}
+    potion = {'ref': 'rules:magic_item/potion-of-healing', 'name': {'fr': 'Objet magique inconnu'}, 'quantity': 1,
+              'identified': False, 'properties': {'true_name': 'Potion de soins'}}
     assert ambush['data']['items'][-1] == potion and ambush['data']['items'][0]['name'] == {'fr': 'Dague ébréchée'}
     assert place['data']['items'][-1] == potion  # le lieu : niveau des rencontres de la scène
     action = rules.requests[0]['request']['action']
@@ -303,3 +303,55 @@ def test_a_stronger_encounter_draws_in_its_level_band_and_without_rules_the_loot
     assert report['counts'] == {'prepared': 2}
     items = codex.scene_elements()[('loot', 'encounter/ambush')]['data']['items']
     assert not any('ref' in item and item['ref'].startswith('rules:magic_item/') for item in items)
+
+
+class OfflineTable:
+    """Évaluation hors ligne (dev, faux fournisseur) : la table rend le lanceur synchrone du MJ IA."""
+
+    def __init__(self):
+        self.rollers = []
+
+    def roller(self, session_id, seed, seq, turn_id, visibility, lang):
+        from rpg_gm_agents.dice import DiceRoller
+        self.rollers.append(DiceRoller(seed, seq))
+        return self.rollers[-1]
+
+
+def test_offline_evaluation_rolls_with_the_synchronous_dice_and_the_turn_authority_is_checked():
+    world, rules, codex, backend, memory, ctx = random_world()
+    offline = OfflineTable()
+    register_random_table_tools(world.registry, offline, memory)
+    drawn = call(world, 'roll_random_table', {'table': 'random-table/noms-nordiques'}, ctx)
+    assert drawn.ok and drawn.data['drawn'] and drawn.data['result']['label'] in {'Hrolf', 'Sigrun', 'Eydis'}
+    # Un tour qui a perdu la main (bail repris) ne lance aucun dé à la table.
+    register_random_table_tools(world.registry, table_with_backend(backend), memory)
+    lost = CallContext(**{**ctx.__dict__, 'random_table_rolls': []})
+
+    async def revoked():
+        raise GMError('Turn superseded', reason='turn_superseded')
+    lost.authorize = revoked
+    with pytest.raises(GMError):
+        call(world, 'roll_random_table', {'table': 'random-table/noms-nordiques'}, lost)
+    assert backend.sent('roll') == []
+
+
+def table_with_backend(backend):
+    table, _ = linked(backend)
+    return table
+
+
+def test_a_drawn_magic_item_keeps_its_true_name_from_the_players():
+    from rpg_gm_agents.random_tables import treasure_item
+    item = treasure_item({'label': 'Cape elfique', 'ref': 'magic_item/cloak-of-elvenkind'}, 'fr')
+    assert item['identified'] is False and item['ref'] == 'rules:magic_item/cloak-of-elvenkind'
+    assert item['name'] == {'fr': 'Objet magique inconnu'} and item['properties'] == {'true_name': 'Cape elfique'}
+    assert treasure_item({'label': 'Cloak', 'ref': 'magic_item/cloak-of-elvenkind'}, 'en')['name'] == {'en': 'Unknown magic item'}
+    assert treasure_item({'label': 'Un dé en os'}, 'fr') == {'name': {'fr': 'Un dé en os'}, 'quantity': 1}
+
+
+def test_the_listing_keeps_the_base_tables_when_the_codex_is_down():
+    world, rules, codex, backend, memory, ctx = random_world()
+    world.registry._backends['codex'] = CallableBackend(
+        lambda tool, args, token: ToolResult(False, {'error': {'code': 'upstream_unavailable'}}, 'upstream_unavailable'))
+    listed = call(world, 'list_random_tables', {'category': 'loot'}, ctx)
+    assert listed.ok and listed.data['universe'] == [] and listed.data['base']

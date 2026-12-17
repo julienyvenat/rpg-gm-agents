@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import inspect
 import json
 import math
 import re
@@ -34,6 +35,7 @@ TREASURE = 'random_table/treasure'
 # rpg-rules exige une créature dans tout contexte ; un tirage de table n'en lit aucune.
 CONTEXT = {'phase': 'out_of_combat', 'creatures': [{'id': 'gm'}]}
 MAGIC_ITEM = re.compile(rf'^magic_item/{SLUG}$')
+UNKNOWN = {'fr': 'Objet magique inconnu', 'en': 'Unknown magic item'}
 
 
 def gm(ctx):
@@ -131,7 +133,10 @@ def register_random_table_tools(registry, table, memory):
     async def listing(args, ctx):
         live(ctx)
         wanted = {'category': args['category']} if args.get('category') else {}
-        universe = (await _call(registry, 'list_universe_random_tables', {**wanted, 'limit': MAX_LISTED}, gm(ctx))).data or {}
+        try:
+            universe = (await _call(registry, 'list_universe_random_tables', {**wanted, 'limit': MAX_LISTED}, gm(ctx))).data or {}
+        except GMError:  # codex muet ou sans univers : les tables de base restent tirables
+            universe = {}
         base = body(await _call(registry, 'list_base_random_tables', wanted, ctx))
         lang = ctx.lang
         return {'universe': [{'id': t.get('id'), 'name': (t.get('name') or {}).get(lang) or next(iter((t.get('name') or {}).values()), ''),
@@ -150,12 +155,15 @@ def register_random_table_tools(registry, table, memory):
         count = ctx.random_table_rolls.count(digest)
         ctx.random_table_rolls.append(digest)
         # Dés de la table, visibilité MJ ; l'opération vient du tour et de la demande : un tour relancé relit le même dé.
-        roller = table.roller(ctx.session_id, int(digest, 16), count, f'{ctx.turn_id}:random-table:{digest}:{count}', 'gm',
-                              ctx.lang)
+        roller = table.roller(ctx.session_id, digest, count, f'{ctx.turn_id}:random-table:{digest}:{count}', 'gm', ctx.lang)
+        if getattr(ctx, 'authorize', None):
+            roller.authorize = ctx.authorize  # un tour qui a perdu la main ne lance plus de dé
         label = str(args['table'])[:120]
 
         async def die(spec, faces):
-            return (await roller.roll(f'1d{faces}', f'{label} · {spec["id"]}')).total
+            value = roller.roll(f'1d{faces}', f'{label} · {spec["id"]}')
+            value = await value if inspect.isawaitable(value) else value  # lanceur synchrone hors ligne (dev)
+            return value.total
 
         effect, referral = await resolve(registry, gm(ctx), action, die)
         if effect is None:
@@ -214,11 +222,13 @@ async def encounter_level(registry, ctx, encounters):
 
 
 def treasure_item(result, lang):
-    """Ligne tirée → objet du butin du codex : un objet magique du SRD (inconnu des joueurs) ou une babiole nommée."""
+    """Ligne tirée → objet du butin du codex : un objet magique du SRD, inconnu des joueurs (nom générique, vrai nom dans
+    `properties`, côté serveur), ou une babiole nommée."""
     label = str(result.get('label') or '').strip()[:200]
     ref = result.get('ref')
     if isinstance(ref, str) and MAGIC_ITEM.match(ref.removeprefix('rules:')):
-        return {'ref': 'rules:' + ref.removeprefix('rules:'), 'name': {lang: label or ref}, 'quantity': 1, 'identified': False}
+        return {'ref': 'rules:' + ref.removeprefix('rules:'), 'name': {lang: UNKNOWN.get(lang, UNKNOWN['en'])}, 'quantity': 1,
+                'identified': False, 'properties': {'true_name': label or ref}}
     return {'name': {lang: label}, 'quantity': 1} if label else None
 
 
@@ -248,6 +258,9 @@ async def draw_treasure(registry, ctx, material, elements, lang):
             effect, referral = await resolve(registry, ctx, action, no_die)
         except GMError as error:
             log_event('preparer.treasure', reason=error.reason or error.code, session_id=ctx.session_id)
+            continue
+        except Exception:  # réponse inattendue : la préparation n'échoue jamais pour un tirage
+            log_event('preparer.treasure', reason='invalid_table_roll', session_id=ctx.session_id)
             continue
         item = treasure_item((effect or {}).get('result') or {}, lang) if effect else None
         if item is None:
