@@ -34,7 +34,7 @@ structurée), `narrator.py`, `scene_editor.py`, `image_prompter.py`,
 |---|---|---|
 | `router` | texte joueur + contexte court → `PlayerIntent` (`action`, `roleplay`, `system`, `ignore`) | aucun |
 | `arbiter` | intention d'action + état du PJ → `Resolution` (rolls, règles citées, effets proposés) | rules (`search_rules`, `get_section`, `get_entity`, `query_entities`, `get_character_mechanics`), characters lecture (`get_character`), `roll_dice` local ; rules `list_editions`, `list_entity_types` |
-| `narrator` | résolution + mémoire + lore → texte | codex lecture (`search_lore`, `get_location`, `get_npc`, `get_scene`) ; l'état public des PJ lui est fourni par le code, pas par un outil |
+| `narrator` | résolution + mémoire + lore → texte | codex lecture (`search_lore`, `get_location`, `get_npc`, `get_scene`) ; carnet de groupe des joueurs (`read_group_notebook`) ; l'état public des PJ lui est fourni par le code, pas par un outil |
 | `director` | narration → décision média + prompts | media (`list_styles`) ; la génération est lancée par le code, pas par le LLM |
 | `architect` | consigne → brouillon d'univers (sortie structurée) | rules lecture seulement ; **aucun outil de mutation codex** |
 
@@ -399,3 +399,12 @@ Architecte (v1) : `POST /generate/universe` (202, tâche de fond, MJ de la campa
 
 Aucune question ne bloque le développement : aucune n'est passée en
 `human_decision`.
+
+## Carnet de groupe (CDC Carnet du joueur, lot 3, CJ-12)
+
+Le narrateur lit le carnet de groupe par `read_group_notebook` (rpg-characters, `characters:read`, contrat `docs/notebook.md` de ce
+service) pour rebondir sur ce que le groupe retient ou suppose. La campagne est imposée par le code. Le résultat est
+borné (10 entrées, titre 120 et texte 600 caractères), ne garde que les entrées `visibility = group` (revérifié ici : aucune entrée
+privée n'atteint un prompt, même si le service se trompait), et le texte des joueurs est neutralisé (`<`, `>`, caractères de
+contrôle) et présenté comme une donnée, jamais comme une instruction. Aucun outil d'écriture du carnet n'est exposé au modèle ;
+service indisponible : l'outil renvoie une erreur et la partie continue sans carnet.
