@@ -5,6 +5,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import uuid
 
 import pytest
 from sqlmodel import Session, select
@@ -20,6 +21,7 @@ from rpg_gm_agents.mcp_clients.backend import CallableBackend, ToolResult
 from rpg_gm_agents.mcp_clients.registry import CallContext
 from rpg_gm_agents.memory import SessionMemory
 from rpg_gm_agents.random_tables import register_random_table_tools
+from rpg_gm_agents.safety import TableSafety
 from rpg_gm_agents.table_scenes import TableScenes, register_scene_tools
 from rpg_gm_agents.testing.world import World, calls
 from tests.test_hidden_rolls import linked
@@ -30,6 +32,12 @@ NAMES = {'id': 'codex:random-table/noms-nordiques', 'name': {'fr': 'Noms nordiqu
          'rows': [{'id': 'a', 'label': {'fr': 'Hrolf'}, 'weight': 1}, {'id': 'b', 'label': {'fr': 'Sigrun'}, 'weight': 1},
                   {'id': 'c', 'label': {'fr': 'Eydis'}, 'weight': 1}]}
 EMPTY = {'id': 'codex:random-table/rumeurs', 'name': {'fr': 'Rumeurs'}, 'category': 'rumor', 'rows': []}
+# Lot 4 (TA-9) : lignes marquées de thèmes sensibles (codex, CDC Garde-fous de table).
+CAVE = {'id': 'codex:random-table/grotte', 'name': {'fr': 'Grotte'}, 'category': 'encounter',
+        'rows': [{'id': 'spiders', 'label': {'fr': 'Araignées géantes'}, 'weight': 3, 'themes': ['spiders-insects']},
+                 {'id': 'bats', 'label': {'fr': 'Chauves-souris'}, 'weight': 1}]}
+NEST = {'id': 'codex:random-table/nid', 'name': {'fr': 'Nid'}, 'category': 'encounter',
+        'rows': [{'id': 'swarm', 'label': {'fr': 'Nuée'}, 'weight': 1, 'themes': ['spiders-insects', 'body-horror']}]}
 BASE = {
     'random_table/encounters-forest': {
         'id': 'random_table/encounters-forest', 'name': {'fr': 'Rencontres en forêt'}, 'category': 'encounter',
@@ -80,6 +88,7 @@ class FakeRules:
         given = {t['id']: t for t in action.get('tables') or []}
         table = action['table'] if isinstance(action['table'], dict) else BASE[action['table']]
         level = (action.get('party') or {}).get('level')
+        lines = set(action.get('lines') or ())
         steps = []
         for step in range(6):
             filtered = [r for r in table['rows'] if 'levels' in r]
@@ -87,6 +96,7 @@ class FakeRules:
                 return {'outcome': 'gm_referral', 'referral': {'reason': 'insufficient_context', 'missing': ['action.party']}}
             rows = [r for r in table['rows'] if level is None or not r.get('levels')
                     or r['levels']['min'] <= level <= r['levels']['max']]
+            rows = [r for r in rows if not lines & set(r.get('themes') or ())]  # lignes des joueurs (lot 4)
             if not rows:
                 return {'outcome': 'gm_referral', 'referral': {'reason': 'table_empty' if not table['rows'] else 'table_filtered',
                                                                'table': table['id']}}
@@ -115,7 +125,7 @@ class FakeRules:
 
 
 def random_world(dice=(2,), levels=(5, 3)):
-    world = World()
+    world = World('campaign/' + str(uuid.uuid4()))  # le hub n'accepte qu'un uuid
     pcs = [world.characters.add_pc(name=name) for name in ('Lyra', 'Bram')[:len(levels)]]
     for pc, level in zip(pcs, levels):
         world.characters.sheets[pc]['derived']['total_level'] = level
@@ -124,21 +134,31 @@ def random_world(dice=(2,), levels=(5, 3)):
     def codex_handler(tool, args, token):
         codex.append((tool, dict(args)))
         if tool == 'get_random_table_rules_context':
-            found = {'random-table/noms-nordiques': NAMES, 'random-table/rumeurs': EMPTY}.get(args['table_id'])
+            found = {'random-table/noms-nordiques': NAMES, 'random-table/rumeurs': EMPTY, 'random-table/grotte': CAVE,
+                     'random-table/nuee': NEST,
+                     'random-table/nid': {**NEST, 'rows': [{'id': 'deeper', 'label': {'fr': 'Plus bas'}, 'weight': 1,
+                                                            'table': NEST['id']}]}}.get(args['table_id'])
             if found is None:
                 return ToolResult(False, {'error': {'code': 'not_found'}}, 'not_found')
-            return {'universe_id': args['universe_id'], 'table': copy.deepcopy(found), 'tables': []}
+            linked_tables = [copy.deepcopy(NEST)] if args['table_id'] == 'random-table/nid' else []
+            return {'universe_id': args['universe_id'], 'table': copy.deepcopy(found), 'tables': linked_tables}
         if tool == 'list_random_tables':
             return {'items': [{'id': 'random-table/noms-nordiques', 'name': {'fr': 'Noms nordiques'}, 'category': 'name',
                                'rows': NAMES['rows'], 'status': 'corrected'}], 'total': 1}
         return {'items': [], 'total': 0}
     world.registry._backends['codex'] = CallableBackend(codex_handler)
     world.registry._backends['rules'] = CallableBackend(rules)
+    # Limites de la table (rpg-hub, `get_table_limits`) : regroupées, sans nom ; `world.limits` modifiable par un test.
+    world.limits = {'lines': [], 'veils': []}
+    world.registry._backends['hub'] = CallableBackend(
+        lambda tool, args, token: world.limits if tool == 'get_table_limits' else ToolResult(False, {}, 'not_found'))
+    world.registry._tokens._tokens['rpg-hub'] = 'T'
+    world.safety = TableSafety(world.registry, None)
     backend = FakeSceneTable()
     backend.dice = list(dice)
     table, _ = linked(backend)
     memory = SessionMemory(table.engine)
-    register_random_table_tools(world.registry, table, memory)
+    register_random_table_tools(world.registry, table, memory, world.safety)
     register_scene_tools(world.registry, TableScenes(table))
     ctx = CallContext(view='player', session_id='gm-session', turn_id='turn-1', lang='fr', character_ids=frozenset(pcs),
                       edition_id='dnd5e-srd-5.2.1', campaign_ref=world.campaign_ref, universe_ref='codex:universe/aria')
@@ -320,11 +340,11 @@ class OfflineTable:
 def test_offline_evaluation_rolls_with_the_synchronous_dice_and_the_turn_authority_is_checked():
     world, rules, codex, backend, memory, ctx = random_world()
     offline = OfflineTable()
-    register_random_table_tools(world.registry, offline, memory)
+    register_random_table_tools(world.registry, offline, memory, world.safety)
     drawn = call(world, 'roll_random_table', {'table': 'random-table/noms-nordiques'}, ctx)
     assert drawn.ok and drawn.data['drawn'] and drawn.data['result']['label'] in {'Hrolf', 'Sigrun', 'Eydis'}
     # Un tour qui a perdu la main (bail repris) ne lance aucun dé à la table.
-    register_random_table_tools(world.registry, table_with_backend(backend), memory)
+    register_random_table_tools(world.registry, table_with_backend(backend), memory, world.safety)
     lost = CallContext(**{**ctx.__dict__, 'random_table_rolls': []})
 
     async def revoked():
@@ -355,3 +375,56 @@ def test_the_listing_keeps_the_base_tables_when_the_codex_is_down():
         lambda tool, args, token: ToolResult(False, {'error': {'code': 'upstream_unavailable'}}, 'upstream_unavailable'))
     listed = call(world, 'list_random_tables', {'category': 'loot'}, ctx)
     assert listed.ok and listed.data['universe'] == [] and listed.data['base']
+
+
+# ---------- Lignes des joueurs (lot 4, TA-9) ----------
+
+def test_a_row_on_a_player_line_is_never_drawn_and_the_lines_go_to_the_rules_engine_without_names():
+    """Acceptation : les thèmes sur la ligne d'un joueur (hub) et ceux retirés du scénario (relus pour le tour) vont à
+    rpg-rules dans `lines`, qui écarte les lignes marquées avant le tirage ; rien ne revient au modèle sur les limites."""
+    world, rules, codex, backend, memory, ctx = random_world(dice=(1,))
+    world.limits = {'lines': [{'id': 'spiders-insects', 'label': 'Araignées et insectes'}], 'veils': [{'id': 'gore'}],
+                    'free_lines': ['Les noyades']}
+    drawn = call(world, 'roll_random_table', {'table': 'random-table/grotte'}, ctx)
+    assert drawn.data['drawn'] and drawn.data['result'] == {'label': 'Chauves-souris'}
+    action = rules.requests[-1]['request']['action']
+    assert action['lines'] == ['spiders-insects']  # ni voile, ni texte libre, ni nom
+    assert backend.sent('roll') == []  # une seule ligne restante : aucun dé à lancer
+    assert 'spiders' not in json.dumps(drawn.data) and 'Araignées' not in json.dumps(drawn.data)
+    # Le tour a déjà relu les limites et le scénario (thèmes retirés par le créateur) : pas de nouvelle lecture.
+    turn = CallContext(**{**ctx.__dict__, 'random_table_rolls': [], 'table_lines': ['body-horror', 'spiders-insects']})
+    world.limits = RuntimeError('hub down')
+    call(world, 'roll_random_table', {'table': 'random-table/grotte'}, turn)
+    assert rules.requests[-1]['request']['action']['lines'] == ['body-horror', 'spiders-insects']
+
+
+def test_a_fully_filtered_table_or_link_warns_the_gm_and_draws_nothing():
+    world, rules, codex, backend, memory, ctx = random_world()
+    world.limits = {'lines': [{'id': 'body-horror'}]}
+    for table in ('random-table/nuee', 'random-table/nid'):  # la table, puis un renvoi vers elle
+        result = call(world, 'roll_random_table', {'table': table}, CallContext(**{**ctx.__dict__, 'random_table_rolls': []}))
+        assert result.ok and result.data['drawn'] is False and result.data['reason'] == 'table_filtered'
+        assert result.data['table'] == NEST['id'] and "players' limits" in result.data['note']
+    assert backend.sent('roll') == [] and gm_lines(memory, 'gm') == []
+
+
+def test_without_the_table_limits_nothing_is_drawn():
+    """Limites illisibles (hub en panne, jamais lues) : aucun tirage plutôt qu'une ligne d'un joueur tirée."""
+    world, rules, codex, backend, memory, ctx = random_world()
+    world.limits = RuntimeError('hub down')
+    result = call(world, 'roll_random_table', {'table': 'random-table/grotte'}, ctx)
+    assert result.ok and result.data['drawn'] is False and result.data['reason'] == 'limits_unavailable'
+    assert rules.requests == [] and backend.sent('roll') == []
+    # Sans campagne, pas de joueur donc pas de ligne : le tirage part sans `lines`.
+    alone = CallContext(**{**ctx.__dict__, 'campaign_ref': None, 'random_table_rolls': []})
+    assert call(world, 'roll_random_table', {'table': 'rules:random_table/encounters-forest'}, alone).data['drawn']
+    assert 'lines' not in rules.requests[-1]['request']['action']
+
+
+def test_the_preparation_draws_the_treasure_without_the_themes_removed_from_the_scenario():
+    """Préparation (avant toute table, donc sans ligne de joueur) : les thèmes que le créateur a retirés du scénario."""
+    codex, rules, svc, run = prepared('monster/bandit')
+    codex.entities['scenario/light']['data']['sensitive_themes'] = [
+        {'theme': 'gore', 'treatment': 'removed'}, {'theme': 'torture', 'treatment': 'veil'}]
+    run(svc)
+    assert rules.requests and rules.requests[0]['request']['action']['lines'] == ['gore']

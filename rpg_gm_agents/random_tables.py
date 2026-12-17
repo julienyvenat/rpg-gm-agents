@@ -8,6 +8,8 @@
   (`improvise_element`, `improvise_loot` : PS-13). Un tirage non utilisé n'est donc jamais réintégré.
 - Table vide ou entièrement écartée par le niveau du groupe : rpg-rules le dit (`table_empty`, `table_filtered`), rien
   n'est tiré et le modèle est prévenu.
+- Lot 4 (TA-9) : les thèmes sur la ligne d'un joueur ou retirés du scénario partent à rpg-rules dans `lines`, qui écarte
+  avant le tirage les lignes marquées de l'un d'eux (renvois compris). Limites illisibles : rien n'est tiré.
 - Avant la partie, la préparation tire un objet du butin de chaque rencontre (et du lieu) dans la table de base « trésor
   selon le niveau », au niveau conseillé par les créatures de la scène, avec une graine prise dans l'empreinte du butin :
   même rencontre, même tirage. Le créateur corrige ensuite le butin dans le Studio (TA-7) ; un butin corrigé n'est jamais
@@ -25,6 +27,7 @@ import re
 from rpg_gm_agents.errors import GMError, UpstreamUnavailable, ValidationFailed
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE
+from rpg_gm_agents.safety import line_themes, scenario_themes
 
 SLUG = r'[a-z0-9]+(?:-[a-z0-9]+)*'
 UNIVERSE_TABLE = re.compile(rf'^random-table/{SLUG}$')
@@ -121,7 +124,7 @@ def drawn(effect):
     return out
 
 
-def register_random_table_tools(registry, table, memory):
+def register_random_table_tools(registry, table, memory, safety):
     """Outils locaux du narrateur du MJ IA, pendant la partie seulement : une consultation du MJ humain ne tire rien
     (il a son propre bouton à la table, lot 3)."""
     from rpg_gm_agents.mcp_clients.registry import ToolDef, _obj
@@ -147,10 +150,18 @@ def register_random_table_tools(registry, table, memory):
 
     async def roll(args, ctx):
         live(ctx)
+        # Lues par le tour avec le scénario ; sinon, celles des joueurs seules.
+        lines = ctx.table_lines if ctx.table_lines is not None else await safety.lines(ctx, None)
+        if lines is None:
+            log_event('random_table.refused', reason='limits_unavailable', session_id=ctx.session_id, turn_id=ctx.turn_id)
+            return {'drawn': False, 'reason': 'limits_unavailable',
+                    'note': "Nothing was drawn: the table limits cannot be read. Improvise without it."}
         action = await action_for(registry, ctx, args['table'])
         group = await party(registry, ctx)
         if group:
             action['party'] = group
+        if lines:
+            action['lines'] = lines
         digest = hashlib.sha256(json.dumps(args, sort_keys=True).encode()).hexdigest()[:16]
         count = ctx.random_table_rolls.count(digest)
         ctx.random_table_rolls.append(digest)
@@ -169,7 +180,8 @@ def register_random_table_tools(registry, table, memory):
         if effect is None:
             log_event('random_table.refused', reason=referral.get('reason'), session_id=ctx.session_id, turn_id=ctx.turn_id)
             return {'drawn': False, **referral,
-                    'note': 'Nothing was drawn (empty table, or no row fits the party). Improvise without it.'}
+                    'note': "Nothing was drawn (empty table, or no row fits the party or the players' limits). "
+                            'Improvise without it.'}
         out = drawn(effect)
         # Journal MJ du MJ IA : jamais relu par une narration destinée aux joueurs.
         memory.append(ctx.session_id, 'system', f"[random table, GM only] {out['name']}: {out['result'].get('label', '')}",
@@ -235,12 +247,14 @@ def treasure_item(result, lang):
 async def draw_treasure(registry, ctx, material, elements, lang):
     """Ajoute à chaque butin préparé (prêt, ni corrigé ni improvisé) un objet tiré dans la table de base « trésor selon
     le niveau ». Sans niveau lisible ou sans rpg-rules, le butin reste celui du modèle : la préparation n'échoue jamais
-    pour un tirage. Rend les tirages faits (pour le compte rendu)."""
+    pour un tirage. Avant toute table, pas de ligne de joueur : seuls les thèmes retirés du scénario sont écartés
+    (lot 4). Rend les tirages faits (pour le compte rendu)."""
     loot = [e for e in elements if e.get('kind') == 'loot' and e.get('status') == 'ready' and isinstance(e.get('data'), dict)]
     edition = (material.get('universe') or {}).get('edition_id')
     if not loot or not edition:
         return []
     ctx = dataclasses.replace(ctx, edition_id=edition, lang=lang)
+    lines = line_themes(None, scenario_themes(material.get('scenario')))
     encounters = {e.get('id'): e for e in material.get('encounters') or [] if isinstance(e, dict)}
     rolls = []
     for element in loot:
@@ -251,7 +265,8 @@ async def draw_treasure(registry, ctx, material, elements, lang):
                 continue
             # Graine prise dans la clé et l'empreinte du butin : mêmes entrées, même tirage (repréparer ne retire rien de neuf).
             seed = int(hashlib.sha256(f"treasure:{element['key']}:{element.get('source_hash')}".encode()).hexdigest()[:12], 16)
-            action = {'kind': 'roll_table', 'table': TREASURE, 'party': {'level': level}, 'seed': seed}
+            action = {'kind': 'roll_table', 'table': TREASURE, 'party': {'level': level}, 'seed': seed,
+                      **({'lines': lines} if lines else {})}
 
             async def no_die(spec, faces):
                 raise GMError('A seeded roll needs no die', reason='invalid_table_roll')

@@ -73,10 +73,16 @@ def scenario_themes(entity: Any) -> list[dict[str, str]]:
     return [{"theme": t, "treatment": "normal"} for t in (proposed if isinstance(proposed, list) else []) if t in THEMES]
 
 
+def line_themes(limits: dict[str, Any] | None, themes: list[dict[str, str]]) -> list[str]:
+    """Thèmes jamais présents : sur la ligne d'un joueur ou retirés du scénario par le créateur (sans texte libre)."""
+    return list(dict.fromkeys([t["id"] for t in _themes(limits, "lines")] +
+                              [t["theme"] for t in themes if t["treatment"] == "removed"]))
+
+
 def limits_block(limits: dict[str, Any] | None, themes: list[dict[str, str]]) -> str | None:
     """Bloc du contexte du narrateur : lignes et voiles de la table, plus le traitement choisi par le créateur."""
     labels = {t["id"]: t["label"] for key in ("lines", "veils") for t in _themes(limits, key)}
-    line_ids = [t["id"] for t in _themes(limits, "lines")] + [t["theme"] for t in themes if t["treatment"] == "removed"]
+    line_ids = line_themes(limits, themes)
     veil_ids = [t["id"] for t in _themes(limits, "veils")] + [t["theme"] for t in themes if t["treatment"] == "veil"]
     # Une ligne d'un joueur l'emporte sur un voile (d'un autre joueur ou choisi par le créateur) du même thème.
     lines = [labels.get(t, t) for t in dict.fromkeys(line_ids)] + list(dict.fromkeys(_items(limits, "free_lines")))[:MAX_FREE]
@@ -167,6 +173,23 @@ class TableSafety:
             log_event("safety.limits_unavailable", session_id=ctx.session_id, turn_id=ctx.turn_id, reason=exc.reason)
             themes = []
         return limits_block(limits, themes)
+
+    async def lines(self, ctx: CallContext, scenario_id: str | None) -> list[str] | None:
+        """Thèmes écartés des tables aléatoires (tables aléatoires, lot 4, TA-9) : mêmes lectures que le bloc. [] sans
+        campagne ; None si les limites sont illisibles (le tirage n'a pas lieu)."""
+        if not ctx.campaign_ref:
+            return []
+        try:
+            limits = await self.limits(ctx)
+        except GMError as exc:
+            log_event("safety.limits_unavailable", session_id=ctx.session_id, turn_id=ctx.turn_id, reason=exc.reason)
+            return None
+        try:
+            themes = await self.themes(ctx, scenario_id)
+        except GMError as exc:
+            log_event("safety.limits_unavailable", session_id=ctx.session_id, turn_id=ctx.turn_id, reason=exc.reason)
+            themes = []
+        return line_themes(limits, themes)
 
     async def launch_check(self, ctx: CallContext, scenario_id: str) -> dict[str, Any]:
         """Avertissements anonymes au lancement (GF-6, GF-7) : thèmes du scénario traités normalement qui heurtent une
