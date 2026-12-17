@@ -215,9 +215,13 @@ CREATOR_TOOLS: tuple[CreatorTool, ...] = (
     CreatorTool("creator_get_universe_tasks", WHO + " Liste de tâches de l'univers (portrait et voix des PNJ, images des "
                 "lieux, préparation des scènes) et leur état.",
                 {"kind": {"type": "string", "enum": ["npc_portrait", "npc_voice", "location_image", "npc_lines",
-                                                     "creature_cry", "scene_preparation"]},
+                                                     "creature_cry", "random_tables", "scene_preparation"]},
                  "state": {"type": "string", "enum": ["todo", "queued", "in_progress", "ready", "error"]}},
                 (), "get_universe_tasks"),
+    CreatorTool("creator_request_random_tables", WHO + " Demander à l'IA de proposer les tables aléatoires de l'univers à "
+                "partir de son lore (noms, rumeurs, rencontres, butin, événements) : tâche random_tables de la liste de "
+                "tâches. Les tables arrivent « proposées » ; celles corrigées par le créateur ne sont jamais réécrites.",
+                {}, (), "request_random_table_proposal"),
     CreatorTool("creator_launch_universe_tasks", WHO + " Lancer la liste de tâches : tout ce qui est à faire ou en erreur, "
                 "ou launch {kinds?, target_ids?, redo_ready?}.", {"launch": {"type": "object"}}, (),
                 "launch_universe_tasks"),

@@ -357,6 +357,36 @@ def npc_identity(request: LLMRequest, title: str) -> dict[str, Any]:
     return {"lines": [{"key": key, "text": f"{name} ({key}) : « {about}. »"} for key in keys if isinstance(key, str)]}
 
 
+TABLES_BLOCK = re.compile(r"<(world|lore|existing_tables)>\n?(.*?)\n?</\1>", re.S)
+
+
+def random_tables_proposal(request: LLMRequest) -> dict[str, Any]:
+    """Tables factices de l'univers (architecte, CDC Tables aléatoires, lot 1) tirées du lore reçu : noms des PNJ, une
+    rumeur par lieu, rencontres avec les PNJ et une grenouille géante du SRD. Une table corrigée n'est pas reproposée."""
+    blocks: dict[str, Any] = {}
+    for name, raw in TABLES_BLOCK.findall(_last_user(request)):
+        try:
+            blocks[name] = json.loads(raw)
+        except ValueError:
+            blocks[name] = None
+    lore = [entity for entity in blocks.get("lore") or [] if isinstance(entity, dict)]
+    npcs = [entity for entity in lore if entity.get("type") == "npc"]
+    places = [entity for entity in lore if entity.get("type") == "location"]
+    world = _label((blocks.get("world") or {}).get("name")) or "l'univers"
+    tables: list[dict[str, Any]] = [
+        {"slug": "names", "name": f"Noms de {world}", "category": "name",
+         "rows": [{"label": _label(npc.get("name")), "weight": 1} for npc in npcs] or [{"label": "Inconnu", "weight": 1}]},
+        {"slug": "rumors", "name": f"Rumeurs de {world}", "category": "rumor",
+         "rows": [{"label": f"On dit qu'à {_label(place.get('name'))} : {_words(place.get('body'), 10)}", "weight": 2}
+                  for place in places] or [{"label": "Rien de neuf.", "weight": 1}]},
+        {"slug": "encounters", "name": f"Rencontres de {world}", "category": "encounter",
+         "rows": [{"label": _label(npc.get("name")), "creature": npc.get("id"), "weight": 1} for npc in npcs]
+                 + [{"label": "Grenouilles géantes", "creature": "rules:monster/giant-frog", "weight": 3}]}]
+    corrected = {table.get("id") for table in blocks.get("existing_tables") or [] if isinstance(table, dict)
+                 and table.get("status") == "corrected"}
+    return {"tables": [table for table in tables if f"random-table/{table['slug']}" not in corrected]}
+
+
 MEMORY_BLOCK = re.compile(r"<(planned|known)>(.*?)</\1>", re.S)
 TRANSCRIPT = re.compile(r"<transcript>\n?(.*?)\n?</transcript>", re.S)
 FRIENDLY = ("merci", "ami", "aide", "thank", "friend", "help")
@@ -526,6 +556,7 @@ class ReactiveFakeProvider:
     - agent de préparation (`ScenePreparation`) : seulement les parties demandées, voir `scene_preparation` ;
     - contrôle des limites au lancement (`CoveredThemes`) : identifiant du thème cité dans une limite, voir `covered_themes` ;
     - architecte, identité des PNJ (`PortraitDesign`, `VoiceDesign`, `SignatureLines`) : voir `npc_identity` ;
+      tables aléatoires de l'univers (`TablesProposal`) : tirées du lore reçu, voir `random_tables_proposal` ;
     - IA de mémoire de campagne (`MemoryObservations`) : lieux, PNJ, pistes et promesses, voir `memory_observations` ;
       résumés de fin de séance (`GMSessionSummary`, `PlayerRecap`) : reprise de la transcription reçue, voir `session_recap` ;
       suggestions entre séances (`NextSessionIdeas`) : une proposition par élément reçu, voir `next_session_ideas` ;
@@ -590,6 +621,8 @@ class ReactiveFakeProvider:
             return {"contradicts": False, "reason": ""}  # démo : la correction d'un joueur s'applique (GF-12)
         if title in ("PortraitDesign", "VoiceDesign", "SignatureLines", "PlaceDesign"):
             return npc_identity(request, title)
+        if title == "TablesProposal":
+            return random_tables_proposal(request)
         if title == "MemoryObservations":
             return memory_observations(request)
         if title == "NotebookObservations":

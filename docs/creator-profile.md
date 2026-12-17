@@ -34,6 +34,7 @@ unique `/claude/mcp` (`claude_gateway.py`). Ce profil n'ajoute aucune variable d
 | `creator_list_maps`, `creator_get_map`, `creator_generate_map`, `creator_import_map`, `creator_import_foundry_scene`, `creator_place_locations`, `creator_update_map`, `creator_delete_map` | cartes et placement des lieux (lot 6) |
 | `creator_get_universe_dashboard` | bilan (durée, complexité, niveau) et manques, calculés par le codex : le même tableau de bord que le Studio (lot 3) |
 | `creator_get_universe_tasks`, `creator_launch_universe_tasks` | liste de tâches de l'univers (lot 4) |
+| `creator_request_random_tables` | proposition des tables aléatoires de l'univers par l'architecte (CDC Tables aléatoires, lot 1) : tâche `random_tables` |
 | `creator_list_pending_changes`, `creator_list_conversation_writes`, `creator_undo_conversation_writes` | avant / après en attente du créateur, annulation des écritures d'une conversation (lot 5) |
 
 - Les écritures vont **directement** dans le codex, sans confirmation. Ce sont les outils du lot 0
