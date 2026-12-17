@@ -381,6 +381,14 @@ def _fight() -> list[GatewayTool]:
                     {"on": {"type": "boolean"}, "light_id": {"type": "string", "pattern": r"^[a-z0-9][a-z0-9-]{0,39}$"},
                      "token_id": _TOKEN,
                      "ambiance": {"type": ["string", "null"], "enum": ["clock", "day", "dusk", "night", "underground", None]}}),
+        # Hauteur et altitude, lot 1 (HA-4) : le MJ corrige l'altitude d'un pion, sans règle de déplacement.
+        GatewayTool("gm_token_altitude", "gm", f"{LEAD} Altitude d'un pion en mètres au-dessus du sol (0 = au sol), corrigée "
+                    "sans règle : un ennemi ailé qui s'envole, une erreur à rattraper. Joueurs et TV voient la pastille « 9 m » "
+                    "et l'ombre au sol des seuls pions qu'ils voient. Une chute ne se règle pas ici : posez l'état qui la "
+                    "provoque (gm_pose_condition, ex. condition/prone) et la table fait tomber la créature en vol, dégâts du "
+                    "moteur compris.",
+                    {"token_id": _TOKEN, "altitude_m": {"type": "number", "minimum": -10000, "maximum": 10000}},
+                    ("token_id", "altitude_m")),
         # Pupitre d'ambiance (lot 2, PA-2) : la musique de la table, comme le narrateur du MJ IA (`set_music_ambiance`).
         GatewayTool("gm_music", "gm", f"{LEAD} Ambiance sonore (musique en fondu sur chaque écran) : un mode (narration, "
                     "exploration, combat), un ton (calme, tension, mystere, victoire, repos) ou taverne. Les modes, les combats "
