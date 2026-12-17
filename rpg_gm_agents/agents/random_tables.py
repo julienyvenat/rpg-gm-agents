@@ -75,13 +75,16 @@ def _cut(value: Any) -> Any:
 
 
 def _block(name: str, value: Any) -> str:
-    return f"<{name}>\n{json.dumps(value, ensure_ascii=False)}\n</{name}>"
+    """Données entre balises ; `<`, `>` et `&` échappés pour qu'aucun texte du lore ne ferme son bloc."""
+    data = json.dumps(value, ensure_ascii=False).replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+    return f"<{name}>\n{data}\n</{name}>"
 
 
 def prompt(material: dict[str, Any]) -> str:
     world = _cut({key: (material.get("universe") or {}).get(key) for key in ("name", "description")})
-    lore = _cut([{key: entity.get(key) for key in ("id", "type", "name", "body")}
-                 for entity in (material.get("lore") or [])[:MAX_LORE] if isinstance(entity, dict)])
+    entities = [entity for entity in material.get("lore") or [] if isinstance(entity, dict)]
+    entities.sort(key=lambda entity: entity.get("type") != "npc")  # les PNJ d'abord : seules créatures de l'univers
+    lore = [_cut({key: entity.get(key) for key in ("id", "type", "name", "body")}) for entity in entities[:MAX_LORE]]
     existing = [{"id": table.get("id"), "name": table.get("name"), "category": table.get("category"),
                  "status": table.get("status")} for table in material.get("random_tables") or [] if isinstance(table, dict)]
     return "\n".join([_block("world", world), _block("lore", lore), _block("existing_tables", existing)])
@@ -135,8 +138,10 @@ async def to_codex(output: TablesProposal, material: dict[str, Any], lang: str,
                 dropped += 1
                 continue
             base = key = slugify(label)[:40].strip("-_") or "row"
+            n = 1
             while key in ids:
-                key = f"{base}-{len(ids) + 1}"
+                n += 1
+                key = f"{base}-{n}"
             ids.add(key)
             rows.append({"id": key, "label": {lang: label[:MAX_LABEL]}, "weight": row.weight, **({"ref": ref} if ref else {})})
         if rows:
