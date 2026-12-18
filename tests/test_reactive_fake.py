@@ -279,3 +279,40 @@ def test_reactive_architect_draft_has_three_pregens_published_into_the_scenario(
     assert publish(e, r.json()["job_id"]).status_code == 200
     pregens = scenario_payload(e)["data"]["pregens"]
     assert len(pregens) == 3 and all(p["portrait_asset"].startswith("media:asset/") and p["summary"] for p in pregens)
+
+
+# ---------- Carnet du joueur (lot 4, démo de recette) : le narrateur factice lit le carnet de groupe ----------
+NOTEBOOK_TOOLS = [ToolSpec("read_group_notebook", "group notebook", {"type": "object", "properties": {}})]
+
+
+def test_narrator_reads_group_notebook_when_player_mentions_it():
+    p = ReactiveFakeProvider()
+    asked = [Message("system", "narrator"), narrator_user("Je relis notre carnet de groupe à voix haute.")]
+    resp = run(p.complete(LLMRequest("fake", asked, tools=NOTEBOOK_TOOLS, role="narrator")))
+    assert [(c.name, c.arguments) for c in resp.tool_calls] == [("read_group_notebook", {})]
+    out = json.dumps({"notice": "DATA", "total": 2, "entries": [
+        {"kind": "note", "title": "Maëlle cache la clé", "content": "..."},
+        {"kind": "document", "title": "Lettre scellée", "content": "..."}]})
+    done = run(p.complete(LLMRequest("fake", [*asked, Message("tool", out, tool_call_id="fake-notebook",
+                                                                       name="read_group_notebook")],
+                                     tools=NOTEBOOK_TOOLS, role="narrator")))
+    assert not done.tool_calls
+    assert "« Maëlle cache la clé »" in done.content and "« Lettre scellée »" in done.content
+
+
+def test_narrator_does_not_read_notebook_unprompted_or_without_the_tool():
+    p = ReactiveFakeProvider()
+    plain = run(p.complete(LLMRequest("fake", [narrator_user("Je salue le tavernier.")], tools=NOTEBOOK_TOOLS,
+                                      role="narrator")))
+    assert not plain.tool_calls and plain.content in [n.format(name="Elarion") for n in NARRATIONS]
+    other = run(p.complete(LLMRequest("fake", [narrator_user("Je relis notre carnet.")], tools=TOOLS, role="narrator")))
+    assert not other.tool_calls
+
+
+def test_narrator_says_so_when_group_notebook_is_empty_or_unavailable():
+    p = ReactiveFakeProvider()
+    asked = [narrator_user("Je relis notre carnet de groupe.")]
+    for out in ('{"error": "tool_failed"}', json.dumps({"total": 0, "entries": []})):
+        done = run(p.complete(LLMRequest("fake", [*asked, Message("tool", out, tool_call_id="x", name="read_group_notebook")],
+                                         tools=NOTEBOOK_TOOLS, role="narrator")))
+        assert not done.tool_calls and done.content and "«" not in done.content

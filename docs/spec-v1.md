@@ -329,9 +329,9 @@ appel LLM ; dépassement → `budget_exceeded` (+ `scope` turn|session et `unit`
 
 `LLM_PROVIDER=fake` (dev seulement) branche le **faux fournisseur réactif** (`llm/reactive.py`) : sans clé ni réseau, il
 répond seul et de façon déterministe à chaque agent d'un tour (routeur → `roleplay`/`dialogue`, ou `system`/`question` si le
-texte du joueur contient « ? » ; arbitre non mécanique ; monteur de scène → `ignore` ; narration FR en rotation, suivie du titre de la scène en cours du scénario s'il y en a une (démo de recette) ; architecte d'univers → brouillon
+texte du joueur contient « ? » ; arbitre non mécanique ; monteur de scène → `ignore` ; narration FR en rotation, suivie du titre de la scène en cours du scénario s'il y en a une (démo de recette) ; joueur qui évoque le carnet → lecture du carnet de groupe (`read_group_notebook`) et ses titres cités (démo de recette, CJ-12) ; architecte d'univers → brouillon
 d'exemple complet du banc (3 prêts-à-jouer), titre du lore repris de la consigne ; proposition de personnage → classe, espèce et
-historique du catalogue reçu, six caractéristiques distinctes ; tout autre schéma → instance minimale valide), jamais d'appel d'outil, modèle `fake-reactive`, coût nul. Les tests unitaires et le banc
+historique du catalogue reçu, six caractéristiques distinctes ; tout autre schéma → instance minimale valide), aucun autre appel d'outil que `return_to_scenario` et `read_group_notebook`, modèle `fake-reactive`, coût nul. Les tests unitaires et le banc
 gardent le `FakeProvider` scriptable ; le harnais l'utilise si le script fournit `llm`, le réactif sinon.
 
 **Mode démo** (CDC « Parcours jusqu'à la première séance », lot 4 ; PRS-7, exception à FIP-4) : la partie de démo du hub
