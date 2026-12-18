@@ -135,6 +135,38 @@ def scenario_return(request: LLMRequest) -> ToolCall | None:
     return ToolCall("fake-return", "return_to_scenario", {"scene_id": due["scene_id"]} if due.get("scene_id") else {})
 
 
+NOTEBOOK_WORDS = ("carnet", "notebook")
+NOTEBOOK = {"fr": "{name} se souvient de ce que le groupe a noté dans son carnet : {titles}.",
+            "en": "{name} recalls what the party wrote in its notebook: {titles}."}
+
+
+def group_notebook_read(request: LLMRequest) -> ToolCall | None:
+    """Le joueur évoque le carnet (démo de recette, CDC Carnet du joueur, CJ-12) : un appel à `read_group_notebook`,
+    une seule fois par tour ; la campagne est imposée par le code."""
+    if "read_group_notebook" not in {t.name for t in request.tools}:
+        return None
+    if not any(word in _player_text(request).casefold() for word in NOTEBOOK_WORDS):
+        return None
+    if any(m.role == "tool" and m.name == "read_group_notebook" for m in request.messages):
+        return None
+    return ToolCall("fake-notebook", "read_group_notebook", {})
+
+
+def group_notebook_citation(request: LLMRequest) -> str:
+    """Titres du carnet de groupe reçu de l'outil (trois au plus), cités entre guillemets ; vide sans entrée."""
+    out = next((m.content for m in reversed(request.messages) if m.role == "tool" and m.name == "read_group_notebook"), None)
+    try:
+        data = json.loads(out or "")
+    except ValueError:
+        return ""
+    entries = data.get("entries") if isinstance(data, dict) else None
+    titles = [e["title"] for e in entries or [] if isinstance(e, dict) and isinstance(e.get("title"), str) and e["title"]]
+    if not titles:
+        return ""
+    quoted = ", ".join(f"« {t} »" if _lang(request) == "fr" else f"“{t}”" for t in titles[:3])
+    return NOTEBOOK[_lang(request)].format(name=_actor(request), titles=quoted)
+
+
 def narration(request: LLMRequest, index: int = 0) -> str:
     """Narration factice : les issues des jets cachés en fiction, une phrase d'ambiance (banc : élément de script), puis le
     titre de la scène en cours du scénario s'il y en a une."""
@@ -549,7 +581,8 @@ class ReactiveFakeProvider:
 
     - routeur (`PlayerIntent`) : `roleplay`/`dialogue`, ou `system`/`question` si le texte joueur contient « ? » ;
     - arbitre : texte sans outil, puis `ArbiterOutput` non mécanique (aucun jet, règle ni effet ; pas de refus) ;
-    - monteur de scène (`SceneDecision`) : `ignore` ; narrateur avec outils : narration FR en rotation ;
+    - monteur de scène (`SceneDecision`) : `ignore` ; narrateur avec outils : narration FR en rotation ; le joueur
+      évoque le carnet : `read_group_notebook`, puis les titres reçus cités, voir `group_notebook_read` ;
     - traducteur de règles (`RuleTranslation`) : recette en vigueur ou premier exemple, voir `rule_translation` ;
     - proposition de personnage (`Proposal`) : références du catalogue reçu, voir `character_proposal` ;
     - suggestion de montée de niveau (`LevelUpSuggestion`) : options reçues, voir `level_up_suggestion` ;
@@ -578,7 +611,7 @@ class ReactiveFakeProvider:
         if request.response_schema is not None:
             content = json.dumps(self._structured(request), ensure_ascii=False)
         elif request.tools:
-            call = scenario_return(request) if request.role == "narrator" else None
+            call = (scenario_return(request) or group_notebook_read(request)) if request.role == "narrator" else None
             if call is not None:
                 return LLMResponse(content=None, tool_calls=[call], usage=Usage(_estimate(request), 8), model=MODEL)
             content = self._text_with_tools(request)
@@ -648,4 +681,5 @@ class ReactiveFakeProvider:
             return RETURN[_lang(request)].format(name=_actor(request), title=due.get("title") or "le scénario")
         text = narration(request, self._narrations)
         self._narrations += 1
-        return text
+        cited = group_notebook_citation(request)
+        return f"{text} {cited}" if cited else text
