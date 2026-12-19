@@ -17,7 +17,7 @@ concurrency:
 jobs:
   rapides:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,3 +44,16 @@ jobs:
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
           "$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose --log-opts=HEAD .
+      - name: Dépendances et configuration (trivy)
+        # Feuille de route Paperclip (F3) : une vulnérabilité ou une mauvaise configuration CRITIQUE qui a un correctif fait
+        # échouer ; une HAUTE n'est qu'un avertissement (journal + annotation). Binaire figé et vérifié par empreinte, sans
+        # action tierce : la chaîne de distribution de Trivy a été compromise en mars 2026.
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/trivy.tgz" \
+            https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+          echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  $RUNNER_TEMP/trivy.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/trivy.tgz" -C "$RUNNER_TEMP" trivy
+          trivy() { "$RUNNER_TEMP/trivy" fs --scanners vuln,misconfig --ignore-unfixed --skip-dirs node_modules --no-progress "$@" .; }
+          trivy --severity HIGH --exit-code 2 \
+            || { test $? -eq 2 && echo "::warning title=Trivy::vulnérabilités ou configurations HAUTES, détail dans le journal"; }
+          trivy --severity CRITICAL --exit-code 1
