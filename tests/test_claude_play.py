@@ -59,8 +59,10 @@ class FakeTable:
             return {"items": [r for r in self.open if r["status"] == args["status"]]}
         if tool == "hidden_roll":
             item = {"hidden_roll_id": "hidden-roll/" + str(len(self.open)), "kind": args["kind"], "status": "requested",
-                    "expression": args["expression"], "label": args["label"], "difficulty": args.get("difficulty"),
-                    "character_ref": args.get("target"), "author_kind": "ai"}
+                    # Comme la vraie table : un jet de la fiche est gardé avec le bonus de la fiche.
+                    "expression": "1d20+5" if args.get("check") else args["expression"], "label": args["label"],
+                    "difficulty": args.get("difficulty"), "character_ref": args.get("target"), "author_kind": "ai",
+                    "check": args.get("check"), "secret": bool(args.get("secret"))}
             self.open.append(item)
             return item
         if tool == "get_table_state":
@@ -205,6 +207,10 @@ def test_a_roll_of_the_sheet_lights_the_players_button_and_may_stay_secret(play)
     assert called(table, "hidden_roll")[-1] | {"operation_id": None} == {"session_id": SESSION, "operation_id": None,
         "kind": "requested", "expression": "1d20", "label": "Perception", "reason": "", "lang": "fr", "target": PC,
         "check": "skill/perception", "secret": True}
+    # La table garde le bonus de la fiche (1d20+5) : une relance du même jet de la fiche n'est pas redemandée.
+    failed, again = rpc.call("gm_request_roll", campaign_ref=MINE, character_ref=PC, check="skill/perception",
+                             label="Perception", secret_request=True)
+    assert not failed and again["already_requested"] is True
     failed, body = rpc.call("gm_request_roll", campaign_ref=MINE, character_ref=PC, label="Perception")
     assert failed and body["error"]["code"] == "validation_error"  # ni expression ni jet de la fiche
 

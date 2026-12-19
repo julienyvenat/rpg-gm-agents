@@ -285,7 +285,7 @@ def _play() -> list[GatewayTool]:
                     {"text": _TEXT, "speaker": {"type": "string", "minLength": 1, "maxLength": 80},
                      "in_reply_to": _IDS("action"), "resolves": _IDS("hidden-roll"), "cites": _CITES}, ("text",)),
         GatewayTool("gm_request_roll", "gm", f"{LEAD} Demander un jet à la table (CM-7) : vous ne lancez JAMAIS les dés. Jet demandé "
-                    "à un joueur (character_ref, difficulty cachée obligatoire) : son téléphone affiche la demande, il lance, "
+                    "à un joueur (character_ref, difficulty cachée facultative : sans elle, vous tranchez avec le total) : son téléphone affiche la demande, il lance, "
                     "gm_wait_for_event vous apporte le total et l'issue. Jet secret du MJ (secret=true, sans joueur) : la table "
                     "le tire aussitôt, seul le MJ le voit. label = type de jet montré au joueur (« Perception »). check = jet de "
                     "la fiche (skill/perception, save/dexterity, ability/strength) : le bouton s'allume sur la fiche du joueur et "

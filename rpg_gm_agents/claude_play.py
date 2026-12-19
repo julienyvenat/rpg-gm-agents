@@ -256,8 +256,11 @@ class ClaudeTable:
         for status in ("requested", "rolled"):
             listed = await self.call("list_hidden_rolls", {"session_id": session, "status": status})
             for item in listed.get("items", []):
+                # Un jet de la fiche est gardé avec le bonus de la fiche : comparer le jet demandé, pas l'expression.
+                same_roll = (item.get("check") == body["check"] and bool(item.get("secret")) == bool(body.get("secret"))
+                             if body.get("check") else item.get("expression") == body["expression"])
                 if (isinstance(item, dict) and item.get("author_kind") == "ai" and item.get("kind") == body["kind"]
-                        and item.get("expression") == body["expression"] and item.get("label") == body["label"]
+                        and same_roll and item.get("label") == body["label"]
                         and item.get("difficulty") == body.get("difficulty")
                         and (secret or item.get("character_ref") == body["target"])):
                     return {"hidden_roll": item, "already_requested": True}
