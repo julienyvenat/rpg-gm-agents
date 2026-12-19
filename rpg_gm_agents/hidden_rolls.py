@@ -25,6 +25,8 @@ CHARACTER = "characters:character/"
 EXPR = {"type": "string", "pattern": r"^\d{1,2}d\d{1,3}( ?[+-] ?\d{1,3})?( (adv|dis))?$", "maxLength": 20}
 UUID = {"type": "string", "pattern": r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
 RULE = {"type": "string", "pattern": r"^rules:[a-z_]+/\S{1,190}$", "maxLength": 200}
+# Jets en un clic, lot 3 : jet de la fiche demandé (son bouton s'allume chez le joueur, le bonus vient de sa fiche).
+CHECK = {"type": "string", "pattern": r"^(skill|save|ability)/[a-z_]{1,40}$", "maxLength": 48}
 # Une difficulté citée dans un texte destiné aux joueurs : « DD 15 », « DC 15 », « difficulté de 15 », « difficulty 15 ».
 DIFFICULTY = re.compile(r"\b(?:DD|DC)\s*:?\s*\d{1,3}\b|\bdifficult(?:é|e|y)\w*\s*(?:de|of|:)?\s*\d{1,3}\b", re.I)
 MAX_FACTS = 12
@@ -94,9 +96,18 @@ class HiddenRollTable:
         kind = args["kind"]
         if kind != "secret" and args.get("difficulty") is None:
             raise ValidationFailed("A hidden difficulty is required", reason="difficulty_required")
+        if kind == "secret" and (args.get("check") or args.get("secret")):
+            raise ValidationFailed("Your own secret roll has no sheet roll", reason="invalid_secret_roll")
+        # With a sheet roll, the table reads each player's bonus; the expression is only its fallback.
+        expression = args.get("expression") or ("1d20" if args.get("check") else None)
+        if expression is None:
+            raise ValidationFailed("Give an expression or the sheet roll (check)", reason="expression_required")
         _cited(args, ctx)
-        body: dict[str, Any] = {"kind": kind, "expression": args["expression"], "label": args.get("label", ""),
+        body: dict[str, Any] = {"kind": kind, "expression": expression, "label": args.get("label", ""),
                                 "reason": args.get("reason", ""), "lang": ctx.lang if ctx.lang in ("en", "fr") else "en"}
+        if kind != "secret":
+            body |= {"check": args["check"]} if args.get("check") else {}
+            body |= {"secret": True} if args.get("secret") else {}
         for key in ("difficulty", "rule_ref"):
             if args.get(key) is not None:
                 body[key] = args[key]
@@ -250,17 +261,20 @@ def register_hidden_roll_tools(registry, table) -> HiddenRollTable:
         "notices); players only see « the GM is rolling ». kind=requested: ask ONE player character (character_id) for a "
         "roll against a hidden difficulty; the whole table sees the die and the total, never the difficulty nor the "
         "outcome. kind=group: the same roll for 2-12 player characters (members, each with the expression of its own "
-        "sheet); the group outcome follows the group rule of rpg-rules. A difficulty comes from the rules: read the rule "
+        "sheet); the group outcome follows the group rule of rpg-rules. check = the roll of the players' sheets "
+        "(skill/perception, save/dexterity, ability/strength): its button lights up on their phones and the table adds "
+        "each sheet's bonus, so « Perception for everyone » is kind=group + check, without expressions. secret=true "
+        "(requested, group): the player taps but only you get the die and the total (an insight, a hidden danger). A difficulty comes from the rules: read the rule "
         "first (e.g. get_section playing-the-game/d20-tests/ability-checks for the DC table, or the spell / monster) and "
         "cite it in rule_ref. label = type of roll shown to players (« Perception »); reason = your private note. "
         "Narrate every outcome in fiction, NEVER the difficulty, a DC/DD value nor the words success/failure.",
         _obj({"kind": {"type": "string", "enum": ["secret", "requested", "group"]}, "expression": EXPR,
               "difficulty": {"type": "integer", "minimum": 0, "maximum": 60}, "rule_ref": RULE,
               "label": {"type": "string", "maxLength": 120}, "reason": {"type": "string", "maxLength": 200},
-              "character_id": UUID,
+              "character_id": UUID, "check": CHECK, "secret": {"type": "boolean"},
               "members": {"type": "array", "minItems": 2, "maxItems": 12, "items": _obj(
                   {"character_id": UUID, "expression": EXPR}, ["character_id"])}},
-             ["kind", "expression", "label"]),
+             ["kind", "label"]),
         roles), create)
     registry.register_local(ToolDef(
         "manage_hidden_roll", "local", "local:table_hidden_roll_manage",

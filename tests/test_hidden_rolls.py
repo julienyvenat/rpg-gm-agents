@@ -308,3 +308,23 @@ def test_ai_gm_goes_on_without_an_absent_player(setup):
     done = call(world, "manage_hidden_roll", {"hidden_roll_id": made["hidden_roll_id"], "action": "resolve"}, ctx).data
     assert done["status"] == "resolved" and done["outcome"] == "success"
     assert [m["status"] for m in done["members"]] == ["resolved", "resolved"]
+
+
+def test_perception_for_everyone_names_the_sheet_roll(setup):
+    """Jets en un clic, lot 3 (JU-2, JU-3) : le jet de la fiche allume le bouton chez chaque joueur, le bonus vient de sa
+    fiche (lu par la table) ; secret=true : le joueur touche, seul le MJ voit le résultat."""
+    world, backend, tokens, pcs, ctx = setup
+    assert call(world, *READ_DC, ctx).ok
+    made = call(world, "hidden_roll", {"kind": "group", "check": "skill/perception", "label": "Perception", "difficulty": 13,
+        "rule_ref": DC_TABLE, "secret": True, "members": [{"character_id": pc} for pc in pcs]}, ctx)
+    assert made.ok, made
+    sent = [args for tool, args in backend.calls if tool == "hidden_roll"][-1]
+    assert sent["check"] == "skill/perception" and sent["secret"] is True and sent["expression"] == "1d20"
+    assert all("expression" not in member for member in sent["members"])
+    with pytest.raises(GMError) as error:
+        call(world, "hidden_roll", {"kind": "requested", "label": "x", "character_id": pcs[0], "difficulty": 13,
+                                    "rule_ref": DC_TABLE}, ctx)
+    assert error.value.reason == "expression_required"
+    with pytest.raises(GMError) as error:
+        call(world, "hidden_roll", {"kind": "secret", "expression": "1d20", "label": "x", "check": "skill/stealth"}, ctx)
+    assert error.value.reason == "invalid_secret_roll"

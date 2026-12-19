@@ -195,6 +195,20 @@ def test_a_roll_identical_to_an_open_one_is_never_requested_twice(play):
     assert not failed and called(table, "hidden_roll")[-1]["kind"] == "secret" and "target" not in called(table, "hidden_roll")[-1]
 
 
+def test_a_roll_of_the_sheet_lights_the_players_button_and_may_stay_secret(play):
+    """Jets en un clic, lot 3 (JU-2, JU-3) : check = jet de la fiche (bonus lu par la table), secret_request = seul le MJ voit."""
+    client, table = play
+    rpc = Rpc(client, GINA)
+    failed, _ = rpc.call("gm_request_roll", campaign_ref=MINE, character_ref=PC, check="skill/perception", label="Perception",
+                         secret_request=True)
+    assert not failed
+    assert called(table, "hidden_roll")[-1] | {"operation_id": None} == {"session_id": SESSION, "operation_id": None,
+        "kind": "requested", "expression": "1d20", "label": "Perception", "reason": "", "lang": "fr", "target": PC,
+        "check": "skill/perception", "secret": True}
+    failed, body = rpc.call("gm_request_roll", campaign_ref=MINE, character_ref=PC, label="Perception")
+    assert failed and body["error"]["code"] == "validation_error"  # ni expression ni jet de la fiche
+
+
 def test_mode_changes_once_and_an_undesignated_member_is_told_what_to_do(play, monkeypatch):
     client, table = play
     rpc = Rpc(client, GINA)

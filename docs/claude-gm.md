@@ -12,7 +12,7 @@ dans `rpg-table/docs/claude-gm.md`.
 | `gm_current_state` | `claude_current_state` | État courant, vision MJ, travaux en attente (CM-10) |
 | `gm_session_summary` | `claude_session_summary` | Résumé pour reprendre le fil (CM-10) |
 | `gm_narrate` | `claude_narrate` | Narration affichée et lue à voix haute ; `in_reply_to`, `resolves`, `speaker` (CM-11) ; `cites`, relue avant la table (garde-fous GF-21, `docs/table-safety.md`) |
-| `gm_request_roll` | `list_hidden_rolls` + `hidden_roll` | Jet demandé au joueur (difficulté cachée) ou jet secret tiré par la table (CM-7) |
+| `gm_request_roll` | `list_hidden_rolls` + `hidden_roll` | Jet demandé au joueur (difficulté cachée) ou jet secret tiré par la table (CM-7) ; `check` = jet de la fiche (bouton allumé, bonus de la fiche), `secret_request` = seul le MJ voit le résultat (Jets en un clic, lot 3) |
 | `gm_set_mode` | `get_table_state` + `set_mode` | Narration, exploration ou combat |
 | `gm_write_summary` | `claude_write_summary` | Résumé de session dans le journal |
 | `gm_my_tables` | `claude_find_sessions` | Tables confiées et rôle : `principal` ou `assistant` ; `connected`, `idle_s` (YVE-72) |
