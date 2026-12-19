@@ -177,6 +177,8 @@ silhouette reste permis. Carte sans murs : rien ne change.
 | `toggle_light` | narrateur | `toggle_light` | Allume ou éteint une lumière de la carte (`light_id`) ou portée (`token_id`) |
 | `set_token_altitude` | arbitre, narrateur | `set_token_altitude` | Altitude d'un pion en mètres, sans règle (HA-4) ; la table fait tomber une créature en vol quand un état l'arrête |
 | `set_ambiance` | narrateur | `set_ambiance` | Ambiance : `clock`, `day`, `dusk`, `night`, `underground`, `null` |
+| `point_on_map` | narrateur | `point_on_map` | Pointe un point (`x`, `y` en cases) ou le milieu d'une porte (`wall_id`) : le signal du pointeur chez tous, rien de gardé (CDC Dessin et pointeur, DP-10) ; refus `pointer_not_allowed` en consultation |
+| `pinned_drawings` | arbitre, narrateur | `get_pinned_drawings` | Plan des joueurs : dessins épinglés partagés avec forme, cases, rayon et auteur (DP-11, lecture `table:read`) |
 
 Commandes versionnées, `operation_id` dérivé du tour et de la demande : un tour rejoué n'agit qu'une fois. En
 consultation d'un MJ humain (vue MJ), seule la lecture est permise (`vision_change_not_allowed`).
