@@ -16,6 +16,11 @@ La table (rpg-table) tire chaque dé, garde la difficulté et l'issue, et n'en m
   `rules:section/playing-the-game/d20-tests/ability-checks`. La règle citée est gardée sur le jet (console de l'hôte, IA-2).
 - Le modèle ne choisit ni la table (lien de la partie) ni l'identifiant d'opération (tour + requête) : un tour rejoué ne relance
   aucun dé. Les résultats rendus au modèle ne portent jamais la difficulté.
+- **Jets en un clic, lot 3** (JU-2, JU-3) : `check` (`skill/perception`, `save/dexterity`, `ability/strength`) demande le jet
+  de la fiche : le bouton s'allume sur le téléphone du joueur et la table ajoute le bonus de sa fiche ; l'expression devient
+  facultative (`1d20` de repli, `expression_required` sans l'un ni l'autre). « Perception pour tout le monde » :
+  `kind=group` + `check`, sans expression par membre. `secret=true` (requested, group) : le joueur touche, seul le MJ reçoit
+  le dé et le total ; le tour déclenché ne porte alors pas le total. Le joueur répond au dé de la table ou à son vrai dé.
 - En consultation du MJ humain, les outils refusent (`hidden_roll_not_allowed`) : le MJ humain lance lui-même à la table.
 
 ## Narration obligatoire de l'issue (IA-3, IA-6)

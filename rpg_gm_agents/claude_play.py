@@ -240,20 +240,29 @@ class ClaudeTable:
         """CM-7 : Claude ne lance jamais les dés ; la table les tire (jet secret) ou le joueur visé les lance (jet demandé)."""
         session = await self.lead(ctx)
         secret = bool(args.get("secret"))
-        if not secret and not args.get("character_ref"):
+        # Jets en un clic (lot 3) : un jet de la fiche (check) prend le bonus de la fiche, l'expression n'est qu'un repli.
+        expression = args.get("expression") or ("1d20" if args.get("check") and not secret else None)
+        if not secret and not args.get("character_ref") or expression is None:
             raise PlayRefused("validation_error")
-        body = {"kind": "secret" if secret else "requested", "expression": args["expression"], "label": args.get("label", ""),
+        body = {"kind": "secret" if secret else "requested", "expression": expression, "label": args.get("label", ""),
                 "reason": args.get("reason", ""), "lang": ctx.lang}
         if args.get("difficulty") is not None:
             body["difficulty"] = args["difficulty"]
         if not secret:
             body["target"] = args["character_ref"]
+            body |= {"check": args["check"]} if args.get("check") else {}
+            body |= {"secret": True} if args.get("secret_request") else {}
         # Une demande identique encore ouverte (réponse perdue, relance) n'est jamais redemandée au joueur.
         for status in ("requested", "rolled"):
             listed = await self.call("list_hidden_rolls", {"session_id": session, "status": status})
             for item in listed.get("items", []):
-                if (isinstance(item, dict) and item.get("author_kind") == "ai" and item.get("kind") == body["kind"]
-                        and item.get("expression") == body["expression"] and item.get("label") == body["label"]
+                if not isinstance(item, dict):
+                    continue
+                # Un jet de la fiche est gardé avec le bonus de la fiche : comparer le jet demandé, pas l'expression.
+                same_roll = (item.get("check") == body["check"] and bool(item.get("secret")) == bool(body.get("secret"))
+                             if body.get("check") else item.get("expression") == body["expression"])
+                if (item.get("author_kind") == "ai" and item.get("kind") == body["kind"]
+                        and same_roll and item.get("label") == body["label"]
                         and item.get("difficulty") == body.get("difficulty")
                         and (secret or item.get("character_ref") == body["target"])):
                     return {"hidden_roll": item, "already_requested": True}

@@ -285,14 +285,19 @@ def _play() -> list[GatewayTool]:
                     {"text": _TEXT, "speaker": {"type": "string", "minLength": 1, "maxLength": 80},
                      "in_reply_to": _IDS("action"), "resolves": _IDS("hidden-roll"), "cites": _CITES}, ("text",)),
         GatewayTool("gm_request_roll", "gm", f"{LEAD} Demander un jet à la table (CM-7) : vous ne lancez JAMAIS les dés. Jet demandé "
-                    "à un joueur (character_ref, difficulty cachée obligatoire) : son téléphone affiche la demande, il lance, "
+                    "à un joueur (character_ref, difficulty cachée facultative : sans elle, vous tranchez avec le total) : son téléphone affiche la demande, il lance, "
                     "gm_wait_for_event vous apporte le total et l'issue. Jet secret du MJ (secret=true, sans joueur) : la table "
-                    "le tire aussitôt, seul le MJ le voit. label = type de jet montré au joueur (« Perception »).",
+                    "le tire aussitôt, seul le MJ le voit. label = type de jet montré au joueur (« Perception »). check = jet de "
+                    "la fiche (skill/perception, save/dexterity, ability/strength) : le bouton s'allume sur la fiche du joueur et "
+                    "la table ajoute le bonus de sa fiche (expression facultative) ; « Perception pour tout le monde » = un appel "
+                    "par joueur. secret_request=true : le joueur touche, vous seul voyez le dé et le total.",
                     {"character_ref": {"type": "string", "pattern": r"^characters:character/[0-9a-f-]{36}$"},
+                     "check": {"type": "string", "pattern": r"^(skill|save|ability)/[a-z_]{1,40}$", "maxLength": 48},
+                     "secret_request": {"type": "boolean"},
                      "expression": {"type": "string", "pattern": r"^\s*[0-9]{0,3}d[0-9]{1,4}(\s*[+-]\s*[0-9]{1,3})*\s*(adv|dis)?\s*$",
                                     "maxLength": 64},
                      "label": {"type": "string", "maxLength": 120}, "difficulty": {"type": "integer", "minimum": 0, "maximum": 60},
-                     "reason": {"type": "string", "maxLength": 200}, "secret": {"type": "boolean"}}, ("expression", "label")),
+                     "reason": {"type": "string", "maxLength": 200}, "secret": {"type": "boolean"}}, ("label",)),
         GatewayTool("gm_set_mode", "gm", f"{LEAD} Changer ce qu'affichent tous les écrans : narration, exploration (carte, brouillard) "
                     "ou combat (battlemap, initiative). Une fois, quand la scène change vraiment.",
                     {"mode": {"type": "string", "enum": ["narration", "exploration", "combat"]}}, ("mode",)),
