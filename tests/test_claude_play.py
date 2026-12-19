@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from rpg_gm_agents.api.app import create_app
 from rpg_gm_agents.claude_gateway import BY_NAME, ClaudeGateway, StaticIntrospector
-from rpg_gm_agents.claude_play import HANDLERS, HINTS, ClaudeTable
+from rpg_gm_agents.claude_play import HANDLERS, HINTS, READ_TOOLS, ClaudeTable
 from rpg_gm_agents.mcp_clients.backend import CallableBackend, ToolResult
 from rpg_gm_agents.mcp_clients.tokens import StaticTokenProvider
 from tests.support.env import Env
@@ -35,6 +35,8 @@ FIGHT = (  # un combat court mené par le Claude principal (CDC §14, critère 2
     ("gm_end_zone", {"zone_id": "zone/z1"}),
     ("gm_combat", {"action": "end"}),
 )
+PLAN = {"drawing_id": "a1", "shape": "arrow", "points": [{"x": 8.5, "y": 5.5}, {"x": 12.2, "y": 6.7}], "cells": [[8, 5], [12, 6]],
+        "author": {"sub": "user/ana", "role": "player", "character_ref": PC, "name": {"fr": "Lyra"}}}
 
 
 class FakeTable:
@@ -78,6 +80,10 @@ class FakeTable:
         if tool == "set_mode":
             self.mode = args["mode"]
             return {"mode": args["mode"], "version": 4}
+        if tool == "get_pinned_drawings":
+            return {"items": [PLAN]}
+        if tool == "point_on_map":
+            return {"author_sub": "service/gm-agents", "color": "#3d6bff", "x": 10, "y": 6}
         if tool == "set_music_ambiance" and getattr(self, "locked", False):
             return ToolResult(False, {"error": {"code": "ambiance_locked"}}, "ambiance_locked")
         if tool in TABLE_WRITES:
@@ -332,6 +338,25 @@ def test_claude_sets_the_altitude_of_a_token(play):
                                                                                    "expected_version": 3}
     failed, body = rpc.call("gm_token_altitude", campaign_ref=MINE, token_id=GOBLIN)  # sans altitude : refusé
     assert failed and body["error"]["code"] == "validation_error"
+
+
+def test_claude_points_at_a_door_and_reads_the_players_pinned_arrow(play):
+    """Dessin et pointeur, lot 3 (DP-10, DP-11) : le Claude MJ pointe une porte en racontant, le signal part de la table
+    chez tous ; il lit la flèche épinglée d'une joueuse avec son auteur, sa forme et ses cases."""
+    client, table = play
+    rpc = Rpc(client, GINA)
+    failed, body = rpc.call("gm_point", campaign_ref=MINE, wall_id="gate")
+    assert not failed and (body["x"], body["y"]) == (10, 6), body
+    failed, body = rpc.call("gm_point", campaign_ref=MINE, x=4.5, y=2)
+    assert not failed, body
+    assert called(table, "point_on_map") == [{"session_id": SESSION, "wall_id": "gate"}, {"session_id": SESSION, "x": 4.5, "y": 2}]
+    for args in ({}, {"x": 2}, {"x": 2, "y": 2, "wall_id": "gate"}):  # un point, ou une porte : rien d'autre
+        failed, body = rpc.call("gm_point", campaign_ref=MINE, **args)
+        assert failed and body["error"]["code"] == "validation_error", args
+    failed, body = rpc.call("gm_drawings", campaign_ref=MINE)
+    assert not failed and body["items"] == [PLAN]
+    assert called(table, "get_pinned_drawings") == [{"session_id": SESSION}]
+    assert "get_pinned_drawings" in READ_TOOLS  # une lecture : table:read seulement
 
 
 def test_claude_sets_the_music_ambiance_and_keeps_a_locked_one(play):

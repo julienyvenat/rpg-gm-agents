@@ -24,6 +24,8 @@ dans `rpg-table/docs/claude-gm.md`.
 | `gm_door` | `get_table_state` + `update_door` / `use_door` | Ouvrir, fermer, verrouiller, révéler une porte secrète ; avec `token_id`, l'ouvrir pour un personnage, crocheter ou forcer (difficulté cachée) |
 | `gm_light` | `get_table_state` + `toggle_light` / `set_ambiance` | Allumer ou éteindre une lumière (carte ou pion), ambiance de la carte |
 | `gm_token_altitude` | `get_table_state` + `set_token_altitude` | Altitude d'un pion en mètres, corrigée sans règle (CDC Hauteur et altitude, HA-4) ; une chute vient de l'état posé |
+| `gm_point` | `point_on_map` | Pointer en racontant : un point `x`/`y` en cases ou le milieu d'une porte (`wall_id`), le signal du pointeur chez tous, rien de gardé ; MJ principal (CDC Dessin et pointeur, DP-10) |
+| `gm_drawings` | `get_pinned_drawings` | Plan des joueurs : dessins épinglés partagés avec forme, cases et auteur, jamais un éphémère ni un privé (DP-11) |
 | `gm_music` | `get_table_state` + `set_music_ambiance` | Ambiance sonore de la table (mode, ton ou taverne) ; refus `ambiance_locked` si le MJ l'a verrouillée |
 | `gm_progression` | characters `get_campaign_progression` | XP, montée en attente et journal des attributions du groupe (XP-7) |
 | `gm_propose_milestone` | characters `award_milestone` | Jalon atteint proposé au MJ humain (validé aussitôt sans MJ humain) ; opération dérivée de la proposition (XP-4) |

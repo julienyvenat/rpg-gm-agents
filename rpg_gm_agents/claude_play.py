@@ -33,7 +33,7 @@ SESSION_CACHE_S = 10.0
 MODES = ("narration", "exploration", "combat")
 READ_TOOLS = frozenset({"claude_find_sessions", "claude_wait_for_event", "claude_current_state", "claude_session_summary",
                         "get_table_state", "list_hidden_rolls", "claude_log_tool", "get_prepared_scenes",
-                        "get_party_vision"})
+                        "get_party_vision", "get_pinned_drawings"})
 HINTS = {  # consignes rendues à Claude avec les refus de la table (codes stables)
     "hidden_difficulty_cited": "Ne citez jamais une difficulté (DD, seuil, nombre à battre) : narrez seulement l'issue.",
     "ai_gm_suspended": "L'hôte a suspendu le MJ IA ou repris la main : n'écrivez rien, rappelez gm_wait_for_event.",
@@ -348,6 +348,18 @@ class ClaudeTable:
             raise PlayRefused("validation_error")
         return await self.command(ctx, "update_door", body, versioned=True)
 
+    async def point(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        """Dessin et pointeur, lot 3 (DP-10) : le signal du pointeur chez tous, sur un point (cases) ou au milieu d'une
+        porte ; rien n'est gardé, donc pas d'opération. Le MJ principal seul : pointer, c'est parler à la table."""
+        body: dict[str, Any] = {k: args[k] for k in ("x", "y", "wall_id") if k in args}
+        if ("wall_id" in body) == ("x" in body or "y" in body) or ("x" in body) != ("y" in body):
+            raise PlayRefused("validation_error")
+        return await self.call("point_on_map", {"session_id": await self.lead(ctx), **body})
+
+    async def drawings(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        """DP-11 : les dessins épinglés du groupe (forme, cases, auteur), jamais un éphémère ni un dessin privé du MJ."""
+        return await self.call("get_pinned_drawings", {"session_id": await self.session(ctx)})
+
     async def token_altitude(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         """Hauteur et altitude, lot 1 (HA-4) : l'altitude d'un pion, corrigée par le MJ sans règle de déplacement."""
         return await self.command(ctx, "set_token_altitude", {"token_id": str(args["token_id"]).removeprefix("token/"),
@@ -442,6 +454,8 @@ HANDLERS: dict[str, Handler] = {
     "gm_door": ClaudeTable.door,
     "gm_light": ClaudeTable.light,
     "gm_token_altitude": ClaudeTable.token_altitude,
+    "gm_point": ClaudeTable.point,
+    "gm_drawings": ClaudeTable.drawings,
     "gm_music": ClaudeTable.music,
 }
 
