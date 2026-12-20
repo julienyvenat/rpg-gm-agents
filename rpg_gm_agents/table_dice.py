@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import asyncio
 import hashlib
 import json
+import re
 from uuid import UUID, NAMESPACE_URL, uuid5
 from urllib.parse import urlsplit
 
@@ -23,6 +24,7 @@ READS = ('get_table_state', 'list_private_messages', 'list_referrals', 'list_con
 VISION_WRITES = ('update_door', 'use_door', 'toggle_light', 'set_ambiance', 'set_token_altitude')
 # Pupitre d'ambiance (lot 2) : vocabulaire de la bibliothèque libre de rpg-media, comme la table.
 MUSIC_AMBIANCES = ('narration', 'exploration', 'combat', 'calme', 'tension', 'mystere', 'victoire', 'repos', 'taverne')
+LOCATION = re.compile(r'^location/[a-z0-9]+(?:[_-][a-z0-9]+)*$')  # lieu du codex (carte du monde, lot 4)
 ZONE_WRITES = ('check_zone', 'place_zone', 'apply_zone', 'cancel_zone', 'move_zone', 'end_zone', 'reveal_zone')
 RULES_RECEIPT_LIMIT = 1024 * 1024
 
@@ -377,6 +379,21 @@ class TableDice:
         digest = hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         operation = str(uuid5(NAMESPACE_URL, f'rpg-table-{tool}:{table_id}:{turn_id}:{digest}'))
         return await self._versioned(tool, table_id, operation, body)
+
+    async def place_knowledge(self, session_id, location_id, state):
+        """Carte du monde, lot 4 (MO-12) : note un lieu du codex entendu ou visité par le groupe, comme le MJ humain. La
+        table relaie au codex avec sa délégation `reveal` et prévient les écrans ; le même état noté deux fois ne change
+        rien, un tour relancé est donc sans effet de plus."""
+        if not isinstance(location_id, str) or not LOCATION.fullmatch(location_id) or state not in ('heard', 'visited'):
+            raise ValidationFailed('Unknown place or state', reason='invalid_place')
+        table_id = self._table_id(session_id)
+        if table_id is None:
+            return {'applied': False, 'reason': 'no_table_binding'}
+        data = await self.call('set_place_knowledge', {'session_id': table_id, 'location_id': location_id, 'state': state},
+                               write=True)
+        if data.get('location_id') != location_id or data.get('state') != state:
+            raise UpstreamUnavailable(reason='table_receipt_invalid')
+        return {'location_id': location_id, 'state': state}
 
     async def music_ambiance(self, session_id, ambiance, turn_id):
         """Pupitre d'ambiance (lot 2, PA-2) : l'ambiance sonore de la table, comme le MJ. La table refuse une ambiance
@@ -795,6 +812,20 @@ def register_rules_tools(registry, table):
         _obj({'ambiance': {'type': ['string', 'null'], 'enum': ['clock', 'day', 'dusk', 'night', 'underground', None]}},
              ['ambiance']), ('narrator',)),
         lighting('set_ambiance', ('ambiance',), 'sets the ambiance'))
+
+    async def place(args, ctx):
+        if ctx.view != 'player':  # devant un MJ humain, c'est lui qui note ce que le groupe sait
+            raise GMError('The human GM notes the places at the table', reason='place_change_not_allowed')
+        return await table.place_knowledge(ctx.session_id, args.get('location_id'), args.get('state'))
+
+    registry.register_local(ToolDef(
+        'reveal_place', 'local', 'local:table_place_knowledge',
+        "World map: note a place of the universe as heard (an NPC or a document speaks of it: the players see its name "
+        "at an approximate spot, blurred) or visited (the party goes through it: its exact position). location_id is a "
+        "codex location/<slug> you read. Never for a place the party should not learn of yet; a GM-only place is "
+        "refused. Narrate as usual: the map updates by itself.",
+        _obj({'location_id': {'type': 'string', 'maxLength': 120}, 'state': {'type': 'string', 'enum': ['heard', 'visited']}},
+             ['location_id', 'state']), ('narrator',)), place)
 
     async def point(args, ctx):
         if ctx.view != 'player':  # devant un MJ humain, le MJ IA ne parle pas à la table : il ne la pointe pas non plus

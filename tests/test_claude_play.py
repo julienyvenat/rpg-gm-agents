@@ -84,6 +84,8 @@ class FakeTable:
             return {"mode": args["mode"], "version": 4}
         if tool == "get_pinned_drawings":
             return {"items": [PLAN]}
+        if tool == "set_place_knowledge":
+            return {"location_id": args["location_id"], "state": args["state"]}
         if tool == "point_on_map":
             return {"author_sub": "service/gm-agents", "color": "#3d6bff", "x": 10, "y": 6}
         if tool == "set_music_ambiance" and getattr(self, "locked", False):
@@ -358,6 +360,23 @@ def test_claude_sets_the_altitude_of_a_token(play):
                                                                                    "expected_version": 3}
     failed, body = rpc.call("gm_token_altitude", campaign_ref=MINE, token_id=GOBLIN)  # sans altitude : refusé
     assert failed and body["error"]["code"] == "validation_error"
+
+
+def test_claude_notes_a_place_heard_then_visited(play):
+    """Carte du monde, lot 4 (MO-12) : le Claude MJ note un lieu entendu, puis visité ; la table relaie au codex."""
+    client, table = play
+    rpc = Rpc(client, GINA)
+    for state in ("heard", "visited"):
+        failed, body = rpc.call("gm_reveal_place", campaign_ref=MINE, location_id="location/ruines-de-karr", state=state)
+        assert not failed and body["state"] == state, body
+    assert [(a["location_id"], a["state"]) for a in called(table, "set_place_knowledge")] == [
+        ("location/ruines-de-karr", "heard"), ("location/ruines-de-karr", "visited")]
+    assert all(a["session_id"] == SESSION for a in called(table, "set_place_knowledge"))
+    for args in ({"location_id": "npc/mara", "state": "heard"}, {"location_id": "location/x", "state": "secret"}):
+        failed, body = rpc.call("gm_reveal_place", campaign_ref=MINE, **args)
+        assert failed and body["error"]["code"] == "validation_error"
+    failed, _ = Rpc(client, ANA).call("gm_reveal_place", campaign_ref=MINE, location_id="location/x", state="heard")
+    assert failed and len(called(table, "set_place_knowledge")) == 2  # une joueuse ne note rien
 
 
 def test_claude_points_at_a_door_and_reads_the_players_pinned_arrow(play):

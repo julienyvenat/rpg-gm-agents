@@ -394,6 +394,14 @@ def _fight() -> list[GatewayTool]:
                     "moteur compris.",
                     {"token_id": _TOKEN, "altitude_m": {"type": "number", "minimum": -10000, "maximum": 10000}},
                     ("token_id", "altitude_m")),
+        # Carte du monde, lot 4 (MO-9, MO-12, MO-13) : ce que le groupe sait d'un lieu, noté par la table au codex.
+        GatewayTool("gm_reveal_place", "gm", f"{LEAD} Carte du monde : noter un lieu du codex entendu (un PNJ ou un document "
+                    "en parle : les joueurs voient son nom, flou, à un emplacement approximatif) ou visité (le groupe le "
+                    "traverse : position exacte). location_id = location/<slug> lu dans le codex. Jamais un lieu que le groupe "
+                    "ne doit pas encore connaître ; un lieu réservé au MJ est refusé.",
+                    {"location_id": {"type": "string", "pattern": r"^location/[a-z0-9]+(?:[_-][a-z0-9]+)*$", "maxLength": 120},
+                     "state": {"type": "string", "enum": ["heard", "visited"]}},
+                    ("location_id", "state")),
         # Dessin et pointeur partagé, lot 3 (DP-10, DP-11) : pointer en racontant, lire le plan épinglé des joueurs.
         GatewayTool("gm_point", "gm", f"{LEAD} Pointer sur la carte en racontant : le même signal animé que le pointeur des "
                     "joueurs apparaît chez tous, TV comprise (2,4 s). Soit x et y en cases (fractions comprises, coin haut "
