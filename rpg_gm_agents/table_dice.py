@@ -531,6 +531,50 @@ class TableDice:
                                                   'lang': lang}, write=True, retry=True)
         return travel_summary(data) | {'advanced': True}
 
+    async def halt_travel(self, session_id, at, *, reason=None, label=None, ref=None, lang='en'):
+        """Rencontre en route (lot 3, MO-11) : le voyage s'arrête au moment `at` de la journée en cours ; la rencontre reste
+        au MJ, `reason` est dit aux joueurs. Une fois par itinéraire, journée et moment."""
+        table_id = self._table_id(session_id)
+        if table_id is None:
+            return {'halted': False, 'reason': 'no_table_binding'}
+        route = (await self.call('get_travel', {'session_id': table_id})).get('route') or {}
+        if route.get('status') != 'validated':
+            return {'halted': False, 'reason': 'no_journey'}
+        operation = str(uuid5(NAMESPACE_URL, f'rpg-table-travel-halt:{table_id}:{route["id"]}:{route.get("day")}:{at}'))
+        body = {'session_id': table_id, 'operation_id': operation, 'route_id': route['id'], 'at': at, 'lang': lang}
+        for key, value in (('reason', reason), ('label', label), ('ref', ref)):
+            if value:
+                body[key] = value
+        return travel_summary(await self.call('halt_travel', body, write=True, retry=True)) | {'halted': True}
+
+    async def resume_travel(self, session_id):
+        """La scène de la rencontre est jouée : le voyage reprend (le jour suivant finit la journée entamée)."""
+        table_id = self._table_id(session_id)
+        if table_id is None:
+            return {'resumed': False, 'reason': 'no_table_binding'}
+        route = (await self.call('get_travel', {'session_id': table_id})).get('route') or {}
+        if route.get('status') != 'halted':
+            return {'resumed': False, 'reason': 'not_halted'}
+        operation = str(uuid5(NAMESPACE_URL, f'rpg-table-travel-resume:{table_id}:{route["id"]}:{route.get("day")}:{route.get("at")}'))
+        data = await self.call('resume_travel', {'session_id': table_id, 'operation_id': operation, 'route_id': route['id']},
+                               write=True, retry=True)
+        return travel_summary(data) | {'resumed': True}
+
+    async def plan_travel_encounter(self, session_id, day, at, label, ref=None):
+        """Rencontre prévue par le scénario sur un tronçon du voyage en cours : le jour `day`, au moment `at`."""
+        table_id = self._table_id(session_id)
+        if table_id is None:
+            return {'planned': False, 'reason': 'no_table_binding'}
+        route = (await self.call('get_travel', {'session_id': table_id})).get('route') or {}
+        if route.get('status') not in ('proposed', 'validated'):
+            return {'planned': False, 'reason': 'no_journey'}
+        digest = hashlib.sha256(json.dumps([day, at, label, ref]).encode()).hexdigest()
+        operation = str(uuid5(NAMESPACE_URL, f'rpg-table-travel-plan:{table_id}:{route["id"]}:{digest}'))
+        body = {'session_id': table_id, 'operation_id': operation, 'route_id': route['id'], 'day': day, 'at': at, 'label': label}
+        if ref:
+            body['ref'] = ref
+        return travel_summary(await self.call('plan_travel_encounter', body, write=True, retry=True))
+
     async def advance_clock(self, session_id, change, turn_id, lang='en'):
         table_id = self._table_id(session_id)
         if table_id is None:
@@ -686,11 +730,13 @@ def rules_summary(data):
 
 
 def travel_summary(data):
-    """Ce que le MJ IA garde d'un voyage : l'itinéraire et l'horloge, sans le trajet passé point par point."""
+    """Ce que le MJ IA garde d'un voyage : l'itinéraire et l'horloge, sans le trajet passé point par point ; la rencontre
+    en cours et celles prévues (lot 3) sont au MJ seul."""
     route = (data or {}).get('route') or {}
-    return {'route_id': route.get('id'), 'status': route.get('status'), 'day': route.get('day'), 'days': route.get('days'),
-            'distance_miles': route.get('distance_miles'), 'referral': route.get('referral'),
-            'clock': (data or {}).get('clock')}
+    summary = {'route_id': route.get('id'), 'status': route.get('status'), 'day': route.get('day'), 'days': route.get('days'),
+               'distance_miles': route.get('distance_miles'), 'referral': route.get('referral'),
+               'clock': (data or {}).get('clock')}
+    return summary | {k: route[k] for k in ('encounter', 'planned', 'halt_reason') if route.get(k)}
 
 
 def register_rules_tools(registry, table):
@@ -748,6 +794,22 @@ def register_rules_tools(registry, table):
         if ctx.view != 'player':
             raise GMError('The human GM moves the journey on at the table', reason='travel_not_allowed')
         return await table.advance_travel(ctx.session_id, ctx.turn_id, ctx.lang)
+
+    async def halt(args, ctx):
+        if ctx.view != 'player':
+            raise GMError('The human GM stops the journey at the table', reason='travel_not_allowed')
+        return await table.halt_travel(ctx.session_id, args['at'], reason=args.get('reason'), label=args.get('label'),
+                                       ref=args.get('ref'), lang=ctx.lang)
+
+    async def resume(args, ctx):
+        if ctx.view != 'player':
+            raise GMError('The human GM resumes the journey at the table', reason='travel_not_allowed')
+        return await table.resume_travel(ctx.session_id)
+
+    async def plan(args, ctx):
+        if ctx.view != 'player':
+            raise GMError('The human GM plans encounters at the table', reason='travel_not_allowed')
+        return await table.plan_travel_encounter(ctx.session_id, args['day'], args['at'], args['label'], args.get('ref'))
 
     def playing(ctx, what):
         if ctx.view != 'player':
@@ -836,7 +898,8 @@ def register_rules_tools(registry, table):
         "party is, and start the journey. pace slow|normal|fast; terrain (arctic, coastal, desert, forest, grassland, "
         "hill, mountain, swamp, underdark, urban, waterborne); road; mounted. The rules engine estimates the days; give "
         "distance_miles when the map has no scale, and days only for a boat. Then call advance_travel once per day of "
-        "travel, narrating each day.",
+        "travel, narrating each day; before a day you may check for an encounter with roll_travel_encounter, and an "
+        "encounter of your scenario on the way is set with plan_travel_encounter.",
         _obj({'map_id': {'type': 'string', 'maxLength': 120}, 'to_place': {'type': 'string', 'maxLength': 200},
               'pace': {'type': 'string', 'enum': ['slow', 'normal', 'fast']},
               'terrain': {'type': 'string', 'maxLength': 30}, 'road': {'type': 'boolean'}, 'mounted': {'type': 'boolean'},
@@ -854,6 +917,27 @@ def register_rules_tools(registry, table):
         "Next day of the validated journey: the game clock moves on by one travel day (the last one: the rest of the way) "
         "and the party's pin moves along the route; status arrived at the destination.",
         _obj({}, []), ('narrator',)), next_day)
+    moment = {'type': 'number', 'exclusiveMinimum': 0, 'exclusiveMaximum': 1,
+              'description': 'time of the day in progress: 0.25 morning, 0.5 midday, 0.75 evening'}
+    registry.register_local(ToolDef(
+        'halt_travel', 'local', 'local:table_travel_halt',
+        "An encounter on the road: stop the journey at time `at` of the day in progress. The clock stops at the encounter "
+        "time, the party's pin at its place on the map, status halted; then play the scene. label and ref (e.g. "
+        "codex:encounter/<slug>) stay with you; reason is the one line the players see. Then resume_travel.",
+        _obj({'at': moment, 'reason': {'type': 'string', 'maxLength': 500}, 'label': {'type': 'string', 'maxLength': 300},
+              'ref': {'type': 'string', 'maxLength': 200}}, ['at']), ('narrator',)), halt)
+    registry.register_local(ToolDef(
+        'resume_travel', 'local', 'local:table_travel_resume',
+        "The encounter is over: the journey goes on. The next advance_travel ends the day in progress; the total time of "
+        "the journey is unchanged.",
+        _obj({}, []), ('narrator',)), resume)
+    registry.register_local(ToolDef(
+        'plan_travel_encounter', 'local', 'local:table_travel_plan',
+        "Set an encounter of your scenario on a stretch of the journey: day (1 = the first day of travel) and time `at`. "
+        "That day, advance_travel stops the journey at that time (status halted, the encounter returned to you only).",
+        _obj({'day': {'type': 'integer', 'minimum': 1, 'maximum': 365}, 'at': moment,
+              'label': {'type': 'string', 'minLength': 1, 'maxLength': 300}, 'ref': {'type': 'string', 'maxLength': 200}},
+             ['day', 'at', 'label']), ('narrator',)), plan)
     registry.register_local(ToolDef(
         'list_conditions', 'local', 'local:table_condition_catalog',
         "List the conditions of the game's rules system (id, name, effects, how they end). Use these ids with "
