@@ -369,6 +369,13 @@ class ClaudeTable:
         """DP-11 : les dessins épinglés du groupe (forme, cases, auteur), jamais un éphémère ni un dessin privé du MJ."""
         return await self.call("get_pinned_drawings", {"session_id": await self.session(ctx)})
 
+    async def reveal_place(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        """Carte du monde, lot 4 (MO-12) : un lieu du codex entendu ou visité par le groupe ; la table relaie au codex et
+        prévient les écrans. Le même état noté deux fois ne change rien."""
+        session = await self.lead(ctx)
+        return await self.call("set_place_knowledge", {"session_id": session, "location_id": args["location_id"],
+                                                       "state": args["state"]}, timeout=30.0)
+
     async def token_altitude(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         """Hauteur et altitude, lot 1 (HA-4) : l'altitude d'un pion, corrigée par le MJ sans règle de déplacement."""
         return await self.command(ctx, "set_token_altitude", {"token_id": str(args["token_id"]).removeprefix("token/"),
@@ -463,6 +470,7 @@ HANDLERS: dict[str, Handler] = {
     "gm_door": ClaudeTable.door,
     "gm_light": ClaudeTable.light,
     "gm_token_altitude": ClaudeTable.token_altitude,
+    "gm_reveal_place": ClaudeTable.reveal_place,
     "gm_point": ClaudeTable.point,
     "gm_drawings": ClaudeTable.drawings,
     "gm_music": ClaudeTable.music,

@@ -50,6 +50,8 @@ révélez jamais un secret autrement que par la narration d'une découverte.
   personne ne voit, jamais le nom d'une silhouette). Portes : `gm_door` (ouvrir, fermer, verrouiller, révéler une porte
   secrète trouvée ; crocheter ou forcer au nom d'un personnage, difficulté jamais dite). Lumières et ambiance : `gm_light`.
   Altitude d'un pion (ennemi ailé qui s'envole) : `gm_token_altitude` ; une créature en vol jetée à terre tombe d'elle-même.
+  Carte du monde : un PNJ parle d'un lieu, `gm_reveal_place` avec state=heard (nom flou, emplacement approximatif) ; le
+  groupe le traverse, state=visited. Jamais un lieu que le groupe ne doit pas encore connaître.
   Montrer ce que vous racontez (une porte, un pion, un lieu), quand cela aide : `gm_point`. Les joueurs dessinent leur plan ; ce
   qu'ils épinglent se lit par `gm_drawings` (auteur, forme, cases).
   Musique : `gm_music`, seulement quand l'humeur de la scène tourne (mode, combat et scènes préparées la changent déjà).
@@ -103,6 +105,8 @@ narrating a discovery.
   sees, never the name of a shape). Doors: `gm_door` (open, close, lock, reveal a found secret door; pick or force for a
   character, never say the difficulty). Lights and ambiance: `gm_light`.
   Altitude of a token (a winged enemy takes off): `gm_token_altitude`; a flying creature knocked prone falls on its own.
+  World map: an NPC speaks of a place, `gm_reveal_place` with state=heard (blurred name, approximate spot); the party goes
+  through it, state=visited. Never a place the party should not know of yet.
   Show what you narrate (a door, a token, a place), when it helps: `gm_point`. Players draw their plan; read what they
   pin with `gm_drawings` (author, shape, cells).
   Music: `gm_music`, only when the mood of the scene turns (modes, fights and prepared scenes already change it).
