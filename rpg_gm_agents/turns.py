@@ -644,7 +644,7 @@ class TurnService:
         decision = await travel.verdict(self.llm, budget, req.text, current, story, req.lang)
         await self._authority(req, ctx.turn_id)
         await self.table.decide_route(req.session_id, req.route_id, "validate" if decision.accept else "refuse",
-                                      decision.reason or None)
+                                      decision.reason or None, decision.days if decision.accept else None)
         # Au MJ seulement : la table diffuse elle-même l'itinéraire validé ou retiré.
         emit(Event("travel_route.decided", {"route_id": req.route_id, "accepted": decision.accept,
                                             "reason": decision.reason}, "gm"))

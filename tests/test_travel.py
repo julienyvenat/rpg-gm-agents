@@ -117,3 +117,21 @@ def test_the_ai_gm_traces_a_route_then_moves_the_journey_day_by_day():
     operations = [args['operation_id'] for args in sent(backend, 'advance_travel')]
     assert len(set(operations)) == 3
     assert asyncio.run(table.advance_travel('s', 't3')) == {'advanced': False, 'reason': 'no_journey'}
+
+
+def test_a_boat_route_is_validated_with_the_days_the_ai_gm_decides():
+    """Voie d'eau : pas de durée des règles, le MJ IA la donne en validant ; sans elle, rien n'est envoyé."""
+    world = World()
+    pcs = [world.characters.add_pc(name="Lyra")]
+    backend = TravelTable()
+    backend.view = lambda base=backend.view: (lambda v: v | {'route': v['route'] | {'estimate': None, 'days': None,
+                                                                                    'referral': 'vessel_speed'}})(base())
+    svc = services_with([{"accept": True, "reason": "Le bac part à l'aube.", "days": 2}], backend, world)
+    play(svc, pcs, ["Lyra"], turn())
+    [decision] = sent(backend, 'decide_route')
+    assert decision['decision'] == 'validate' and decision['days'] == 2
+    silent = TravelTable()
+    silent.view = backend.view
+    svc = services_with([{"accept": True, "reason": "En route."}], silent, world)
+    [played] = play(svc, pcs, ["Lyra"], turn())
+    assert sent(silent, 'decide_route') == [] and [e for e in played["events"] if e["event"] == "error"]

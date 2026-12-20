@@ -490,6 +490,16 @@ class TableDice:
             return travel_summary(data)  # durée renvoyée au MJ (bateau) : redemander avec `days`
         return await self.decide_route(session_id, proposed, 'validate', days=route.get('days'))
 
+    async def place_party(self, session_id, map_id, x, y, turn_id):
+        """Pose l'épingle du groupe (départ d'un voyage sur une autre carte) ; refusé sur une carte cachée aux joueurs."""
+        table_id = self._table_id(session_id)
+        if table_id is None:
+            return {'placed': False, 'reason': 'no_table_binding'}
+        operation = str(uuid5(NAMESPACE_URL, f'rpg-table-place:{table_id}:{turn_id}:{map_id}:{x}:{y}'))
+        data = await self.call('place_party', {'session_id': table_id, 'operation_id': operation, 'map_id': map_id, 'x': x, 'y': y},
+                               write=True, retry=True)
+        return {'placed': True, 'map_id': data.get('map_id'), 'position': data.get('position')}
+
     async def advance_travel(self, session_id, turn_id, lang='en'):
         """Jour suivant du voyage validé : l'horloge et l'épingle avancent d'une journée."""
         table_id = self._table_id(session_id)
@@ -699,7 +709,7 @@ def register_rules_tools(registry, table):
         maps = await table.world_maps(ctx.session_id, ctx.lang) or {}
         return {'world': maps.get('world'), 'maps': [
             {'map_id': m.get('id'), 'name': m.get('name'), 'level': m.get('level'),
-             'places': [{k: p.get(k) for k in ('location_id', 'name', 'state')} for p in (m.get('places') or [])][:100]}
+             'places': [{k: p.get(k) for k in ('location_id', 'name', 'state', 'x', 'y')} for p in (m.get('places') or [])][:100]}
             for m in (maps.get('items') or [])][:50]}
 
     async def journey(args, ctx):
@@ -711,6 +721,11 @@ def register_rules_tools(registry, table):
         route = {k: args[k] for k in ('map_id', 'to_place', 'pace', 'terrain', 'road', 'mounted', 'distance_miles', 'days')
                  if args.get(k) is not None}
         return await table.trace_route(ctx.session_id, route, ctx.turn_id, ctx.lang)
+
+    async def place(args, ctx):
+        if ctx.view != 'player':
+            raise GMError('The human GM places the party at the table', reason='travel_not_allowed')
+        return await table.place_party(ctx.session_id, args['map_id'], args['x'], args['y'], ctx.turn_id)
 
     async def next_day(args, ctx):
         if ctx.view != 'player':
@@ -811,6 +826,12 @@ def register_rules_tools(registry, table):
               'distance_miles': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 100000},
               'days': {'type': 'integer', 'minimum': 1, 'maximum': 365}}, ['map_id', 'to_place']),
         ('narrator',)), trace)
+    registry.register_local(ToolDef(
+        'place_party', 'local', 'local:table_travel_place',
+        "Put the party's golden pin on a map the players can see (x, y: fractions of the map image, e.g. a place's "
+        "position from list_world_places), before tracing a route from another map.",
+        _obj({'map_id': {'type': 'string', 'maxLength': 120}, 'x': {'type': 'number', 'minimum': 0, 'maximum': 1},
+              'y': {'type': 'number', 'minimum': 0, 'maximum': 1}}, ['map_id', 'x', 'y']), ('narrator',)), place)
     registry.register_local(ToolDef(
         'advance_travel', 'local', 'local:table_travel_day',
         "Next day of the validated journey: the game clock moves on by one travel day (the last one: the rest of the way) "
