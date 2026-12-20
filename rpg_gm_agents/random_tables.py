@@ -28,6 +28,7 @@ from rpg_gm_agents.errors import GMError, UpstreamUnavailable, ValidationFailed
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE
 from rpg_gm_agents.safety import line_themes, scenario_themes
+from rpg_gm_agents.table_dice import travel_summary
 
 SLUG = r'[a-z0-9]+(?:-[a-z0-9]+)*'
 UNIVERSE_TABLE = re.compile(rf'^random-table/{SLUG}$')
@@ -195,7 +196,11 @@ def register_random_table_tools(registry, table, memory, safety):
         arrête le voyage sur la carte à son moment de la journée. Le résultat reste au MJ IA."""
         live(ctx)
         journey = await table.travel(ctx.session_id) or {}
-        if ((journey.get('route') or {}).get('status')) != 'validated':
+        status = (journey.get('route') or {}).get('status')
+        if status == 'halted':  # une rencontre est en cours (tour relancé compris) : la jouer, puis resume_travel
+            return {'drawn': False, 'reason': 'journey_halted', 'journey': travel_summary(journey),
+                    'note': 'The journey is already stopped on an encounter: play it, then resume_travel.'}
+        if status != 'validated':
             return {'drawn': False, 'reason': 'no_journey', 'note': 'No journey under way: nothing was drawn.'}
         out = await roll({'table': args['table']}, ctx)
         if not out.get('drawn'):

@@ -33,13 +33,20 @@ def journey(status='validated'):
                                                                                  if state['encounter'] else {})}
 
     async def travel_call(tool, arguments, *, token, request_id):
-        if tool not in ('get_travel', 'halt_travel', 'resume_travel', 'plan_travel_encounter'):
+        if tool not in ('get_travel', 'halt_travel', 'resume_travel', 'plan_travel_encounter', 'advance_travel'):
             return await parent(tool, arguments, token=token, request_id=request_id)
         backend.calls.append((tool, dict(arguments)))
         assert arguments['session_id'] == TABLE
         if tool == 'halt_travel':
             state.update(status='halted', at=arguments['at'], encounter={'source': 'gm', 'label': arguments.get('label'),
                                                                         'day': 2, 'at': arguments['at']})
+        elif tool == 'advance_travel':
+            due = [p for p in state['planned'] if p['day'] == state['day'] + 1 and p['at'] > state['at']]
+            if due:  # comme rpg-table : la journée s'arrête sur la rencontre prévue
+                state['planned'].remove(due[0])
+                state.update(status='halted', at=due[0]['at'], encounter={'source': 'scenario', 'label': due[0]['label']})
+            else:
+                state.update(day=state['day'] + 1, at=0.0)
         elif tool == 'resume_travel':
             state['status'] = 'validated'
         elif tool == 'plan_travel_encounter':
@@ -88,7 +95,7 @@ def test_an_encounter_drawn_on_the_road_stops_the_journey_and_stays_with_the_gm(
     # Voyage arrêté : pas de deuxième tirage tant que le MJ IA ne l'a pas repris.
     again = call(world, 'roll_travel_encounter', {'table': 'random-table/routes-du-royaume'},
                  CallContext(**{**ctx.__dict__, 'random_table_rolls': []}))
-    assert again.data['reason'] == 'no_journey' and len(backend.sent('halt_travel')) == 1 and len(backend.sent('roll')) == 1
+    assert again.data['reason'] == 'journey_halted' and again.data['journey']['status'] == 'halted' and len(backend.sent('halt_travel')) == 1 and len(backend.sent('roll')) == 1
 
 
 def test_no_journey_no_draw_and_resume_then_planned_encounter():
@@ -122,3 +129,21 @@ def test_the_human_gm_consultation_cannot_stop_the_journey():
         with pytest.raises(GMError):
             call(world, name, args, consult)
     assert backend.sent('halt_travel') == [] and 'Brigands' not in json.dumps(backend.calls)
+
+
+def test_after_a_planned_encounter_and_resume_the_next_day_call_finishes_the_day():
+    """Une rencontre prévue arrête la journée ; après la reprise, `advance_travel` est une autre opération (sinon la table
+    rejouerait l'arrêt et le voyage resterait bloqué)."""
+    world, backend, memory, ctx = journey()
+    call(world, 'plan_travel_encounter', {'day': 2, 'at': 0.5, 'label': 'Embuscade'}, ctx)
+    stopped = call(world, 'advance_travel', {}, ctx)
+    assert stopped.data['status'] == 'halted' and stopped.data['encounter']['label'] == 'Embuscade'
+    call(world, 'resume_travel', {}, ctx)
+    finished = call(world, 'advance_travel', {}, ctx)
+    assert finished.data['status'] == 'validated' and finished.data['day'] == 2
+    first, second = [a['operation_id'] for a in backend.sent('advance_travel')]
+    assert first != second
+    # Un arrêt demandé sur un voyage déjà arrêté (tour relancé) rend l'état en cours sans nouvelle commande.
+    call(world, 'halt_travel', {'at': 0.25}, ctx)
+    again = call(world, 'halt_travel', {'at': 0.25}, ctx)
+    assert again.data['halted'] is True and len(backend.sent('halt_travel')) == 1

@@ -526,7 +526,10 @@ class TableDice:
         route = current.get('route') or {}
         if route.get('status') != 'validated':
             return {'advanced': False, 'reason': 'no_journey'}
-        operation = str(uuid5(NAMESPACE_URL, f'rpg-table-travel-day:{table_id}:{route.get("id")}:{route.get("day")}'))
+        # Le moment déjà passé de la journée compte : après une rencontre et sa reprise, la journée se finit (autre opération).
+        at = route.get('at') or 0
+        operation = str(uuid5(NAMESPACE_URL, f'rpg-table-travel-day:{table_id}:{route.get("id")}:{route.get("day")}'
+                                             + (f':{at}' if at else '')))
         data = await self.call('advance_travel', {'session_id': table_id, 'operation_id': operation, 'route_id': route['id'],
                                                   'lang': lang}, write=True, retry=True)
         return travel_summary(data) | {'advanced': True}
@@ -537,7 +540,10 @@ class TableDice:
         table_id = self._table_id(session_id)
         if table_id is None:
             return {'halted': False, 'reason': 'no_table_binding'}
-        route = (await self.call('get_travel', {'session_id': table_id})).get('route') or {}
+        current = await self.call('get_travel', {'session_id': table_id})
+        route = current.get('route') or {}
+        if route.get('status') == 'halted':  # déjà arrêté (tour relancé) : l'état en cours, rien de neuf
+            return travel_summary(current) | {'halted': True}
         if route.get('status') != 'validated':
             return {'halted': False, 'reason': 'no_journey'}
         operation = str(uuid5(NAMESPACE_URL, f'rpg-table-travel-halt:{table_id}:{route["id"]}:{route.get("day")}:{at}'))
