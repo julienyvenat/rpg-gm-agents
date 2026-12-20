@@ -108,6 +108,7 @@ applique les effets.
 | `list_world_places` | narrateur | `get_world_maps` | Cartes et lieux placés (`location_id`, nom, état ; lieux secrets pour le MJ IA seul) |
 | `get_travel` | narrateur | `get_travel` | Voyage en cours : statut, jour, durée, distance (sans le trajet point par point) |
 | `trace_travel_route` | narrateur | `propose_route` puis `decide_route` | Trace l'itinéraire vers un lieu et le valide ; refusé en consultation |
+| `place_party` | narrateur | `place_party` | Pose l'épingle du groupe sur une carte que voient les joueurs ; refusé en consultation |
 | `advance_travel` | narrateur | `advance_travel` | Jour suivant : horloge et épingle avancent d'une journée ; refusé en consultation |
 
 - L'`operation_id` vient du tour et de la demande : un tour rejoué ne relance aucun dé et n'applique rien deux fois.
@@ -141,7 +142,8 @@ non envoyé, `range_request_id` seulement avec ce déclencheur).
 MO-7 : un joueur propose un itinéraire sur la carte du monde ; la table envoie au MJ IA un tour `trigger: "travel_route"`
 avec `route_id` (`route/<uuid>`), le texte du tour donne la distance, le rythme et la durée estimée par rpg-rules. Le tour
 ne passe ni par le routeur ni par l'arbitre et ne narre rien : le MJ IA lit le voyage (`get_travel`, sans coordonnées) et
-les dernières lignes de l'histoire, décide en une sortie structurée `TravelVerdict` (`accept`, `reason`), puis répond par
+les dernières lignes de l'histoire, décide en une sortie structurée `TravelVerdict` (`accept`, `reason`, et `days` pour un bateau,
+dont les règles ne donnent pas la durée : sans `days`, rien n'est envoyé, `route_days_missing`), puis répond par
 l'outil de la table `decide_route` (`validate` ou `refuse`, opération stable par itinéraire et décision). Un refus sans
 raison n'est pas envoyé (`route_refusal_unexplained`) : l'itinéraire reste proposé à la table. Événement du tour (MJ seul) :
 `travel_route.decided`. Faux modèle réactif (démo) : itinéraire validé. En jeu, le narrateur trace lui-même un itinéraire
