@@ -18,9 +18,10 @@ def journal(e, who="mj", role=None, scope=("gm-agents:journal",)):
 
 def notebook(e):
     with Session(e.services.engine) as db:
-        for character, title in ((e.pc, "Maëlle"), (e.pc2, "Maëlle, la passeuse")):
+        for character, title, content in ((e.pc, "Maëlle", "Elle tient le bac et connaît le gardien."),
+                                          (e.pc2, "Maëlle, la passeuse", "Elle tient le bac.")):
             db.add(NotebookAutoEntry(campaign_ref=CAMP, character_id=character, codex_ref="codex:npc/maelle",
-                                     kind="npc", title=title, content="Elle tient le bac."))
+                                     kind="npc", title=title, content=content))
         db.add(NotebookAutoEntry(campaign_ref=CAMP, character_id=e.pc, codex_ref="codex:location/quai", kind="place",
                                  title="Le quai", content="Brumeux."))
         db.add(NotebookAutoEntry(campaign_ref=CAMP, character_id=e.pc, codex_ref="codex:noted_item/cle", kind="item",
@@ -48,7 +49,7 @@ def test_players_version_is_written_from_the_players_view_only(tmp_path):
                                        "bridge": "Puis vint « La traversée »."}
         assert body["chapters"][1] == {"session_ref": other["session_ref"], "text": None, "bridge": None}
         assert body["intro"].startswith("Voici le récit")
-        assert [n["name"] for n in body["npcs"]] == ["Maëlle, la passeuse"]  # une entrée par entité, la plus récente
+        assert body["npcs"] == [{"name": "Maëlle", "text": "Elle tient le bac et connaît le gardien."}]  # la plus complète
         assert body["places"] == [{"name": "Le quai", "text": "Brumeux."}]  # ni objets ni quêtes
     # Le modèle n'a reçu que le résumé joueurs, une seule fois (la seconde demande reprend les mêmes textes).
     sent = journal_requests(e)
@@ -76,6 +77,9 @@ def test_gm_version_is_for_the_campaign_gm_only(tmp_path):
     # Scope signé par le hub seul : un jeton ordinaire du MJ ne suffit pas.
     reader = journal(e, "mj", scope=("gm-agents:read", "gm-agents:write", "gm-agents:turn", "gm-agents:run"))
     assert e.client.post(PATH, json=body, headers=reader).status_code == 403
+    machine = {"Authorization": "Bearer " + e.issuer.mint(sub="service/table", token_use="service", roles=["service"],
+                                                        scope=["gm-agents:journal"], campaigns={CAMP: "gm"})}
+    assert e.client.post(PATH, json=body, headers=machine).status_code == 403  # jamais un service
     r = e.client.post(PATH, json=body, headers=journal(e, "mj"))
     assert r.status_code == 200, r.text
     out = r.json()

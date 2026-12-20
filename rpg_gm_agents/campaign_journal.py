@@ -42,12 +42,13 @@ class CampaignJournal:
                                                             col(NotebookAutoEntry.kind).in_(("npc", "place")))
                             .order_by(col(NotebookAutoEntry.updated_at).desc(), col(NotebookAutoEntry.id).desc())).all()
         texts = {row.hub_session_id: row.text for row in recaps}
-        seen: set[str] = set()
+        best: dict[str, NotebookAutoEntry] = {}
+        for note in notes:  # par entité : le texte le plus complet du groupe, le plus récent à longueur égale
+            if note.codex_ref not in best or len(note.content) > len(best[note.codex_ref].content):
+                best[note.codex_ref] = note
         known: dict[str, list[dict[str, str]]] = {"npc": [], "place": []}
-        for note in notes:  # le plus récent d'abord : ce que le groupe sait de plus complet sur cette entité
-            if note.codex_ref not in seen:
-                seen.add(note.codex_ref)
-                known[note.kind].append({"name": note.title, "text": note.content})
+        for note in best.values():
+            known[note.kind].append({"name": note.title, "text": note.content})
         for rows in known.values():
             rows.sort(key=lambda row: row["name"].casefold())
         return {"texts": texts, "npcs": known["npc"], "places": known["place"]}

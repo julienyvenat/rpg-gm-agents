@@ -30,7 +30,7 @@ Réponse :
 
 - Version `players` : `text` est le résumé joueurs de la séance (`campaign_recap`, rédigé à partir de la seule vue
   joueurs, MC-8), `null` s'il n'y en a pas ; `npcs` et `places` viennent des carnets automatiques
-  (`notebook_auto_entry`, partie publique et projection joueur), une entrée par entité, la plus récente.
+  (`notebook_auto_entry`, partie publique et projection joueur), une entrée par entité, la plus complète (la plus récente à longueur égale).
 - Version `gm` : `text`, `npcs` et `places` sont vides, le hub garde ses propres textes.
 - `intro` et `bridge` : écrits par le modèle de mémoire (`MODEL_MEMORY`, plafond `GM_AGENTS_MEMORY_MAX_*`) à partir des
   seuls textes de la version, dans la langue demandée. Mêmes textes, même version et même langue : réponse reprise de la
