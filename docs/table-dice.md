@@ -194,6 +194,7 @@ silhouette reste permis. Carte sans murs : rien ne change.
 | `use_door` | arbitre, narrateur | `use_door` | Un personnage ouvre ou ferme une porte adjacente ; verrouillée : `method` `pick` ou `force`, jet de rpg-rules à difficulté cachée (refus `door_locked` sans méthode) |
 | `toggle_light` | narrateur | `toggle_light` | Allume ou éteint une lumière de la carte (`light_id`) ou portée (`token_id`) |
 | `set_token_altitude` | arbitre, narrateur | `set_token_altitude` | Altitude d'un pion en mètres, sans règle (HA-4) ; la table fait tomber une créature en vol quand un état l'arrête |
+| `reveal_place` | narrateur | `set_place_knowledge` | Carte du monde (MO-12) : lieu entendu (un PNJ en parle) ou visité ; MJ IA seul, jamais devant un MJ humain ; pas d'oubli |
 | `set_ambiance` | narrateur | `set_ambiance` | Ambiance : `clock`, `day`, `dusk`, `night`, `underground`, `null` |
 | `point_on_map` | narrateur | `point_on_map` | Pointe un point (`x`, `y` en cases) ou le milieu d'une porte (`wall_id`) : le signal du pointeur chez tous, rien de gardé (CDC Dessin et pointeur, DP-10) ; refus `pointer_not_allowed` en consultation |
 | `pinned_drawings` | arbitre, narrateur | `get_pinned_drawings` | Plan des joueurs : dessins épinglés partagés avec forme, cases, rayon et auteur (DP-11, lecture `table:read`) |
