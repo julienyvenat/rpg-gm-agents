@@ -152,6 +152,35 @@ def group_notebook_read(request: LLMRequest) -> ToolCall | None:
     return ToolCall("fake-notebook", "read_group_notebook", {})
 
 
+LISTEN_WORDS = ("tend l'oreille", "tends l'oreille", "listen closely")
+DC_SECTION = "playing-the-game/d20-tests/ability-checks"
+ARBITER_ACTOR = re.compile(r"Acting character \(UUID ([0-9a-fA-F-]{36})\)")
+ARBITER_ACTION = re.compile(r"^Player action: (.*)$", re.M)
+
+
+def _listening(text: str) -> bool:
+    return any(word in text.casefold().replace("’", "'") for word in LISTEN_WORDS)
+
+
+def perception_request(request: LLMRequest) -> ToolCall | None:
+    """Le joueur tend l'oreille (démo de recette, CDC Jets en un clic, JU-2) : l'arbitre lit l'échelle des DD, puis demande
+    au personnage la Perception de sa fiche (`hidden_roll` requested + check), une seule fois par tour."""
+    if not {"get_section", "hidden_roll"} <= {t.name for t in request.tools}:
+        return None
+    prompt = _last_user(request)
+    actor, action = ARBITER_ACTOR.search(prompt), ARBITER_ACTION.search(prompt)
+    if actor is None or action is None or not _listening(action.group(1)):
+        return None
+    done = {m.name for m in request.messages if m.role == "tool"}
+    if "get_section" not in done:
+        return ToolCall("fake-dc", "get_section", {"section_id": DC_SECTION})
+    if "hidden_roll" in done:
+        return None
+    return ToolCall("fake-perception", "hidden_roll", {
+        "kind": "requested", "character_id": actor.group(1), "check": "skill/perception", "label": "Perception",
+        "difficulty": 12, "rule_ref": "rules:section/" + DC_SECTION, "reason": "Le personnage tend l'oreille."})
+
+
 def group_notebook_citation(request: LLMRequest) -> str:
     """Titres du carnet de groupe reçu de l'outil (trois au plus), cités entre guillemets ; vide sans entrée."""
     out = next((m.content for m in reversed(request.messages) if m.role == "tool" and m.name == "read_group_notebook"), None)
@@ -579,8 +608,10 @@ def minimal_instance(schema: dict[str, Any]) -> Any:
 class ReactiveFakeProvider:
     """Fournisseur factice sans script. Rôles reconnus par `request.role` et le titre du schéma (classe pydantic) :
 
-    - routeur (`PlayerIntent`) : `roleplay`/`dialogue`, ou `system`/`question` si le texte joueur contient « ? » ;
-    - arbitre : texte sans outil, puis `ArbiterOutput` non mécanique (aucun jet, règle ni effet ; pas de refus) ;
+    - routeur (`PlayerIntent`) : `roleplay`/`dialogue`, ou `system`/`question` si le texte joueur contient « ? »,
+      `action`/`skill_check` si le joueur tend l'oreille ;
+    - arbitre : texte sans outil, puis `ArbiterOutput` non mécanique (aucun jet, règle ni effet ; pas de refus) ; le
+      joueur tend l'oreille : Perception de la fiche demandée par `hidden_roll`, voir `perception_request` ;
     - monteur de scène (`SceneDecision`) : `ignore` ; narrateur avec outils : narration FR en rotation ; le joueur
       évoque le carnet : `read_group_notebook`, puis les titres reçus cités, voir `group_notebook_read` ;
     - traducteur de règles (`RuleTranslation`) : recette en vigueur ou premier exemple, voir `rule_translation` ;
@@ -612,7 +643,8 @@ class ReactiveFakeProvider:
         if request.response_schema is not None:
             content = json.dumps(self._structured(request), ensure_ascii=False)
         elif request.tools:
-            call = (scenario_return(request) or group_notebook_read(request)) if request.role == "narrator" else None
+            call = ((scenario_return(request) or group_notebook_read(request)) if request.role == "narrator" else
+                    perception_request(request) if request.role == "arbiter" else None)
             if call is not None:
                 return LLMResponse(content=None, tool_calls=[call], usage=Usage(_estimate(request), 8), model=MODEL)
             content = self._text_with_tools(request)
@@ -626,6 +658,8 @@ class ReactiveFakeProvider:
         if title == "PlayerIntent":
             text = _player_text(request) or _last_user(request)
             question = "?" in text
+            if not question and _listening(text):  # démo de recette : la Perception demandée par l'arbitre
+                return {"intent": "action", "summary": text[:200], "target": None, "action_type": "skill_check"}
             return {"intent": "system" if question else "roleplay",
                     "summary": (text[:200] or "Le joueur poursuit la scène."),
                     "target": None, "action_type": "question" if question else "dialogue"}
