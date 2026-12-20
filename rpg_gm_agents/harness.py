@@ -62,7 +62,8 @@ async def play_script(script: dict[str, Any], services, character_ids: list[str]
         req = TurnRequest(session_id=sid, actor_ref=f"characters:character/{actor}", actor_name=names[int(turn.get("actor", 0))],
                           text=turn["text"], lang=script.get("lang", "en"), mode=turn.get("mode", "ai_gm"),
                           operation_id=str(uuid.uuid4()), request_id=str(uuid.uuid4()), trigger=turn.get("trigger", ""),
-                          x_card=bool(turn.get("x_card")), range_request_id=turn.get("range_request_id", ""))
+                          x_card=bool(turn.get("x_card")), range_request_id=turn.get("range_request_id", ""),
+                          route_id=turn.get("route_id", ""))
         context = begin(req.request_id)  # un tour joué hors HTTP : une action, son request_id dans journaux et appels
         try:
             events = [{"seq": ev.seq, "event": ev.event, "visibility": ev.visibility, "data": ev.data}

@@ -65,6 +65,8 @@ class TurnRequest:
     x_card: bool = False
     # `range_request` : la demande d'exception de portée à trancher (CDC Mesure des distances, MD-14).
     range_request_id: str = ''
+    # `travel_route` : l'itinéraire proposé par un joueur, à valider ou refuser (CDC Carte du monde, MO-7).
+    route_id: str = ''
 
 
 @dataclass
@@ -373,6 +375,14 @@ class TurnService:
                 emit(Event("turn.completed", {"turn_id": turn_id, "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)},
                                               "duration_ms": int((time.monotonic() - t0) * 1000)}))
                 return
+            if req.trigger == "travel_route" and not human:
+                # Itinéraire d'un joueur (MO-7) : rien à jouer, une décision du MJ, envoyée à la table.
+                state["intent"] = "travel_route"
+                await self._travel_route(req, ctx, budget, emit)
+                state["status"] = "completed"
+                emit(Event("turn.completed", {"turn_id": turn_id, "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)},
+                                              "duration_ms": int((time.monotonic() - t0) * 1000)}))
+                return
             if req.trigger in guard.SAFETY_TURNS and not human:
                 # « Corriger » (GF-12, GF-13) : rien à jouer, la dernière narration à reprendre ; jamais annulable seul.
                 state["intent"] = "correction"
@@ -624,6 +634,20 @@ class TurnService:
         # Au MJ seulement : la table montre la décision au seul joueur qui l'a demandée (MD-12).
         emit(Event("range_request.decided", {"range_request_id": req.range_request_id, "accepted": decision.accept,
                                              "reason": decision.reason}, "gm"))
+
+    async def _travel_route(self, req, ctx: CallContext, budget, emit) -> None:
+        """Itinéraire proposé par un joueur (CDC Carte du monde, MO-7) : le MJ IA le valide s'il sert l'histoire, sinon le
+        refuse en expliquant pourquoi ; la table enregistre la décision et la montre à tous."""
+        from rpg_gm_agents import travel
+        story = self.memory.context(req.session_id, "player").lines
+        current = await self.table.travel(req.session_id)
+        decision = await travel.verdict(self.llm, budget, req.text, current, story, req.lang)
+        await self._authority(req, ctx.turn_id)
+        await self.table.decide_route(req.session_id, req.route_id, "validate" if decision.accept else "refuse",
+                                      decision.reason or None)
+        # Au MJ seulement : la table diffuse elle-même l'itinéraire validé ou retiré.
+        emit(Event("travel_route.decided", {"route_id": req.route_id, "accepted": decision.accept,
+                                            "reason": decision.reason}, "gm"))
 
     async def _correct(self, req, ctx: CallContext, budget, emit) -> None:
         """Réécrit la dernière narration publique selon la correction d'un joueur, sauf si elle contredit les faits établis
