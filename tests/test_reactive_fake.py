@@ -316,3 +316,44 @@ def test_narrator_says_so_when_group_notebook_is_empty_or_unavailable():
         done = run(p.complete(LLMRequest("fake", [*asked, Message("tool", out, tool_call_id="x", name="read_group_notebook")],
                                          tools=NOTEBOOK_TOOLS, role="narrator")))
         assert not done.tool_calls and done.content and "«" not in done.content
+
+
+# ---------- Jets en un clic (lot 5, démo de recette) : le joueur tend l'oreille, l'arbitre factice demande la Perception ----------
+PC = str(uuid.uuid4())
+LISTEN_TOOLS = [ToolSpec(name, name, {"type": "object", "properties": {}}) for name in ("get_section", "hidden_roll")]
+
+
+def arbiter_user(text):
+    return Message("user", f"Acting character (UUID {PC}) sheet:\n{{}}\n\nPlayer action: {text}\nClassified as: n/a; target: none.")
+
+
+def test_router_classifies_listening_as_a_skill_check():
+    c, tb = client()
+    out = run(classify(c, "Je tends l’oreille vers la falaise.", tb))
+    assert (out.intent, out.action_type) == ("action", "skill_check")
+
+
+def test_arbiter_reads_dc_table_then_asks_the_sheet_perception_of_the_actor():
+    p = ReactiveFakeProvider()
+    asked = [Message("system", ARBITER_SYSTEM), arbiter_user("Je tends l'oreille vers la falaise.")]
+    first = run(p.complete(LLMRequest("fake", asked, tools=LISTEN_TOOLS, role="arbiter")))
+    assert [(c.name, c.arguments) for c in first.tool_calls] == [
+        ("get_section", {"section_id": "playing-the-game/d20-tests/ability-checks"})]
+    read = [*asked, Message("tool", '{"data": {"id": "playing-the-game/d20-tests/ability-checks"}}', tool_call_id="a",
+                            name="get_section")]
+    second = run(p.complete(LLMRequest("fake", read, tools=LISTEN_TOOLS, role="arbiter")))
+    [call] = second.tool_calls
+    assert call.name == "hidden_roll" and call.arguments == {
+        "kind": "requested", "character_id": PC, "check": "skill/perception", "label": "Perception", "difficulty": 12,
+        "rule_ref": "rules:section/playing-the-game/d20-tests/ability-checks", "reason": "Le personnage tend l'oreille."}
+    done = run(p.complete(LLMRequest("fake", [*read, Message("tool", "{}", tool_call_id="b", name="hidden_roll")],
+                                     tools=LISTEN_TOOLS, role="arbiter")))
+    assert not done.tool_calls and done.content
+
+
+def test_arbiter_asks_nothing_for_other_actions_or_without_hidden_rolls():
+    p = ReactiveFakeProvider()
+    other = run(p.complete(LLMRequest("fake", [arbiter_user("Je fouille le coffre.")], tools=LISTEN_TOOLS, role="arbiter")))
+    assert not other.tool_calls
+    unbound = run(p.complete(LLMRequest("fake", [arbiter_user("Je tends l'oreille.")], tools=TOOLS, role="arbiter")))
+    assert not unbound.tool_calls
