@@ -110,6 +110,10 @@ applique les effets.
 | `trace_travel_route` | narrateur | `propose_route` puis `decide_route` | Trace l'itinéraire vers un lieu et le valide ; refusé en consultation |
 | `place_party` | narrateur | `place_party` | Pose l'épingle du groupe sur une carte que voient les joueurs ; refusé en consultation |
 | `advance_travel` | narrateur | `advance_travel` | Jour suivant : horloge et épingle avancent d'une journée ; refusé en consultation |
+| `halt_travel` | narrateur | `halt_travel` | Rencontre en route : arrêt au moment `at` de la journée, rencontre au MJ seul ; refusé en consultation |
+| `resume_travel` | narrateur | `resume_travel` | Reprise après la scène ; le jour suivant finit la journée entamée ; refusé en consultation |
+| `plan_travel_encounter` | narrateur | `plan_travel_encounter` | Rencontre du scénario posée sur un tronçon (jour, moment) ; refusé en consultation |
+| `roll_travel_encounter` | narrateur | `roll` (dé MJ) puis `halt_travel` | Tire une table de rencontres pour l'étape ; une ligne tirée arrête le voyage ; résultat au MJ seul |
 
 - L'`operation_id` vient du tour et de la demande : un tour rejoué ne relance aucun dé et n'applique rien deux fois.
   Un conflit de version est relu une fois avec la même opération.
@@ -149,6 +153,15 @@ raison n'est pas envoyé (`route_refusal_unexplained`) : l'itinéraire reste pro
 `travel_route.decided`. Faux modèle réactif (démo) : itinéraire validé. En jeu, le narrateur trace lui-même un itinéraire
 (`trace_travel_route`, vers un `location_id` de `list_world_places`) et fait avancer le voyage d'un jour par appel
 (`advance_travel`, opération stable par jour). Vérification : `tests/test_travel.py`.
+
+Rencontres en route (CDC Carte du monde, lot 3 : MO-10, MO-11). Avant une journée de voyage, le narrateur peut tirer une
+table de rencontres pour l'étape (`roll_travel_encounter`, mêmes règles que `roll_random_table` : dé de la table en
+visibilité MJ, niveau du groupe, lignes des joueurs écartées). Une ligne tirée arrête le voyage sur la carte à midi
+(ou au moment `at` choisi) par l'outil de la table `halt_travel` : l'horloge s'arrête à l'heure de la rencontre, la
+rencontre (libellé, `ref`) reste au MJ, aucune phrase n'est envoyée aux joueurs tant que le MJ IA ne joue pas la scène. Il
+reprend ensuite (`resume_travel`). Une rencontre de son scénario se pose sur un tronçon (`plan_travel_encounter`, jour et
+moment) : la table s'arrête d'elle-même ce jour-là. Pas de voyage validé : rien n'est tiré (`no_journey`). Vérification :
+`tests/test_travel_encounters.py`.
 
 ## États sur les jetons (lot 5)
 

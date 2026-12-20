@@ -28,6 +28,7 @@ from rpg_gm_agents.errors import GMError, UpstreamUnavailable, ValidationFailed
 from rpg_gm_agents.logging_utils import log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE
 from rpg_gm_agents.safety import line_themes, scenario_themes
+from rpg_gm_agents.table_dice import travel_summary
 
 SLUG = r'[a-z0-9]+(?:-[a-z0-9]+)*'
 UNIVERSE_TABLE = re.compile(rf'^random-table/{SLUG}$')
@@ -190,6 +191,26 @@ def register_random_table_tools(registry, table, memory, safety):
         return out | {'note': 'GM only. Use it or not; what you keep (an NPC name, a place) is recorded with '
                               'improvise_element, loot with improvise_loot.'}
 
+    async def encounter(args, ctx):
+        """Carte du monde, lot 3 (MO-10) : tirage d'une table de rencontres pour une étape du voyage ; une rencontre tirée
+        arrête le voyage sur la carte à son moment de la journée. Le résultat reste au MJ IA."""
+        live(ctx)
+        journey = await table.travel(ctx.session_id) or {}
+        status = (journey.get('route') or {}).get('status')
+        if status == 'halted':  # une rencontre est en cours (tour relancé compris) : la jouer, puis resume_travel
+            return {'drawn': False, 'reason': 'journey_halted', 'journey': travel_summary(journey),
+                    'note': 'The journey is already stopped on an encounter: play it, then resume_travel.'}
+        if status != 'validated':
+            return {'drawn': False, 'reason': 'no_journey', 'note': 'No journey under way: nothing was drawn.'}
+        out = await roll({'table': args['table']}, ctx)
+        if not out.get('drawn'):
+            return out | {'note': 'No encounter this stage: call advance_travel.'}
+        label = str(out['result'].get('label') or out.get('name') or '')[:300]
+        halted = await table.halt_travel(ctx.session_id, args.get('at', 0.5), label=label or None,
+                                         ref=out['result'].get('ref'), lang=ctx.lang)
+        return out | {'journey': halted, 'note': 'GM only. The journey stopped on the map at the encounter: play the scene '
+                                                 'now, then resume_travel and advance_travel.'}
+
     tools = (
         ('list_random_tables', 'local:random_tables_list',
          "List the random tables you may roll (GM only): the universe's own tables (names, rumors, encounters, loot...) "
@@ -203,6 +224,13 @@ def register_random_table_tools(registry, table, memory, safety):
          _obj({'table': {'type': 'string', 'maxLength': 200,
                          'description': 'random-table/<slug> (universe) or rules:random_table/<slug> (base), from list_random_tables'}},
               ['table']), roll),
+        ('roll_travel_encounter', 'local:random_table_travel',
+         "During a validated journey, before a day of travel, roll an encounter table for that stage (e.g. the universe's "
+         "road encounters, from list_random_tables). A row drawn stops the journey on the map at time `at` of the day "
+         "(default midday): the clock stops at the encounter time and the scene begins. The result is for you only.",
+         _obj({'table': {'type': 'string', 'maxLength': 200,
+                         'description': 'random-table/<slug> (universe) or rules:random_table/<slug> (base)'},
+               'at': {'type': 'number', 'exclusiveMinimum': 0, 'exclusiveMaximum': 1}}, ['table']), encounter),
     )
     for name, scope, description, parameters, handler in tools:
         registry.register_local(ToolDef(name, 'local', scope, description, parameters, ('narrator',)), handler)
