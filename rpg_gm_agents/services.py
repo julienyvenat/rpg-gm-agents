@@ -46,6 +46,7 @@ class Services:
     architect: Any = None  # ArchitectService (posé par build_router)
     studio_assistant: Any = None  # StudioAssistant : IA intégrée au Studio, clé du membre (posé par build_router)
     campaign_memory: Any = None  # CampaignMemoryService : IA de mémoire de campagne (CDC mémoire, lot 1)
+    campaign_journal: Any = None  # CampaignJournal : textes du journal de campagne en PDF (CDC Exports PDF, lot 2)
 
 
 def _token_provider(env: Mapping[str, str], settings: Settings) -> TokenProvider:
@@ -160,6 +161,8 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     _recover_jobs(engine)
     services = Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets,
                         table, campaign_memory=campaign_memory)
+    from rpg_gm_agents.campaign_journal import CampaignJournal
+    services.campaign_journal = CampaignJournal(engine=engine, settings=settings, llm=llm)
     from rpg_gm_agents.preparation_service import PreparationService
     from rpg_gm_agents.anticipation import Anticipation
     turns.anticipation = Anticipation(services, scenes)  # ce qui arrive bientôt en partie (accès rapide, lot 5)

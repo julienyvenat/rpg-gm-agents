@@ -594,6 +594,7 @@ class ReactiveFakeProvider:
       résumés de fin de séance (`GMSessionSummary`, `PlayerRecap`) : reprise de la transcription reçue, voir `session_recap` ;
       suggestions entre séances (`NextSessionIdeas`) : une proposition par élément reçu, voir `next_session_ideas` ;
     - carnet du joueur (`NotebookObservations`) : PNJ et lieux révélés cités, voir `notebook_observations` ;
+    - journal de campagne en PDF (`JournalTexts`) : liaisons tirées des titres reçus, voir `fake_journal_texts` ;
     - autre schéma : instance minimale valide ; ni outils ni schéma (résumés…) : texte court non vide.
     Déterministe : seule la rotation des narrations dépend d'un compteur. `requests` garde les requêtes reçues.
     """
@@ -660,6 +661,9 @@ class ReactiveFakeProvider:
             return memory_observations(request)
         if title == "NotebookObservations":
             return notebook_observations(request)
+        if title == "JournalTexts":
+            from rpg_gm_agents.agents.journal_book import fake_journal_texts
+            return fake_journal_texts(request)
         if title in ("GMSessionSummary", "PlayerRecap"):
             return session_recap(request, player=title == "PlayerRecap")
         if title == "NextSessionIdeas":

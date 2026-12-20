@@ -248,6 +248,17 @@ class CampaignRecap(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class JournalTexts(SQLModel, table=True):  # type: ignore[call-arg]  # sqlmodel absent du job de types
+    """Introduction et liaisons du journal de campagne en PDF (CDC Exports PDF, lot 2), par empreinte des textes reçus
+    (version, langue, chapitres) : réexporter le même journal ne coûte aucun appel au modèle."""
+    __tablename__ = "journal_texts"
+    key: str = Field(primary_key=True)  # sha256
+    campaign_ref: str = Field(index=True)
+    intro: str
+    bridges: dict = Field(default_factory=dict, sa_column=Column(JSON))  # handle de chapitre -> liaison
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class NextSessionPreparation(SQLModel, table=True):
     """Scènes à préparer d'avance pour la séance suivante (CDC mémoire, lot 5, MC-18), choisies en fin de séance. La
     préparation tourne hors du passage de mémoire ; une scène en échec reste ici et le rattrapage la reprend."""
