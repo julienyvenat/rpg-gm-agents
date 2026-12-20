@@ -259,6 +259,42 @@ def build_router(svc: Services) -> APIRouter:
         ctx.universe_ref, ctx.edition_id = campaign.data['universe_ref'], campaign.data.get('edition_id')
         return await svc.turns.safety.launch_check(ctx, body.scenario_ref.removeprefix('codex:'))
 
+    # ---------- journal de campagne en PDF (CDC Exports PDF, lot 2) : textes de la version demandée, pour le hub ----------
+    class JournalChapterIn(Strict):
+        session_ref: str = Field(pattern=r"^session/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+        title: str = Field(min_length=1, max_length=200)
+        summary: Optional[str] = Field(default=None, max_length=4000)  # résumé MJ : version MJ seulement
+
+    class JournalEntryIn(Strict):
+        name: str = Field(min_length=1, max_length=200)
+        text: str = Field(default="", max_length=4000)
+
+    class JournalTextsIn(Strict):
+        version: Literal["players", "gm"]
+        lang: Literal["fr", "en"]
+        chapters: list[JournalChapterIn] = Field(max_length=200)
+        npcs: list[JournalEntryIn] = Field(default_factory=list, max_length=200)  # version MJ seulement
+        places: list[JournalEntryIn] = Field(default_factory=list, max_length=200)  # version MJ seulement
+
+    @r.post('/campaigns/{campaign_id}/journal-texts')
+    async def journal_texts(campaign_id: uuid.UUID, body: JournalTextsIn, p: P):
+        """Introduction, résumés joueurs et liaisons du journal (docs/campaign-journal.md). Scope `gm-agents:journal`,
+        signé par le seul hub au nom du membre qui exporte. Version MJ : MJ courant seulement (403 sinon). Version
+        joueurs : tout membre ; le hub n'y envoie aucun texte (422), elle n'est rédigée qu'à partir de la vue joueurs."""
+        if not p.is_user:
+            raise Forbidden('A user identity is required')
+        p.require_scope('gm-agents:journal')
+        ref = 'campaign/' + str(campaign_id)
+        await require_member(p, ref, svc.membership, need_gm=body.version == 'gm')
+        if body.version == 'players' and (body.npcs or body.places or any(c.summary is not None for c in body.chapters)):
+            raise ValidationFailed('The players version takes no text from the caller', reason='players_material_refused')
+        if len({c.session_ref for c in body.chapters}) != len(body.chapters):
+            raise ValidationFailed('Duplicate chapter', reason='duplicate_chapter')
+        return await svc.campaign_journal.texts(ref, version=body.version, lang=body.lang,
+                                                chapters=[c.model_dump() for c in body.chapters],
+                                                npcs=[e.model_dump() for e in body.npcs],
+                                                places=[e.model_dump() for e in body.places])
+
     def load(session_id: str) -> GameSession:
         bind(session_id=session_id)
         with Session(svc.engine) as s:
