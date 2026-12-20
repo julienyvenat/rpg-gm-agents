@@ -915,7 +915,8 @@ def register_rules_tools(registry, table):
     registry.register_local(ToolDef(
         'advance_travel', 'local', 'local:table_travel_day',
         "Next day of the validated journey: the game clock moves on by one travel day (the last one: the rest of the way) "
-        "and the party's pin moves along the route; status arrived at the destination.",
+        "and the party's pin moves along the route; status arrived at the destination. status halted with an encounter: "
+        "the day stopped on an encounter you planned; play it, then resume_travel.",
         _obj({}, []), ('narrator',)), next_day)
     moment = {'type': 'number', 'exclusiveMinimum': 0, 'exclusiveMaximum': 1,
               'description': 'time of the day in progress: 0.25 morning, 0.5 midday, 0.75 evening'}
