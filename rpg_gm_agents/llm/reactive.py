@@ -651,6 +651,9 @@ class ReactiveFakeProvider:
         if title == "RangeVerdict":
             # Démo : sans fiche lue par un vrai modèle, l'exception de portée est refusée, raison à l'appui (MD-14).
             return {"accept": False, "reason": "Aucune capacité de la fiche n’allonge cette portée : la cible reste hors d’atteinte."}
+        if title == "TravelVerdict":
+            # Démo : l'itinéraire proposé par un joueur est validé (MO-7), la durée reste celle des règles.
+            return {"accept": True, "reason": "En route !"}
         if title == "CorrectionCheck":
             return {"contradicts": False, "reason": ""}  # démo : la correction d'un joueur s'applique (GF-12)
         if title in ("PortraitDesign", "VoiceDesign", "SignatureLines", "PlaceDesign"):

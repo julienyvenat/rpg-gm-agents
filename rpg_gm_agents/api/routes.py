@@ -109,15 +109,19 @@ class TurnBody(Strict):
     # Posé par la table quand un joueur a lancé un jet demandé par le MJ IA : le tour narre l'issue (jets cachés, IA-3).
     # Garde-fous (GF-12, GF-13) : `correction` reprend la dernière narration ; `correction_forced` quand l'hôte tranche.
     # `range_request` (CDC Mesure des distances, MD-14) : un joueur demande une exception de portée, le MJ IA la tranche.
-    trigger: Optional[Literal["hidden_roll", "correction", "correction_forced", "range_request"]] = None
+    # `travel_route` (CDC Carte du monde, MO-7) : un joueur propose un itinéraire, le MJ IA le valide ou le refuse.
+    trigger: Optional[Literal["hidden_roll", "correction", "correction_forced", "range_request", "travel_route"]] = None
     # Carte X jouée depuis le tour précédent (GF-9) : posée par la table, sans auteur.
     x_card: bool = False
     range_request_id: Optional[str] = Field(default=None, pattern=r"^range-request/[0-9a-f-]{36}$")
+    route_id: Optional[str] = Field(default=None, pattern=r"^route/[0-9a-f-]{36}$")
 
     @model_validator(mode="after")
     def range_request(self):
         if (self.trigger == "range_request") != (self.range_request_id is not None):
             raise ValueError("A range_request turn names its request, and only it does")
+        if (self.trigger == "travel_route") != (self.route_id is not None):
+            raise ValueError("A travel_route turn names its route, and only it does")
         return self
 
 
@@ -754,10 +758,10 @@ def build_router(svc: Services) -> APIRouter:
                           subject_sub=authority.subject_sub if authority else p.sub,
                           command_hash=fingerprint(body.model_dump(mode='json', exclude={key for key, unset in
                               (('trigger', body.trigger is None), ('x_card', not body.x_card),
-                               ('range_request_id', body.range_request_id is None)) if unset})),
+                               ('range_request_id', body.range_request_id is None), ('route_id', body.route_id is None)) if unset})),
                           authority_hash=authority.stamp if authority else '',authorize=guard,
                           roster_revision=bridge.roster_revision(g.id) if authority else None, trigger=body.trigger or '',
-                          x_card=body.x_card, range_request_id=body.range_request_id or '')
+                          x_card=body.x_card, range_request_id=body.range_request_id or '', route_id=body.route_id or '')
         # La table liée range chaque événement à sa visibilité (événements MJ pour la seule console de l'hôte, refus de la
         # relecture compris, GF-24) : elle reçoit tout le tour, même celui d'un joueur. Un joueur qui appelle avec son
         # propre jeton garde la vue de son rôle.

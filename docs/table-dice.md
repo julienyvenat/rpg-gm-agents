@@ -105,6 +105,11 @@ applique les effets.
 | `list_rules_referrals` | arbitre, narrateur | `list_referrals` | Renvois au MJ, avec le texte de la règle (borné) |
 | `decide_rules_referral` | arbitre, narrateur | `decide_referral` | Décision du MJ IA ; refusé en consultation d'un MJ humain |
 | `advance_game_clock` | narrateur | `advance_clock` | Horloge en secondes, durée ou activité convertie par rpg-rules ; refusé en consultation |
+| `list_world_places` | narrateur | `get_world_maps` | Cartes et lieux placés (`location_id`, nom, état ; lieux secrets pour le MJ IA seul) |
+| `get_travel` | narrateur | `get_travel` | Voyage en cours : statut, jour, durée, distance (sans le trajet point par point) |
+| `trace_travel_route` | narrateur | `propose_route` puis `decide_route` | Trace l'itinéraire vers un lieu et le valide ; refusé en consultation |
+| `place_party` | narrateur | `place_party` | Pose l'épingle du groupe sur une carte que voient les joueurs ; refusé en consultation |
+| `advance_travel` | narrateur | `advance_travel` | Jour suivant : horloge et épingle avancent d'une journée ; refusé en consultation |
 
 - L'`operation_id` vient du tour et de la demande : un tour rejoué ne relance aucun dé et n'applique rien deux fois.
   Un conflit de version est relu une fois avec la même opération.
@@ -131,6 +136,19 @@ tour échoue (`range_decision_unexplained`) : la demande reste en attente à la 
 
 Vérification : `tests/test_range_requests.py` (accord justifié par une capacité, refus expliqué, refus sans raison
 non envoyé, `range_request_id` seulement avec ce déclencheur).
+
+## Voyages (CDC Carte du monde et voyages, lot 2)
+
+MO-7 : un joueur propose un itinéraire sur la carte du monde ; la table envoie au MJ IA un tour `trigger: "travel_route"`
+avec `route_id` (`route/<uuid>`), le texte du tour donne la distance, le rythme et la durée estimée par rpg-rules. Le tour
+ne passe ni par le routeur ni par l'arbitre et ne narre rien : le MJ IA lit le voyage (`get_travel`, sans coordonnées) et
+les dernières lignes de l'histoire, décide en une sortie structurée `TravelVerdict` (`accept`, `reason`, et `days` pour un bateau,
+dont les règles ne donnent pas la durée : sans `days`, rien n'est envoyé, `route_days_missing`), puis répond par
+l'outil de la table `decide_route` (`validate` ou `refuse`, opération stable par itinéraire et décision). Un refus sans
+raison n'est pas envoyé (`route_refusal_unexplained`) : l'itinéraire reste proposé à la table. Événement du tour (MJ seul) :
+`travel_route.decided`. Faux modèle réactif (démo) : itinéraire validé. En jeu, le narrateur trace lui-même un itinéraire
+(`trace_travel_route`, vers un `location_id` de `list_world_places`) et fait avancer le voyage d'un jour par appel
+(`advance_travel`, opération stable par jour). Vérification : `tests/test_travel.py`.
 
 ## États sur les jetons (lot 5)
 
