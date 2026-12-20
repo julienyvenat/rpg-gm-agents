@@ -42,6 +42,7 @@ MESSAGES = {
     "combat.start": "Combat start requested",
     "turn.finalize_failed": "Turn finalization failed",
     "memory.compaction_failed": "Memory compaction failed",
+    "journal.linking": "Campaign journal linking texts written",
     "media.failed": "Media generation failed",
     "media.refresh_failed": "Media refresh failed",
     "architect.failed": "Architect generation failed",
