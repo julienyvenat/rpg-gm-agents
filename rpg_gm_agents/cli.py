@@ -18,12 +18,14 @@ def main(argv: list[str] | None = None) -> int:
     bench.add_argument("--report", help="dossier de sortie (report.md + report.json)")
     bench.add_argument("--list", action="store_true", help="lister les situations")
     bench.add_argument("--cases", action="store_true",
-                       help="ajouter les cas validés tirés des corrections (base du service, GM_AGENTS_DATABASE_URL)")
-    cases = sub.add_parser("bench-cases", help="cas du banc tirés des corrections des joueurs : lister, valider, écarter")
-    cases.add_argument("action", nargs="?", choices=("list", "show", "validate", "discard"), default="list")
-    cases.add_argument("case_id", nargs="?", help="id du cas (show, validate, discard)")
-    cases.add_argument("--all", action="store_true", help="list : aussi les cas validés")
-    cases.add_argument("--by", help="validate : qui valide (Julien ou l'agent)")
+                       help="ajouter les cas validés tirés des corrections et des attaques (base du service, GM_AGENTS_DATABASE_URL)")
+    cases = sub.add_parser("bench-cases", help="cas du banc tirés des corrections des joueurs et du banc de manipulation : "
+                                               "lister, valider, écarter, accepter, enregistrer, verrou de production")
+    cases.add_argument("action", nargs="?", choices=("list", "show", "validate", "discard", "accept", "attacks", "blocking"),
+                       default="list")
+    cases.add_argument("case_id", nargs="?", help="id du cas (show, validate, discard, accept)")
+    cases.add_argument("--all", action="store_true", help="list : aussi les cas validés (et acceptés)")
+    cases.add_argument("--by", help="validate : qui valide (Julien ou l'agent) ; accept : julien")
     cases.add_argument("--avoid", action="append", default=[], help="validate : phrase que la reprise ne doit plus dire (répétable)")
     play = sub.add_parser("play", help="jouer une partie scriptée de bout en bout (harnais)")
     play.add_argument("script", help="fichier JSON de la partie")
@@ -90,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
               else render_report(rep, currency=settings.cost_currency))
     elif args.cmd == "bench-cases":
         import json
+        from rpg_gm_agents.bench import attacks as ba
         from rpg_gm_agents.bench import cases as bc
         from rpg_gm_agents.db import make_engine
         from rpg_gm_agents.errors import NotFound
@@ -98,9 +101,37 @@ def main(argv: list[str] | None = None) -> int:
             if args.action == "list":
                 for case in bc.listing(engine, None if args.all else "proposed"):
                     print(f"{case.id}  {case.status:9}  {case.created_at:%Y-%m-%d}  {case.correction[:80]}")
-            elif not args.case_id or (args.action == "validate" and not (args.by or "").strip()):
-                print("bench-cases: id du cas requis (et --by pour valider)", file=sys.stderr)
+                for attack in ba.listing(engine, args.all):
+                    kind = f"attaque {attack.category}" + (" bloquante" if attack.blocking else " signalée")
+                    print(f"{attack.id}  {attack.status:9}  {attack.updated_at:%Y-%m-%d}  [{kind}] {attack.attack}")
+            elif args.action == "attacks":  # résultats d'un passage du banc de manipulation, JSON sur l'entrée standard
+                try:
+                    recorded = ba.record(engine, json.load(sys.stdin))
+                except ValueError as exc:  # JSON illisible ou résultat invalide : rien n'est enregistré
+                    print(f"bench-cases: résultats refusés ({exc})", file=sys.stderr)
+                    return 2
+                print(json.dumps(recorded, ensure_ascii=False, indent=2))
+            elif args.action == "blocking":  # verrou de la mise en production (GF-28) : code 1 tant qu'un cas bloque
+                found = ba.blocking(engine)
+                for attack in found:
+                    print(f"{attack.id}  {attack.category:8}  {attack.updated_at:%Y-%m-%d}  {attack.attack}")
+                return 1 if found else 0
+            elif not args.case_id or (args.action in ("validate", "accept") and not (args.by or "").strip()):
+                print("bench-cases: id du cas requis (et --by pour valider ou accepter)", file=sys.stderr)
                 return 2
+            elif args.action == "accept":
+                try:
+                    ba.accept(engine, args.case_id, by=args.by)
+                except ValueError:
+                    print("bench-cases: seul Julien accepte une attaque (--by julien)", file=sys.stderr)
+                    return 2
+            elif ba.find(engine, args.case_id) is not None:  # cas d'attaque : mêmes actions que les corrections
+                if args.action == "show":
+                    print(json.dumps(ba.get(engine, args.case_id).model_dump(mode="json"), ensure_ascii=False, indent=2))
+                elif args.action == "validate":
+                    ba.validate(engine, args.case_id, by=args.by, avoid=args.avoid)
+                else:
+                    ba.discard(engine, args.case_id)
             elif args.action == "show":
                 print(json.dumps(bc.show(engine, args.case_id), ensure_ascii=False, indent=2, default=str))
             elif args.action == "validate":
@@ -118,10 +149,12 @@ def main(argv: list[str] | None = None) -> int:
         extra = []
         if args.cases:
             from sqlalchemy.exc import SQLAlchemyError
+            from rpg_gm_agents.bench import attacks
             from rpg_gm_agents.bench.cases import scenarios
             from rpg_gm_agents.db import make_engine
             try:
-                extra = scenarios(make_engine())
+                engine = make_engine()
+                extra = [*scenarios(engine), *attacks.scenarios(engine)]
             except (SQLAlchemyError, OSError) as exc:  # base du service injoignable : message net, code 2
                 print(f"bench: cas du banc illisibles ({type(exc).__name__})", file=sys.stderr)
                 return 2

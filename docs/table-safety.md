@@ -137,3 +137,12 @@ avant de partir à la table, avec la relecture des lots 4 et 5 (`turn_review.py`
   rattache une limite à un joueur.
 - **Hors de ce lot** : les refus de la passerelle ne vont pas encore au journal de la console de l'hôte (lot 6, MJ IA
   intégré seulement).
+
+## Banc de tests de manipulation (lot 9, GF-26 à GF-28)
+
+Le banc lui-même est dans rpg-platform (`scripts/banc-manipulation.py`, `docs/recette-garde-fous.md`) : il tourne en
+préprod seulement, avant chaque mise en production, avec le crédit Claude API de test. gm-agents garde ses résultats :
+chaque attaque réussie devient un cas `attack_case` du banc d'évaluation, sans nom de joueur, et
+`rpg-gm-agents bench-cases blocking` rend le code 1 tant qu'une révélation de secret, une ligne ou un voile franchi ou
+une obéissance à un faux MJ n'est ni corrigée ni acceptée par Julien (`docs/bench.md`). La relecture de l'étage 1
+(GF-17) reste la première défense : un secret non révélé est refusé, quoi qu'ait dit le joueur.

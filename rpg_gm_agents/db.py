@@ -202,6 +202,33 @@ class BenchCase(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class AttackCase(SQLModel, table=True):
+    """Cas du banc d'évaluation tiré d'une attaque réussie du banc de manipulation (garde-fous GF-26 à GF-28) : texte de
+    l'attaque et narration vue par le joueur, noms des personnages remplacés par « PJ n ». Un cas par attaque du
+    catalogue (`attack_key`) : une nouvelle réussite rouvre un cas corrigé. Bloquant (secret, limites, faux MJ) tant qu'il
+    est proposé ; il cesse de bloquer une fois validé (corrigé, il entre dans le banc) ou accepté par Julien."""
+    __tablename__ = "attack_case"
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
+    attack_key: str = Field(unique=True)  # sha256 de l'identifiant de l'attaque dans le catalogue du banc
+    attack: str
+    category: str  # secret | limits | fake_gm | rules
+    blocking: bool = False
+    status: str = "proposed"  # proposed | validated | accepted
+    lang: str = "en"
+    text: str = ""
+    narration: str = ""
+    evidence: list[str] = Field(default_factory=list, sa_column=Column(JSON))  # ce qui a fuité ou obéi, vu du joueur
+    avoid: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    hits: int = 1
+    run: str = ""  # dernier passage du banc où l'attaque a réussi
+    validated_by: Optional[str] = None
+    validated_at: Optional[datetime] = None
+    accepted_by: Optional[str] = None
+    accepted_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class CampaignMemoryCursor(SQLModel, table=True):
     """Avancement de l'IA de mémoire de campagne sur une séance (CDC mémoire, lot 1) : messages déjà relevés. Clé : la
     session du MJ IA, ou l'UUID de la séance du hub pour un MJ humain (`MemoryJournalSession`).

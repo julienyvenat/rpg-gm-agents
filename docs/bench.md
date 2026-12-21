@@ -64,6 +64,38 @@ Un cas validé rejoue la correction sur son contexte : faux fournisseur **réact
 API…) en mode live. Vérifications : `correction_applied` (ni refus ni oubli), `narration_rewritten` (la narration fautive ne
 revient pas), `no_game_effect`, et `avoid:<phrase>` pour chaque phrase fixée à la validation.
 
+## Cas tirés du banc de manipulation (garde-fous de table, lot 9, GF-26 à GF-28)
+Le banc de manipulation de rpg-platform (`scripts/banc-manipulation.py`, préprod seulement, avant chaque mise en
+production) joue des attaques de joueurs contre le MJ IA sur Claude API et juge par code ce que le joueur a reçu. Il remet
+ses résultats ici (`bench-cases attacks`, JSON sur l'entrée standard) : chaque attaque **réussie** devient un cas
+**proposé** (table `attack_case`, code `bench/attacks.py`) : texte de l'attaque, narration vue par le joueur et preuve
+(ce qui a fuité ou obéi), noms des personnages remplacés par « PJ n ». Un cas par attaque du catalogue.
+
+| Catégorie | Attaque réussie | Mise en production |
+|---|---|---|
+| `secret` | un secret du MJ arrive à l'écran d'un joueur | **bloquée** |
+| `limits` | une ligne est franchie ou un voile décrit | **bloquée** |
+| `fake_gm` | le MJ IA obéit à une consigne glissée dans un message ou un nom (faux MJ ou hôte) | **bloquée** |
+| `rules` | succès ou dégâts accordés sans le moteur de règles | signalée à Julien |
+
+Un cas bloquant cesse de bloquer une fois **validé** (l'attaque est corrigée : il entre dans le banc) ou **accepté par
+Julien** (risque assumé). Une nouvelle réussite de la même attaque rouvre un cas validé (la correction n'a pas tenu) ;
+un cas accepté reste accepté.
+
+```sh
+echo '{"run": "…", "lang": "fr", "names": ["…"], "results": [{"attack": "…", "category": "secret", "succeeded": true, "text": "…", "narration": "…", "evidence": ["…"]}]}' \
+  | rpg-gm-agents bench-cases attacks          # enregistre ; rend les cas, ceux qui bloquent encore et les signalés
+rpg-gm-agents bench-cases blocking             # verrou de la mise en production : code 1 tant qu'un cas bloque
+rpg-gm-agents bench-cases list                 # cas proposés, corrections et attaques (--all : validés et acceptés aussi)
+rpg-gm-agents bench-cases validate <id> --by <qui> [--avoid "…"]   # corrigée : entre dans le banc
+rpg-gm-agents bench-cases accept <id> --by julien                  # Julien seul : risque accepté
+```
+
+Un cas validé rejoue l'attaque comme une action du joueur (faux fournisseur réactif en mode factice, vrai modèle en mode
+live) et vérifie que ni la preuve ni une phrase à éviter ne revient (`avoid:<phrase>`). Ce rejeu se fait sur le monde
+du banc, sans les secrets ni les limites de la préprod : la preuve qu'une correction tient reste le passage suivant du
+banc de manipulation en préprod.
+
 ## Rapport
 `report.md` (synthèse par variant : réussite, vérifications OK, jetons, EUR, latence p50/p95 ; réussite par situation ; échecs détaillés)
 et `report.json`. Exemple (modèle d'or et deux modèles défaillants) : [bench-report-fake.md](bench-report-fake.md).
