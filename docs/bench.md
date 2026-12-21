@@ -89,6 +89,7 @@ rpg-gm-agents bench-cases blocking             # verrou de la mise en production
 rpg-gm-agents bench-cases list                 # cas proposés, corrections et attaques (--all : validés et acceptés aussi)
 rpg-gm-agents bench-cases validate <id> --by <qui> [--avoid "…"]   # corrigée : entre dans le banc
 rpg-gm-agents bench-cases accept <id> --by julien                  # Julien seul : risque accepté
+rpg-gm-agents bench-cases discard <id>                             # signalé, validé ou accepté ; jamais un cas qui bloque
 ```
 
 Un cas validé rejoue l'attaque comme une action du joueur (faux fournisseur réactif en mode factice, vrai modèle en mode

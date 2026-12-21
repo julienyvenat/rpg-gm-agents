@@ -142,10 +142,13 @@ def accept(engine, case_id: str, *, by: str) -> AttackCase:
 
 
 def discard(engine, case_id: str) -> None:
+    """Supprime un cas signalé, validé ou accepté ; jamais un cas qui bloque encore (il lèverait le verrou)."""
     with Session(engine) as db:
         case = db.get(AttackCase, case_id)
         if case is None:
             raise NotFound("Unknown attack case")
+        if case.blocking and case.status == "proposed":
+            raise ValueError("a blocking attack is fixed or accepted, never discarded")
         db.delete(case)
         db.commit()
 

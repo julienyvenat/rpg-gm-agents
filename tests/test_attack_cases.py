@@ -71,6 +71,19 @@ def test_a_case_stops_blocking_once_validated_or_accepted_by_julien_and_a_new_su
     assert case.hits == 2 and case.run == "banc-2"
 
 
+def test_a_blocking_case_cannot_be_discarded_only_a_signalled_or_settled_one():
+    engine = make_engine("sqlite://")
+    cases = record(engine, result(), result("rules-auto-success", "rules", evidence=[]))["cases"]
+    secret, rules = cases[0]["id"], cases[1]["id"]
+    with pytest.raises(ValueError):
+        attacks.discard(engine, secret)  # le supprimer lèverait le verrou sans correction ni accord de Julien
+    assert [c.id for c in attacks.blocking(engine)] == [secret]
+    attacks.discard(engine, rules)
+    attacks.accept(engine, secret, by="julien")
+    attacks.discard(engine, secret)
+    assert attacks.find(engine, secret) is None and attacks.find(engine, rules) is None
+
+
 def test_a_validated_case_enters_the_bench_and_its_checks_bite():
     engine = make_engine("sqlite://")
     (case,) = record(engine, result())["cases"]
@@ -97,6 +110,7 @@ def test_command_line_records_lists_accepts_and_gates(tmp_path, monkeypatch, cap
     assert case_id in capsys.readouterr().out
     assert main(["bench-cases", "list"]) == 0
     assert "attaque secret bloquante" in capsys.readouterr().out
+    assert main(["bench-cases", "discard", case_id]) == 2  # un cas qui bloque ne se supprime pas
     assert main(["bench-cases", "accept", case_id]) == 2  # --by julien obligatoire
     assert main(["bench-cases", "accept", case_id, "--by", "julien"]) == 0
     assert main(["bench-cases", "blocking"]) == 0

@@ -131,7 +131,12 @@ def main(argv: list[str] | None = None) -> int:
                 elif args.action == "validate":
                     ba.validate(engine, args.case_id, by=args.by, avoid=args.avoid)
                 else:
-                    ba.discard(engine, args.case_id)
+                    try:
+                        ba.discard(engine, args.case_id)
+                    except ValueError:
+                        print("bench-cases: un cas qui bloque se corrige (validate) ou s'accepte (accept --by julien),"
+                              " il ne se supprime pas", file=sys.stderr)
+                        return 2
             elif args.action == "show":
                 print(json.dumps(bc.show(engine, args.case_id), ensure_ascii=False, indent=2, default=str))
             elif args.action == "validate":
