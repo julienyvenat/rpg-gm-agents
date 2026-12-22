@@ -23,6 +23,7 @@ class FakeMedia:
 
     def __init__(self):
         self.jobs, self.assets, self.submitted, self.fail, self.refuse = {}, {}, [], {}, {}
+        self.no_match = set()  # requêtes que la banque de sons ne sait pas satisfaire
         self.backend = CallableBackend(self.handle)
 
     def finish(self):
@@ -30,7 +31,7 @@ class FakeMedia:
         for job in self.jobs.values():
             if job["status"] != "queued":
                 continue
-            code = self.fail.get(job["kind"])
+            code = self.fail.get(job["kind"]) or ("sound_not_found" if job.get("query") in self.no_match else None)
             if code:
                 job.update(status="failed", error_code=code)
                 continue
@@ -52,7 +53,8 @@ class FakeMedia:
             self.submitted.append((tool, body, token))
             ident = f"job/{len(self.jobs):08d}-0000-4000-8000-000000000000"
             self.jobs[ident] = {"id": ident, "status": "queued", "asset_ids": [], "error_code": None, "kind": kind,
-                                "provider": body.get("provider", "default")}
+                                "provider": body.get("provider", "default"),
+                                "query": (body.get("sound") or {}).get("query")}
             return {k: v for k, v in self.jobs[ident].items() if k != "kind"}
         if tool == "get_job":
             job = self.jobs["job/" + args["ident"]]
@@ -164,11 +166,12 @@ def test_a_hand_corrected_element_gets_no_media_job():
 
 
 def test_no_bank_match_marks_the_ambiance_for_review_without_blocking_the_scene():
-    codex, media = FakeCodex(), FakeMedia()
+    codex, media = MusicCodex(), FakeMedia()
     media.fail["sound"] = "sound_not_found"
     svc, _ = services(codex, media)
-    run(svc, owners=[(U, "scene/dock")])
-    media.finish()
+    for _ in range(3):  # recherche, morceau sur mesure demandé, recherche de repli
+        run(svc, owners=[(U, "scene/dock")])
+        media.finish()
     report = run(svc, owners=[(U, "scene/dock")])
     elements = scene(codex)
     assert elements[("music", "main")]["status"] == "error" and elements[("music", "main")]["error_code"] == "sound_not_found"
@@ -225,7 +228,7 @@ def test_npc_voices_are_stable_per_npc():
 
 def test_media_failures_on_different_passes_never_call_the_model_again():
     """Revue : un média en échec ne renvoie pas sa partie au modèle ; la scène finit acquittée, « à revoir »."""
-    codex, media = FakeCodex(), FakeMedia()
+    codex, media = MusicCodex(), FakeMedia()
     provider = ReactiveFakeProvider()
     svc, _ = services(codex, media, provider)
     run(svc, owners=[(U, "scene/dock")])
@@ -239,11 +242,12 @@ def test_media_failures_on_different_passes_never_call_the_model_again():
     media.finish()
     for _ in range(4):
         run(svc, owners=[(U, "scene/dock")])
+        media.finish()
     elements = scene(codex)
     assert elements[("music", "main")]["error_code"] == "sound_not_found"
     assert elements[("image", "main")]["error_code"] == "content_refused"
     assert "scene/dock" not in codex.pending() and len(provider.requests) == calls
-    assert sum(tool == "generate_sound" for tool, _, _ in media.submitted) == 1
+    assert sum(tool == "generate_sound" for tool, _, _ in media.submitted) == 2  # la requête, puis le repli par le ton
     assert sum(tool == "generate_image" for tool, _, _ in media.submitted) == 1
     # une modification de la scène les redemande, elles seulement avec le reste touché
     codex.edit("scene/dock", body="La brume se déchire.")
@@ -278,3 +282,160 @@ def test_scenario_lines_of_an_npc_with_a_confirmed_voice_are_cloned_from_it():
     assert elements[("npc_line", "npc/mara#1")]["status"] == "in_progress"
     assert "assets" not in elements[("npc_line", "npc/mara#1")]["media"]
     assert elements[("npc_line", "npc/ivo#1")]["status"] == "ready" and "scene/dock" in codex.pending()
+
+
+NO_MATCH = "dock fog ambience"  # la requête du faux préparateur (llm/reactive.py : « <lieu> ambience »)
+
+
+class MusicCodex(FakeCodex):
+    """Le codex avec sa bibliothèque musicale (docs/music.md du codex, lot 2) : `request_universe_music` crée une demande
+    suivie (rpg-media n'est jamais appelé par gm-agents pour la musique) ; `music` est rendu avec la matière de la scène."""
+
+    def __init__(self):
+        super().__init__()
+        self.items, self.waiting, self.asked, self.refuse_music = [], [], [], None
+
+    def material(self, owner_id):
+        return {**super().material(owner_id), "music": {"items": list(self.items), "requests": list(self.waiting)}}
+
+    def handle(self, tool, args, token):
+        if tool == "request_universe_music":
+            assert args["universe_id"] == U and token == "T"
+            if self.refuse_music:
+                return ToolResult(False, {"error": {"code": self.refuse_music}}, self.refuse_music)
+            self.asked.append(args["request"])
+            made = {"id": f"music-request/{len(self.asked):012x}", "status": "pending", "scene_id": args["request"].get("scene_id")}
+            self.waiting.append(made)
+            return made
+        return super().handle(tool, args, token)
+
+
+def track(status, ident="music/aaaaaaaaaaaa", scene_id="scene/dock"):
+    return {"id": ident, "asset_ref": "media:asset/" + ident[-12:].ljust(8, "0") + "-0000-4000-8000-000000000000",
+            "scene_id": scene_id, "status": status, "license": "CC-BY-4.0"}
+
+
+def music_runs(media):
+    return [body for tool, body, _ in media.submitted if tool == "generate_music"]
+
+
+def test_a_bank_match_requests_no_generated_music():
+    codex, media = MusicCodex(), FakeMedia()
+    svc, _ = services(codex, media)
+    run(svc, owners=[(U, "scene/dock")])
+    media.finish()
+    run(svc, owners=[(U, "scene/dock")])
+    assert codex.asked == [] and scene(codex)[("music", "main")]["status"] == "ready"
+
+
+def _first_query(codex, media):
+    svc, _ = services(codex, media)
+    run(svc, owners=[(U, "scene/dock")])
+    return svc, next(body["sound"]["query"] for tool, body, _ in media.submitted if tool == "generate_sound")
+
+
+def test_nothing_in_the_bank_requests_one_piece_from_the_codex_with_the_universe_style_and_origin_scene():
+    codex, media = MusicCodex(), FakeMedia()
+    svc, query = _first_query(codex, media)
+    media.no_match.add(query)
+    media.finish()
+    run(svc, owners=[(U, "scene/dock")])  # la banque ne trouve rien : un morceau sur mesure est demandé au codex
+    (request,) = codex.asked
+    element = scene(codex)[("music", "main")]
+    assert request["scene_id"] == "scene/dock" and request["versions"] == 3 and set(request) <= {
+        "description", "style", "scene_id", "versions"}
+    assert request["description"] == element["data"]["mood"]
+    assert "mysterious" in request["style"] and "Côte" in request["style"]  # ton de la scène + monde de l'univers
+    assert media.submitted and all(tool != "generate_music" for tool, _, _ in media.submitted)  # jamais auprès de rpg-media
+    # en attendant, le morceau le plus proche de la bibliothèque libre, cherché par le ton de la scène
+    run(svc, owners=[(U, "scene/dock")])
+    fallback = [body["sound"]["query"] for tool, body, _ in media.submitted if tool == "generate_sound"][-1]
+    assert fallback == "mystery ambience"
+    media.finish()
+    run(svc, owners=[(U, "scene/dock")])
+    element = scene(codex)[("music", "main")]
+    assert element["status"] == "ready" and element["origin"] == "sound_bank" and element["media"]["music"]["request"]
+    assert "scene/dock" not in codex.pending()
+    # passes suivantes : ni nouvelle demande de morceau ni nouvelle recherche
+    submitted = len(media.submitted)
+    codex.save("scene/dock")
+    run(svc, owners=[(U, "scene/dock")])
+    assert len(codex.asked) == 1 and len(media.submitted) == submitted
+
+
+def test_a_request_already_pending_for_the_scene_is_not_repeated():
+    codex, media = MusicCodex(), FakeMedia()
+    codex.waiting.append({"id": "music-request/000000000009", "status": "pending", "scene_id": "scene/dock"})
+    svc, query = _first_query(codex, media)
+    media.no_match.add(query)
+    for _ in range(3):
+        media.finish()
+        run(svc, owners=[(U, "scene/dock")])
+    assert codex.asked == [] and scene(codex)[("music", "main")]["status"] == "ready"
+
+
+def test_generation_unavailable_falls_back_to_the_free_library_without_blocking():
+    codex, media = MusicCodex(), FakeMedia()
+    codex.refuse_music = "service_unavailable"  # pas de PC de calcul : le codex ne peut pas soumettre le job
+    svc, query = _first_query(codex, media)
+    media.no_match.add(query)
+    for _ in range(4):
+        media.finish()
+        run(svc, owners=[(U, "scene/dock")])
+    element = scene(codex)[("music", "main")]
+    assert element["status"] == "ready" and element["origin"] == "sound_bank"
+    assert element["media"]["music"] == {"error": "service_unavailable"} and codex.asked == []
+    assert scene(codex)[("narration", "main")]["status"] == "ready" and "scene/dock" not in codex.pending()
+
+
+def test_no_close_library_piece_either_leaves_the_ambiance_to_review_not_blocking():
+    codex, media = MusicCodex(), FakeMedia()
+    media.fail["sound"] = "sound_not_found"
+    svc, _ = services(codex, media)
+    for _ in range(4):
+        run(svc, owners=[(U, "scene/dock")])
+        media.finish()
+    element = scene(codex)[("music", "main")]
+    assert element["status"] == "error" and element["error_code"] == "sound_not_found"
+    assert len(codex.asked) == 1 and "scene/dock" not in codex.pending()
+
+
+def test_an_anticipated_scene_never_requests_generated_music():
+    codex, media = MusicCodex(), FakeMedia()
+    svc, query = _first_query(codex, media)
+    media.no_match.add(query)
+    media.finish()
+    for _ in range(3):
+        run(svc, owners=[(U, "scene/dock")], priority="anticipated")
+        media.finish()
+    assert codex.asked == []
+    assert scene(codex)[("music", "main")]["status"] == "ready"  # morceau de repli de la bibliothèque libre
+
+
+def test_a_kept_piece_of_the_universe_library_replaces_the_scene_music_and_a_rejected_one_never_does():
+    codex, media = MusicCodex(), FakeMedia()
+    svc, query = _first_query(codex, media)
+    media.no_match.add(query)
+    media.finish()
+    run(svc, owners=[(U, "scene/dock")])
+    codex.items = [track("to_review", "music/bbbbbbbbbbbb"), track("kept", "music/aaaaaaaaaaaa"),
+                   track("rejected", "music/cccccccccccc"), track("kept", "music/dddddddddddd", scene_id="scene/other")]
+    codex.save("scene/dock")  # le codex remet la scène en file (raison music)
+    run(svc, owners=[(U, "scene/dock")])
+    element = scene(codex)[("music", "main")]
+    assert element["status"] == "ready" and element["origin"] == "generated" and element["license"] is None
+    assert element["media"]["assets"] == [track("kept")["asset_ref"]] and element["data"]["music_id"] == "music/aaaaaaaaaaaa"
+    codex.items = [track("rejected")]  # le créateur le rejette : la banque libre redevient la source
+    codex.save("scene/dock")
+    run(svc, owners=[(U, "scene/dock")])
+    assert scene(codex)[("music", "main")]["media"].get("assets") != [track("kept")["asset_ref"]]
+
+
+def test_a_library_piece_is_used_without_any_request_when_one_fits_before_the_bank():
+    codex, media = MusicCodex(), FakeMedia()
+    codex.items = [track("to_review")]
+    svc, _ = services(codex, media)
+    run(svc, owners=[(U, "scene/dock")])
+    element = scene(codex)[("music", "main")]
+    assert element["media"]["assets"] == [track("to_review")["asset_ref"]] and codex.asked == []
+    assert not [b for t, b, _ in media.submitted if t == "generate_sound"]

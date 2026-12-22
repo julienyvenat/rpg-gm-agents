@@ -23,6 +23,11 @@ FIELDS = ("kind", "key", "position", "npc_id", "text", "data", "media", "origin"
 TRANSIENT = {"hub_unavailable", "worker_interrupted", "provider_rate_limited", "rate_limited", "upstream_unavailable",
              "upstream_timeout", "upstream_not_configured",
              "cancelled"}  # génération anticipée annulée, devenue improbable : redemandée quand elle redevient utile
+# Ton de la scène (pupitre d'ambiance) -> mots de style de la musique générée (MG-7) et requête de repli dans les banques.
+AMBIANCE_STYLE = {"calme": "calm, peaceful", "tension": "tense, suspenseful", "mystere": "mysterious, atmospheric",
+                  "victoire": "triumphant, heroic", "repos": "restful, gentle", "taverne": "lively tavern, folk"}
+AMBIANCE_QUERY = {"calme": "calm ambience", "tension": "tense suspense ambience", "mystere": "mystery ambience",
+                  "victoire": "triumphant fanfare", "repos": "peaceful night camp", "taverne": "tavern"}
 SCENE_IMAGE = (1536, 1024)  # format « scene » de rpg-media
 BATTLEMAP = (1024, 16)  # format « battlemap » de rpg-media (carré) et cases par côté
 
@@ -96,6 +101,40 @@ def request_for(element: dict[str, Any], universe_ref: str, lang: str, settings,
         sound = {"query": data["query"].strip()[:200], "lang": lang if lang in ("fr", "en") else "en"}
         return "prepare_sound", {"sound": sound, "provider": settings.preparer_sound_provider, "universe_ref": universe_ref}
     return None
+
+
+def music_request(element: dict[str, Any], universe: dict[str, Any], lang: str, scene_id: str | None) -> dict[str, Any] | None:
+    """Demande d'un morceau sur mesure pour `request_universe_music` du codex (CDC Musique générée, MG-2, MG-7 ; docs/music.md
+    du codex), ou None si l'élément n'a ni humeur ni requête à décrire. La partie « son » de la direction artistique
+    n'existe pas encore : le style vient du ton de la scène et du monde de l'univers (nom et début de description)."""
+    data = element.get("data") or {}
+    lang = lang if lang in ("fr", "en") else "en"
+    description = next((data[k].strip() for k in ("mood", "query") if isinstance(data.get(k), str) and data[k].strip()), None)
+    if description is None:
+        return None
+    name = universe.get("name")
+    name = (name.get(lang) or name.get("fr")) if isinstance(name, dict) else name
+    world = [text.strip()[:120] for text in (name, universe.get("description")) if isinstance(text, str) and text.strip()]
+    style = ", ".join(([AMBIANCE_STYLE[data["ambiance"]]] if data.get("ambiance") in AMBIANCE_STYLE else []) + world)
+    return {"description": description[:500], **({"style": style[:500]} if style else {}),
+            **({"scene_id": scene_id} if scene_id else {}), "versions": 3}
+
+
+def library_track(music: dict[str, Any] | None, scene_id: str | None) -> dict[str, Any] | None:
+    """Morceau de la bibliothèque de l'univers pour cette scène : gardé, sinon à écouter ; jamais un rejeté."""
+    tracks = [t for t in (music or {}).get("items") or [] if t.get("scene_id") == scene_id and t.get("asset_ref")
+              and t.get("status") in ("kept", "to_review")]
+    return min(tracks, key=lambda t: t["status"] != "kept", default=None)
+
+
+def bank_fallback(element: dict[str, Any], universe_ref: str, lang: str, settings) -> tuple[str, dict[str, Any]] | None:
+    """Repli quand la génération n'est pas possible : le morceau le plus proche de la bibliothèque libre, cherché par le
+    ton de la scène plutôt que par la requête précise (None sans ton)."""
+    query = AMBIANCE_QUERY.get(str((element.get("data") or {}).get("ambiance")))
+    if query is None:
+        return None
+    sound = {"query": query, "lang": lang if lang in ("fr", "en") else "en"}
+    return "prepare_sound", {"sound": sound, "provider": settings.preparer_sound_provider, "universe_ref": universe_ref}
 
 
 def digest(tool: str, body: dict[str, Any]) -> str:

@@ -307,6 +307,11 @@ CATALOG: tuple[ToolDef, ...] = (
     ToolDef("store_proposed_random_tables", "codex", "codex:prepare",
             "Store the random tables proposed for a universe; tables corrected by the creator are never overwritten.",
             _obj({"universe_id": _S, "proposal": {"type": "object"}}, ["universe_id", "proposal"]), (ENGINE,)),
+    # Musique générée (CDC Musique générée en local, lot 3) : le codex soumet le job à rpg-media et le suit, jamais gm-agents
+    # (rpg-media ne laisse lire un job qu'à son propriétaire). Préparation seulement, jamais en partie.
+    ToolDef("request_universe_music", "codex", "codex:prepare",
+            "Request tailored instrumental pieces when the free library and the universe's have none that fits.",
+            _obj({"universe_id": _S, "request": {"type": "object"}}, ["universe_id", "request"]), (ENGINE,)),
     ToolDef("get_character", "characters", "characters:read",
             "Read a character sheet by UUID (what the caller is allowed to see).",
             _obj({"ident": _S}, ["ident"]), (ENGINE, "arbiter", *CLAUDE), {"lang": "lang"}, character_arg="ident"),
