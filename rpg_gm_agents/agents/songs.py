@@ -60,7 +60,7 @@ def song_prompt(song: dict[str, Any], material: dict[str, Any] | None, lines: li
         scene = material["scene"]
         blocks += [_block("scene", {"name": scene.get("name")}),
                    _block("location", _text(material.get("location"), *FIELDS["location"])),
-                   _block("npcs", [_text(npc, *FIELDS["npc"]) for npc in material.get("npcs") or []])]
+                   _block("npcs", [_text(npc, "appearance") for npc in material.get("npcs") or []])]  # pas le rôle : il peut trahir une allégeance
     request = {"song": song.get("description"), "style": song.get("style"), "note": song.get("note")}
     blocks += [_block("request", _cut({key: value for key, value in request.items() if value})),
                _block("lines", lines), _block("catalogue", list(THEMES))]
