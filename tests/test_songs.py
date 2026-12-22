@@ -90,14 +90,28 @@ def test_lyrics_touching_a_line_are_rewritten_once_then_refused():
     assert rewrite[-2].content == "araignées" and "spiders-insects" in rewrite[-1].content
 
 
-def test_a_failed_writing_waits_for_the_next_pass_and_never_blocks():
-    """Modèle en panne : la chanson reste à écrire (aucun enregistrement) ; codex injoignable : rien n'est fait."""
+def test_a_failed_writing_is_recorded_once_and_never_blocks():
+    """Modèle en panne : l'échec est enregistré (pas de nouvel essai coûteux à chaque passage, le créateur redemande
+    une écriture) ; codex injoignable : rien n'est fait."""
     codex = SongCodex([{"id": "song/aaaaaaaaaaaa"}])
     report = write(services(FakeProvider([]), codex))
     assert report == [{"song_id": "song/aaaaaaaaaaaa", "outcome": "failed", "error": "fake_script_exhausted"}]
-    assert codex.stored == [] and codex.songs["song/aaaaaaaaaaaa"]["status"] == "writing"
+    assert codex.stored == [{"expected_revision": 1, "error_code": "generation_failed"}]
+    assert write(services(FakeProvider([]), codex)) == []  # plus en attente
     codex.down = True
     assert write(services(FakeProvider([]), codex)) == []
+
+
+def test_the_lyrics_never_hear_the_scenario_secrets():
+    """Revue de fuite : la chanson est entendue des joueurs ; ni le scénario ni l'objectif de la scène ne sont donnés."""
+    codex = SongCodex([{"id": "song/aaaaaaaaaaaa"}])
+    codex.entities["scenario/light"]["data"].update(premise="SECRET_PREMISE", summary="SECRET_SUMMARY")
+    codex.entities["scene/dock"]["data"]["objective"] = "SECRET_OBJECTIVE"
+    provider = FakeProvider([{"lyrics": LYRICS, "themes": []}, {"themes": []}])
+    write(services(provider, codex))
+    prompt = "\n".join(m.content for m in provider.requests[0].messages)
+    assert "SECRET" not in prompt and "Quai des brumes" in prompt
+    assert "Never reveal secrets" in provider.requests[0].messages[0].content
 
 
 def test_the_preparation_pass_writes_the_songs_after_the_scenes():

@@ -311,11 +311,14 @@ class PreparationService:
             except BudgetExceeded:
                 raise
             except GMError as exc:
+                # Échec enregistré (jamais retenté en boucle à chaque passage) : le créateur redemande une écriture.
                 report.append({"song_id": song["id"], "outcome": "failed", "error": exc.reason or exc.code})
-                continue
+                written = {"error_code": "generation_failed"}
             stored = await self.s.registry.call(ENGINE, "store_song_lyrics", {
                 "universe_id": song["universe_id"], "song_id": song["id"],
                 "lyrics": {"expected_revision": song.get("revision"), **written}}, ctx)
+            if written.get("error_code") == "generation_failed":
+                continue
             outcome = "unavailable" if not stored.ok else "refused" if written.get("error_code") else "written"
             report.append({"song_id": song["id"], "outcome": outcome})
             log_event("preparer.song", reason=outcome, session_id=ctx.session_id)
