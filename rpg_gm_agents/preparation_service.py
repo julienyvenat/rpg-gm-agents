@@ -14,8 +14,8 @@ import uuid
 from typing import Any
 
 from rpg_gm_agents.agents.identity import CLONING
-from rpg_gm_agents.agents.prepared_media import (TRANSIENT, bank_fallback, digest, element_in, license_from, music_request,
-                                                 request_for, safe_code, uuid_of)
+from rpg_gm_agents.agents.prepared_media import (TRANSIENT, bank_fallback, digest, element_in, library_track, license_from,
+                                                 music_request, request_for, safe_code, uuid_of)
 from rpg_gm_agents.agents.preparer import ROLE, battlemap_elements, error_element, plan, prepare_material, touched
 from rpg_gm_agents.config import Limits
 from rpg_gm_agents.errors import BudgetExceeded, GMError
@@ -124,6 +124,15 @@ class PreparationService:
             carry = None
             music_body = None
             if element["kind"] == "music":
+                scene_id = material.get("owner_id")
+                track = library_track(material.get("music"), scene_id)
+                if track is not None:
+                    # Un morceau de la bibliothèque de l'univers (gardé, sinon à écouter) remplace la musique de l'élément.
+                    if media.get("assets") != [track["asset_ref"]]:
+                        out[key] = {**element_in(element), "status": "ready", "error_code": None, "origin": "generated",
+                                    "license": None, "data": {**(element.get("data") or {}), "music_id": track["id"]},
+                                    "media": {"assets": [track["asset_ref"]], "music": {"track": track["id"]}}}
+                    continue
                 primary = digest(tool, body)
                 if media.get("bank_input") == primary and media.get("music"):
                     # La banque n'a rien trouvé pour cette requête et un morceau sur mesure est demandé : en attendant,
@@ -135,8 +144,10 @@ class PreparationService:
                         continue
                     tool, body = spec
                 elif priority == "normal":  # jamais pour une scène anticipée : elle se joue bientôt (MG-3)
-                    music_body = music_request(element, universe_ref, ctx.lang, material["universe"],
-                                               "codex:" + material["owner_id"])
+                    waiting = any(r.get("scene_id") == scene_id and r.get("status") == "pending"
+                                  for r in (material.get("music") or {}).get("requests") or [])
+                    request = None if waiting else music_request(element, material["universe"], ctx.lang, scene_id)
+                    music_body = {"universe_id": universe_id, "request": request} if request else None
             want = digest(tool, body)
             if media.get("input") == want and (media.get("assets") or media.get("error")):
                 continue  # déjà rattaché (ou en échec) pour cette demande exacte
@@ -204,16 +215,17 @@ class PreparationService:
 
     async def _ask_music(self, ctx: CallContext, element: dict[str, Any], want: str,
                          music_body: dict[str, Any] | None) -> dict[str, Any]:
-        """La banque libre n'a rien qui colle : demande un morceau sur mesure (MG-2), une seule fois pour cette requête.
-        Génération impossible ou refusée (PC éteint, pas de fournisseur…) : on le note et la bibliothèque libre reste la
-        source, la préparation n'est jamais bloquée. Le résultat (2 ou 3 versions « à écouter ») va à la bibliothèque de
-        l'univers, pas à l'élément : celui-ci garde le morceau de repli."""
+        """La banque libre n'a rien qui colle : demande un morceau sur mesure au codex (MG-2), qui soumet le job à rpg-media
+        et le suit ; une seule fois pour cette requête. Génération impossible ou refusée (PC éteint : `service_unavailable`)
+        : on le note et la bibliothèque libre reste la source, la préparation n'est jamais bloquée. Les versions arrivent
+        « à écouter » dans la bibliothèque de l'univers ; la scène repart alors en file (raison `music`)."""
         record: dict[str, Any] = {"skipped": True}
         if music_body is not None:
             try:
-                res = await self.s.registry.call(ENGINE, "prepare_music", {"body": music_body}, ctx)
-                job = res.data if res.ok and isinstance(res.data, dict) else {}
-                record = ({"input": digest("prepare_music", music_body), "job": job["id"]} if isinstance(job.get("id"), str)
+                res = await self.s.registry.call(ENGINE, "request_universe_music", music_body, ctx)
+                made = res.data if res.ok and isinstance(res.data, dict) else {}
+                record = ({"input": digest("request_universe_music", music_body), "request": made["id"]}
+                          if isinstance(made.get("id"), str)
                           else {"error": safe_code(res.error_code or "media_invalid_response")})
             except GMError as exc:
                 record = {"error": safe_code(exc.reason or exc.code)}

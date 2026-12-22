@@ -103,11 +103,10 @@ def request_for(element: dict[str, Any], universe_ref: str, lang: str, settings,
     return None
 
 
-def music_request(element: dict[str, Any], universe_ref: str, lang: str, universe: dict[str, Any],
-                  scene_ref: str | None) -> dict[str, Any] | None:
-    """Corps de la demande d'un morceau sur mesure (CDC Musique générée, MG-2, MG-7 ; contrat `docs/music.md` de media),
-    ou None si l'élément n'a ni humeur ni requête à décrire. La partie « son » de la direction artistique n'existe pas
-    encore : le style vient du ton de la scène et du monde de l'univers (nom et début de description)."""
+def music_request(element: dict[str, Any], universe: dict[str, Any], lang: str, scene_id: str | None) -> dict[str, Any] | None:
+    """Demande d'un morceau sur mesure pour `request_universe_music` du codex (CDC Musique générée, MG-2, MG-7 ; docs/music.md
+    du codex), ou None si l'élément n'a ni humeur ni requête à décrire. La partie « son » de la direction artistique
+    n'existe pas encore : le style vient du ton de la scène et du monde de l'univers (nom et début de description)."""
     data = element.get("data") or {}
     lang = lang if lang in ("fr", "en") else "en"
     description = next((data[k].strip() for k in ("mood", "query") if isinstance(data.get(k), str) and data[k].strip()), None)
@@ -117,9 +116,15 @@ def music_request(element: dict[str, Any], universe_ref: str, lang: str, univers
     name = (name.get(lang) or name.get("fr")) if isinstance(name, dict) else name
     world = [text.strip()[:120] for text in (name, universe.get("description")) if isinstance(text, str) and text.strip()]
     style = ", ".join(([AMBIANCE_STYLE[data["ambiance"]]] if data.get("ambiance") in AMBIANCE_STYLE else []) + world)
-    music = {"description": description[:500], "lang": lang, **({"style": style[:300]} if style else {}),
-             **({"scene_ref": scene_ref} if scene_ref else {})}
-    return {"music": music, "provider": "default", "universe_ref": universe_ref}
+    return {"description": description[:500], **({"style": style[:500]} if style else {}),
+            **({"scene_id": scene_id} if scene_id else {}), "versions": 3}
+
+
+def library_track(music: dict[str, Any] | None, scene_id: str | None) -> dict[str, Any] | None:
+    """Morceau de la bibliothèque de l'univers pour cette scène : gardé, sinon à écouter ; jamais un rejeté."""
+    tracks = [t for t in (music or {}).get("items") or [] if t.get("scene_id") == scene_id and t.get("asset_ref")
+              and t.get("status") in ("kept", "to_review")]
+    return min(tracks, key=lambda t: t["status"] != "kept", default=None)
 
 
 def bank_fallback(element: dict[str, Any], universe_ref: str, lang: str, settings) -> tuple[str, dict[str, Any]] | None:

@@ -307,6 +307,11 @@ CATALOG: tuple[ToolDef, ...] = (
     ToolDef("store_proposed_random_tables", "codex", "codex:prepare",
             "Store the random tables proposed for a universe; tables corrected by the creator are never overwritten.",
             _obj({"universe_id": _S, "proposal": {"type": "object"}}, ["universe_id", "proposal"]), (ENGINE,)),
+    # Musique générée (CDC Musique générée en local, lot 3) : le codex soumet le job à rpg-media et le suit, jamais gm-agents
+    # (rpg-media ne laisse lire un job qu'à son propriétaire). Préparation seulement, jamais en partie.
+    ToolDef("request_universe_music", "codex", "codex:prepare",
+            "Request tailored instrumental pieces when the free library and the universe's have none that fits.",
+            _obj({"universe_id": _S, "request": {"type": "object"}}, ["universe_id", "request"]), (ENGINE,)),
     ToolDef("get_character", "characters", "characters:read",
             "Read a character sheet by UUID (what the caller is allowed to see).",
             _obj({"ident": _S}, ["ident"]), (ENGINE, "arbiter", *CLAUDE), {"lang": "lang"}, character_arg="ident"),
@@ -363,9 +368,6 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_speech", extra_scopes=("media:prepare",)),
     ToolDef("prepare_sound", "media", "media:generate", "Search a sound bank for a scene ambiance.",
             _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_sound", extra_scopes=("media:prepare",)),
-    # Morceau sur mesure (Musique générée, lot 3) : préparation seulement, jamais en partie ; rpg-media le met en dernière file.
-    ToolDef("prepare_music", "media", "media:generate", "Request a generated music piece for a prepared scene.",
-            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_music", extra_scopes=("media:prepare",)),
     # Réplique improvisée d'un PNJ (identité des PNJ, lot 5) : clonée dans la campagne ; la voix de référence est un
     # asset de préparation, lisible avec media:prepare.
     ToolDef("clone_speech", "media", "media:generate", "Clone an NPC voice for an improvised line.",
