@@ -125,7 +125,7 @@ def music_request(element: dict[str, Any], universe_ref: str, lang: str, univers
 def bank_fallback(element: dict[str, Any], universe_ref: str, lang: str, settings) -> tuple[str, dict[str, Any]] | None:
     """Repli quand la génération n'est pas possible : le morceau le plus proche de la bibliothèque libre, cherché par le
     ton de la scène plutôt que par la requête précise (None sans ton)."""
-    query = AMBIANCE_QUERY.get((element.get("data") or {}).get("ambiance"))
+    query = AMBIANCE_QUERY.get(str((element.get("data") or {}).get("ambiance")))
     if query is None:
         return None
     sound = {"query": query, "lang": lang if lang in ("fr", "en") else "en"}
