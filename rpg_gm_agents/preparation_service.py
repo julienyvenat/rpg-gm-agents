@@ -14,8 +14,8 @@ import uuid
 from typing import Any
 
 from rpg_gm_agents.agents.identity import CLONING
-from rpg_gm_agents.agents.prepared_media import (TRANSIENT, digest, element_in, license_from, request_for, safe_code,
-                                                 uuid_of)
+from rpg_gm_agents.agents.prepared_media import (TRANSIENT, bank_fallback, digest, element_in, license_from, music_request,
+                                                 request_for, safe_code, uuid_of)
 from rpg_gm_agents.agents.preparer import ROLE, battlemap_elements, error_element, plan, prepare_material, touched
 from rpg_gm_agents.config import Limits
 from rpg_gm_agents.errors import BudgetExceeded, GMError
@@ -120,12 +120,29 @@ class PreparationService:
             if spec is None:
                 continue
             tool, body = spec
-            want = digest(tool, body)
             media = element.get("media") or {}
+            carry = None
+            music_body = None
+            if element["kind"] == "music":
+                primary = digest(tool, body)
+                if media.get("bank_input") == primary and media.get("music"):
+                    # La banque n'a rien trouvé pour cette requête et un morceau sur mesure est demandé : en attendant,
+                    # le morceau le plus proche de la bibliothèque libre (MG-1), cherché par le ton de la scène.
+                    carry = {"bank_input": primary, "music": media["music"]}
+                    spec = bank_fallback(element, universe_ref, ctx.lang, self.s.settings)
+                    if spec is None:
+                        out[key] = self._media_failed(element_in(element), primary, None, "sound_not_found", carry)
+                        continue
+                    tool, body = spec
+                elif priority == "normal":  # jamais pour une scène anticipée : elle se joue bientôt (MG-3)
+                    music_body = music_request(element, universe_ref, ctx.lang, material["universe"],
+                                               "codex:" + material["owner_id"])
+            want = digest(tool, body)
             if media.get("input") == want and (media.get("assets") or media.get("error")):
                 continue  # déjà rattaché (ou en échec) pour cette demande exacte
             updated = await self._media_step(ctx, element_in(element), tool, body, want,
-                                             media.get("job") if media.get("input") == want else None, priority)
+                                             media.get("job") if media.get("input") == want else None, priority,
+                                             music_body=music_body, carry=carry)
             if updated is not None:
                 out[key] = updated
                 pending = pending or updated["status"] == "in_progress"
@@ -134,7 +151,8 @@ class PreparationService:
         return list(out.values()), pending
 
     async def _media_step(self, ctx: CallContext, element: dict[str, Any], tool: str, body: dict[str, Any], want: str,
-                          job_id: str | None, priority: str = "normal") -> dict[str, Any] | None:
+                          job_id: str | None, priority: str = "normal", *, music_body: dict[str, Any] | None = None,
+                          carry: dict[str, Any] | None = None) -> dict[str, Any] | None:
         reg = self.s.registry
         try:
             if job_id is None:
@@ -142,14 +160,15 @@ class PreparationService:
                 send = {**body, "priority": priority} if priority != "normal" else body
                 res = await reg.call(ENGINE, tool, {"body": send}, ctx)
                 if not res.ok:
-                    return self._media_failed(element, want, None, res.error_code)
+                    return self._media_failed(element, want, None, res.error_code, carry)
                 job = res.data or {}
                 if not isinstance(job.get("id"), str):
                     return self._media_failed(element, want, None, "media_invalid_response")
             else:
                 res = await reg.call(ENGINE, "get_prepared_job", {"ident": uuid_of(job_id, "job/")}, ctx)
                 if not res.ok:
-                    return None if res.error_code in TRANSIENT else self._media_failed(element, want, job_id, res.error_code)
+                    return None if res.error_code in TRANSIENT else self._media_failed(element, want, job_id, res.error_code,
+                                                                                       carry)
                 job = res.data or {}
                 if priority != "normal" and job.get("status") == "queued" and job.get("priority") != priority:
                     # Déjà en file en priorité ordinaire : la même demande, anticipée, le fait passer devant (même job).
@@ -158,35 +177,58 @@ class PreparationService:
                         job = raised.data  # le même job, ou celui qui le remplace s'il vient d'échouer : suivi, jamais orphelin
             ident = job.get("id") or job_id
             if job.get("status") == "failed":
-                return self._media_failed(element, want, ident, job.get("error_code"))
+                if carry is None and element["kind"] == "music" and safe_code(job.get("error_code")) == "sound_not_found":
+                    return await self._ask_music(ctx, element, want, music_body)
+                return self._media_failed(element, want, ident, job.get("error_code"), carry)
             if job.get("status") != "done" or not job.get("asset_ids"):
-                return {**element, "status": "in_progress", "error_code": None, "media": {"input": want, "job": ident}}
+                return {**element, "status": "in_progress", "error_code": None,
+                        "media": {"input": want, "job": ident, **(carry or {})}}
             if (body.get("speech") or {}).get("reference_asset_id") and job.get("provider") not in CLONING:
                 # Voix générique de repli (GPU local arrêté) : la réplique attend le retour de la voix du PNJ.
                 return {**element, "status": "in_progress", "error_code": None, "media": {"input": want}}
             assets = ["media:" + str(asset) for asset in job["asset_ids"]]
             done = {**element, "status": "ready", "error_code": None,
-                    "media": {"input": want, "job": ident, "assets": assets}}
+                    "media": {"input": want, "job": ident, "assets": assets, **(carry or {})}}
             if element["kind"] == "music":
                 read = await reg.call(ENGINE, "get_prepared_asset", {"ident": uuid_of(assets[0], "asset/")}, ctx)
                 if not read.ok:
-                    return None if read.error_code in TRANSIENT else self._media_failed(element, want, ident, read.error_code)
+                    return None if read.error_code in TRANSIENT else self._media_failed(element, want, ident, read.error_code,
+                                                                                         carry)
                 licence = license_from(read.data or {}, ctx.lang)
                 if licence is None:
-                    return self._media_failed(element, want, ident, "license_missing")
+                    return self._media_failed(element, want, ident, "license_missing", carry)
                 done.update(origin="sound_bank", license=licence)
             return done
         except GMError as exc:
-            return self._media_failed(element, want, job_id, exc.reason or exc.code)
+            return self._media_failed(element, want, job_id, exc.reason or exc.code, carry)
+
+    async def _ask_music(self, ctx: CallContext, element: dict[str, Any], want: str,
+                         music_body: dict[str, Any] | None) -> dict[str, Any]:
+        """La banque libre n'a rien qui colle : demande un morceau sur mesure (MG-2), une seule fois pour cette requête.
+        Génération impossible ou refusée (PC éteint, pas de fournisseur…) : on le note et la bibliothèque libre reste la
+        source, la préparation n'est jamais bloquée. Le résultat (2 ou 3 versions « à écouter ») va à la bibliothèque de
+        l'univers, pas à l'élément : celui-ci garde le morceau de repli."""
+        record: dict[str, Any] = {"skipped": True}
+        if music_body is not None:
+            try:
+                res = await self.s.registry.call(ENGINE, "prepare_music", {"body": music_body}, ctx)
+                job = res.data if res.ok and isinstance(res.data, dict) else {}
+                record = ({"input": digest("prepare_music", music_body), "job": job["id"]} if isinstance(job.get("id"), str)
+                          else {"error": safe_code(res.error_code or "media_invalid_response")})
+            except GMError as exc:
+                record = {"error": safe_code(exc.reason or exc.code)}
+        return {**element, "status": "in_progress", "error_code": None,
+                "media": {"input": want, "bank_input": want, "music": record}}
 
     @staticmethod
-    def _media_failed(element: dict[str, Any], want: str, job_id: str | None, code: Any) -> dict[str, Any]:
+    def _media_failed(element: dict[str, Any], want: str, job_id: str | None, code: Any,
+                      carry: dict[str, Any] | None = None) -> dict[str, Any]:
         """Échec passager : nouvelle demande au prochain passage ; sinon l'élément passe « à revoir » (PS-5 : il garde son
         texte et ne bloque pas la scène)."""
         code = safe_code(code)
         if code in TRANSIENT:
-            return {**element, "status": "in_progress", "error_code": None, "media": {"input": want}}
-        media = {"input": want, "error": code, **({"job": job_id} if job_id else {})}
+            return {**element, "status": "in_progress", "error_code": None, "media": {"input": want, **(carry or {})}}
+        media = {"input": want, "error": code, **({"job": job_id} if job_id else {}), **(carry or {})}
         return {**element, "status": "error", "error_code": code, "media": media}
 
     @in_action  # un passage hors requête : son propre request_id

@@ -363,6 +363,9 @@ CATALOG: tuple[ToolDef, ...] = (
             _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_speech", extra_scopes=("media:prepare",)),
     ToolDef("prepare_sound", "media", "media:generate", "Search a sound bank for a scene ambiance.",
             _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_sound", extra_scopes=("media:prepare",)),
+    # Morceau sur mesure (Musique générée, lot 3) : préparation seulement, jamais en partie ; rpg-media le met en dernière file.
+    ToolDef("prepare_music", "media", "media:generate", "Request a generated music piece for a prepared scene.",
+            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_music", extra_scopes=("media:prepare",)),
     # Réplique improvisée d'un PNJ (identité des PNJ, lot 5) : clonée dans la campagne ; la voix de référence est un
     # asset de préparation, lisible avec media:prepare.
     ToolDef("clone_speech", "media", "media:generate", "Clone an NPC voice for an improvised line.",

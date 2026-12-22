@@ -45,6 +45,29 @@ action du créateur (PS-2, PS-4) ; code : `rpg_gm_agents/agents/prepared_media.p
 | `music` | son de banque (`generate_sound`) : source, licence et attribution gardées, `origin: sound_bank` | `GM_AGENTS_PREPARER_SOUND_PROVIDER` (`default`) |
 | `waiting_text` | aucune (texte en v1) | |
 
+### Musique générée sur mesure (CDC « Musique générée en local », lot 3)
+
+La musique générée **complète** la bibliothèque libre sans la remplacer (MG-1). Contrat : `docs/music.md` de rpg-media
+(`prepare_music` = `generate_music`, scope `media:prepare`, inchangé).
+
+1. L'ambiance est d'abord cherchée dans la banque de sons (`music_query`). Si elle colle, **aucune** demande de morceau.
+2. Si le job de banque échoue en `sound_not_found`, la préparation demande **un** morceau (`description` = humeur de la
+   scène, `style`, `scene_ref` = `codex:<scène>`, 3 versions) ; rpg-media le met en dernière priorité, par lot, sans jamais
+   générer pendant une partie. La demande n'est faite qu'une fois par requête de banque (suivie dans `media.music`).
+3. En attendant, et si la génération est impossible ou refusée (`provider_unavailable`, PC éteint…), l'élément prend le
+   **morceau le plus proche de la bibliothèque libre** : une recherche de banque par le ton de la scène (`calme` →
+   « calm ambience », `mystere` → « mystery ambience »…). Sans ton, ou sans résultat non plus, l'élément passe `error`
+   (« à revoir », PS-5) ; la scène n'est jamais bloquée. Le morceau généré (2 ou 3 versions « à écouter ») va à la
+   bibliothèque de l'univers, que le créateur écoute et garde ou rejette dans le Studio (lot 2, codex) : l'élément garde
+   son morceau de repli, il n'attend pas la génération.
+4. **Jamais pendant une partie** : aucune demande pour une scène anticipée (`priority="anticipated"`, qui se joue bientôt) ;
+   rpg-media diffère de toute façon la génération tant qu'une séance est en cours.
+
+**Style** (MG-7, hypothèse) : la partie « son » de la direction artistique (P13) n'existe pas encore ; le style vient
+du ton de la scène (`mysterious, atmospheric`…), du nom et du début de la description de l'univers. Quand la fiche aura
+sa partie « son », elle remplacera ce texte (`music_request`, `agents/prepared_media.py`). La recherche dans la
+bibliothèque de l'univers n'existe pas encore (lot 2 du codex) : seule la banque libre est interrogée avant la génération.
+
 - **Autorité** : outils `prepare_*`, `get_prepared_job`, `get_prepared_asset` (mêmes outils MCP de media), jeton de
   service avec `media:prepare`, sans campagne, `universe_ref: codex:<univers>`. Le hub doit accorder ce scope à
   `gm-agents` (`"rpg-media": ["media:read", "media:generate", "media:prepare"]`).
