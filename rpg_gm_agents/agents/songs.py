@@ -67,7 +67,7 @@ def song_prompt(song: dict[str, Any], material: dict[str, Any] | None, lines: li
 async def write_song(llm: LLMClient, song: dict[str, Any], material: dict[str, Any] | None, budget, *,
                      max_tokens: int = 2000) -> dict[str, Any]:
     """`{"lyrics", "themes"}` à faire valider, ou `{"error_code": "lyrics_touch_a_line"}` après une réécriture."""
-    lang = song.get("lang") if song.get("lang") in LANG_NAME else "fr"
+    lang = str(song.get("lang")) if song.get("lang") in LANG_NAME else "fr"
     lines = [theme for theme in song.get("lines") or [] if theme in THEMES]
     messages = [Message("system", SYSTEM.format(lang_name=LANG_NAME[lang])),
                 Message("user", song_prompt(song, material, lines))]
