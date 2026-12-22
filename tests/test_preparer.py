@@ -158,6 +158,8 @@ class FakeCodex:
             return self.material(args["owner_id"])
         if tool == "store_prepared_elements":
             return self.store(args["owner_id"], args["submit"])
+        if tool == "list_songs_to_write":  # chansons (Musique générée, lot 5) : aucune ici, voir test_songs.py
+            return {"items": []}
         raise AssertionError(f"unexpected tool {tool}")
 
 

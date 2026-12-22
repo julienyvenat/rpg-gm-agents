@@ -121,9 +121,10 @@ def music_request(element: dict[str, Any], universe: dict[str, Any], lang: str, 
 
 
 def library_track(music: dict[str, Any] | None, scene_id: str | None) -> dict[str, Any] | None:
-    """Morceau de la bibliothèque de l'univers pour cette scène : gardé, sinon à écouter ; jamais un rejeté."""
+    """Morceau de la bibliothèque de l'univers pour cette scène : gardé, sinon à écouter ; jamais un rejeté, ni une
+    chanson (lot 5) : elle se choisit au pupitre, où la table applique les lignes des joueurs."""
     tracks = [t for t in (music or {}).get("items") or [] if t.get("scene_id") == scene_id and t.get("asset_ref")
-              and t.get("status") in ("kept", "to_review")]
+              and t.get("status") in ("kept", "to_review") and not t.get("song")]
     return min(tracks, key=lambda t: t["status"] != "kept", default=None)
 
 
