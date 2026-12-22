@@ -293,7 +293,8 @@ class PreparationService:
 
     async def _write_songs(self, ctx: CallContext, budget, *, limit: int = SONGS_PER_RUN) -> list[dict[str, Any]]:
         """Chansons du monde du jeu (lot 5) : paroles écrites depuis le lore, puis enregistrées dans le codex pour la
-        validation du créateur. Codex injoignable ou modèle en panne : la chanson attend le passage suivant."""
+        validation du créateur. Codex injoignable : la chanson attend le passage suivant ; modèle en panne : échec enregistré,
+        le créateur redemande une écriture."""
         listed = await self.s.registry.call(ENGINE, "list_songs_to_write", {"limit": limit}, ctx)
         items = (listed.data or {}).get("items", []) if listed.ok and isinstance(listed.data, dict) else []
         report: list[dict[str, Any]] = []

@@ -87,7 +87,8 @@ en français ou en anglais). Après les scènes, chaque passage de la file (`run
 4. `store_song_lyrics` enregistre les paroles et leurs thèmes ; le créateur les valide dans le Studio. **gm-agents ne
    génère jamais une chanson** : seule cette validation fait soumettre le job chanté par le codex (MG-13).
 
-Modèle en panne ou codex injoignable : la chanson attend le passage suivant, rien n'est bloqué. Les lignes des joueurs
+Codex injoignable : la chanson attend le passage suivant. Modèle en panne : l'échec est enregistré
+(`generation_failed`, jamais retenté en boucle) et le créateur redemande une écriture. Rien n'est bloqué. Les lignes des joueurs
 (propres à chaque campagne) ne sont pas lues ici : la table masque au pupitre une chanson dont un thème est une ligne,
 même posée après coup (MG-14).
 
