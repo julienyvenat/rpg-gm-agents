@@ -17,6 +17,7 @@ from rpg_gm_agents.agents.identity import CLONING
 from rpg_gm_agents.agents.prepared_media import (TRANSIENT, bank_fallback, digest, element_in, library_track, license_from,
                                                  music_request, request_for, safe_code, uuid_of)
 from rpg_gm_agents.agents.preparer import ROLE, battlemap_elements, error_element, plan, prepare_material, touched
+from rpg_gm_agents.agents.songs import write_song
 from rpg_gm_agents.config import Limits
 from rpg_gm_agents.errors import BudgetExceeded, GMError
 from rpg_gm_agents.llm.budget import SessionBudget
@@ -25,6 +26,7 @@ from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.random_tables import draw_treasure
 
 MAX_OWNERS_PER_RUN = 50
+SONGS_PER_RUN = 5  # chansons écrites par passage (lot 5), après les scènes
 
 
 class PreparationService:
@@ -269,11 +271,59 @@ class PreparationService:
                 result = {"universe_id": universe_id, "owner_id": owner_id, "outcome": "failed", "error": exc.reason or exc.code}
             results.append(result)
             log_event("preparer.owner", reason=result["outcome"], session_id=ctx.session_id)
+        songs: list[dict[str, Any]] = []
+        if not owners and not any(result["outcome"] == "budget_exceeded" for result in results):
+            try:
+                songs = await self._write_songs(ctx, budget)
+            except BudgetExceeded:
+                songs = [{"outcome": "budget_exceeded"}]
         counts: dict[str, int] = {}
         for result in results:
             counts[result["outcome"]] = counts.get(result["outcome"], 0) + 1
         return {"run_id": run_id, "model": model, "lang": lang, "results": results, "counts": counts,
-                "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)}}
+                "songs": songs, "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)}}
+
+    @in_action
+    async def write_songs(self, *, lang: str = "fr", limit: int = SONGS_PER_RUN) -> list[dict[str, Any]]:
+        """Un passage d'écriture des chansons seul (tests, ligne de commande)."""
+        cfg = self.s.settings
+        budget = SessionBudget(Limits(cfg.preparer_max_tokens, cfg.preparer_max_tokens, cfg.preparer_max_eur,
+                                      cfg.preparer_max_eur)).open_turn()
+        return await self._write_songs(self._ctx(str(uuid.uuid4()), lang), budget, limit=limit)
+
+    async def _write_songs(self, ctx: CallContext, budget, *, limit: int = SONGS_PER_RUN) -> list[dict[str, Any]]:
+        """Chansons du monde du jeu (lot 5) : paroles écrites depuis le lore, puis enregistrées dans le codex pour la
+        validation du créateur. Codex injoignable : la chanson attend le passage suivant ; modèle en panne : échec enregistré,
+        le créateur redemande une écriture."""
+        listed = await self.s.registry.call(ENGINE, "list_songs_to_write", {"limit": limit}, ctx)
+        items = (listed.data or {}).get("items", []) if listed.ok and isinstance(listed.data, dict) else []
+        report: list[dict[str, Any]] = []
+        for song in items:
+            if not isinstance(song, dict) or not song.get("id") or not song.get("universe_id"):
+                continue
+            owner = song.get("scene_id") or song["universe_id"]
+            read = await self.s.registry.call(ENGINE, "get_preparation_material",
+                                              {"universe_id": song["universe_id"], "owner_id": owner}, ctx)
+            if not read.ok:
+                report.append({"song_id": song["id"], "outcome": "unavailable", "error": read.error_code})
+                continue
+            try:
+                written = await write_song(self.s.llm, song, read.data, budget)
+            except BudgetExceeded:
+                raise
+            except GMError as exc:
+                # Échec enregistré (jamais retenté en boucle à chaque passage) : le créateur redemande une écriture.
+                report.append({"song_id": song["id"], "outcome": "failed", "error": exc.reason or exc.code})
+                written = {"error_code": "generation_failed"}
+            stored = await self.s.registry.call(ENGINE, "store_song_lyrics", {
+                "universe_id": song["universe_id"], "song_id": song["id"],
+                "lyrics": {"expected_revision": song.get("revision"), **written}}, ctx)
+            if written.get("error_code") == "generation_failed":
+                continue
+            outcome = "unavailable" if not stored.ok else "refused" if written.get("error_code") else "written"
+            report.append({"song_id": song["id"], "outcome": outcome})
+            log_event("preparer.song", reason=outcome, session_id=ctx.session_id)
+        return report
 
     async def watch(self, *, lang: str = "fr", limit: int = 10, interval: float = 30.0, passes: int | None = None,
                     on_report=None) -> int:
@@ -287,7 +337,8 @@ class PreparationService:
             done += 1
             if on_report is not None:
                 on_report(report)
-            busy = any(r["outcome"] == "prepared" for r in report["results"]) and not report["counts"].get("budget_exceeded")
+            busy = (any(r["outcome"] == "prepared" for r in report["results"])
+                    or any(r.get("outcome") == "written" for r in report.get("songs") or [])) and not report["counts"].get("budget_exceeded")
             if passes is not None and done >= passes:
                 break
             await asyncio.sleep(0 if busy else interval)

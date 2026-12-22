@@ -53,6 +53,7 @@ MESSAGES = {
     "translator.rule": "Rule translation processed",
     "preparer.owner": "Scene preparation processed",
     "preparer.treasure": "Treasure roll of a prepared loot processed",
+    "preparer.song": "Song lyrics writing processed",
     "random_table.rolled": "Random table rolled by the AI GM",
     "random_table.refused": "Random table roll refused; nothing was drawn",
     "anticipation.pass": "Upcoming scenes prepared",

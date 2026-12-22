@@ -68,6 +68,30 @@ masque ses paramètres, donc c'est le **codex** qui soumet le job (jeton `media:
    s'applique.
 5. **Jamais pendant une partie** : aucune demande pour une scène anticipée (`priority="anticipated"`, qui se joue bientôt).
 
+6. **Jamais une chanson** (lot 5) : un morceau qui porte `song` ne devient jamais la musique d'une scène ; une chanson
+   se choisit au pupitre, où la table applique les lignes des joueurs de la campagne.
+
+### Chansons du monde du jeu (CDC « Musique générée en local », lot 5 : MG-12 à MG-14, §7)
+
+En option, le créateur demande une chanson dans le Studio du codex (chant de taverne, hymne d'une faction, complainte,
+en français ou en anglais). Après les scènes, chaque passage de la file (`run` sans `owners`, donc `prepare --watch`)
+écrit les paroles d'au plus 5 chansons en attente (`agents/songs.py`) :
+
+1. `list_songs_to_write` (codex, `codex:prepare`) donne la demande, la consigne du créateur, les paroles refusées d'une
+   écriture précédente et les **lignes** connues du codex : les thèmes retirés du scénario de la scène.
+2. Le modèle de la préparation (rôle `preparer`) écrit les paroles depuis le lore de la scène (univers, scénario, scène,
+   lieu, PNJ présents ; jamais les issues de la scène) ou de l'univers, dans la langue demandée, en évitant les lignes,
+   et déclare les thèmes du catalogue des garde-fous qu'elles touchent.
+3. Un second appel, indépendant (rôle `safety`), relève les thèmes touchés par les paroles seules ; les deux listes sont
+   réunies. Une ligne touchée : une réécriture, puis refus (`error_code: lyrics_touch_a_line`) ; jamais proposées.
+4. `store_song_lyrics` enregistre les paroles et leurs thèmes ; le créateur les valide dans le Studio. **gm-agents ne
+   génère jamais une chanson** : seule cette validation fait soumettre le job chanté par le codex (MG-13).
+
+Codex injoignable : la chanson attend le passage suivant. Modèle en panne : l'échec est enregistré
+(`generation_failed`, jamais retenté en boucle) et le créateur redemande une écriture. Rien n'est bloqué. Les lignes des joueurs
+(propres à chaque campagne) ne sont pas lues ici : la table masque au pupitre une chanson dont un thème est une ligne,
+même posée après coup (MG-14).
+
 **Style** (MG-7, hypothèse) : la partie « son » de la direction artistique (P13) n'existe pas encore ; le style vient
 du ton de la scène (`mysterious, atmospheric`…), du nom et du début de la description de l'univers. Quand la fiche aura
 sa partie « son », elle remplacera ce texte (`music_request`, `agents/prepared_media.py`).
