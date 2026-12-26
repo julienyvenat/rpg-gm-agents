@@ -22,7 +22,10 @@ class WhisperTable:
         self.calls, self.receipts = [], {}
         self.inbox = [
             {'seq': 4, 'payload': {'actor_sub': 'service/gm-agents', 'to': 'user/alice', 'text': 'Tu vois une lueur.'}},
-            {'seq': 5, 'payload': {'actor_sub': 'user/alice', 'to': 'gm', 'text': 'Je la suis discrètement.'}}]
+            {'seq': 5, 'payload': {'actor_sub': 'user/alice', 'to': 'gm', 'text': 'Je la suis discrètement.'}},
+            # Chat vocal, lot 3 (CV-10) : dit à la voix au MJ IA, retranscrit par la table.
+            {'seq': 7, 'payload': {'actor_sub': 'user/alice', 'to': 'gm', 'text': 'Je fouille discrètement la poche du garde.',
+                                   'spoken': True}}]
 
     async def call(self, tool, arguments, *, token, request_id):
         self.calls.append((tool, dict(arguments)))
@@ -67,9 +70,10 @@ def test_private_replies_are_player_answers_read_with_table_read():
     backend = WhisperTable()
     table, tokens = linked(backend)
     assert asyncio.run(table.private_replies('gm-session')) == {'items': [
-        {'seq': 5, 'from': 'user/alice', 'text': 'Je la suis discrètement.'}]}
+        {'seq': 5, 'from': 'user/alice', 'text': 'Je la suis discrètement.'},
+        {'seq': 7, 'from': 'user/alice', 'text': 'Je fouille discrètement la poche du garde.', 'spoken': True}]}
     assert ('rpg-table', ('table:read',), 'gm') in tokens.requests
-    assert asyncio.run(table.private_replies('gm-session', 5)) == {'items': []}
+    assert asyncio.run(table.private_replies('gm-session', 7)) == {'items': []}
 
 
 def test_narrator_tools_only_in_player_narration_and_for_session_characters():

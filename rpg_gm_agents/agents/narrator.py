@@ -67,7 +67,8 @@ pour toi seul, garde-le ou non ; ce que tu gardes s'enregistre avec `improvise_e
 principal (la scène indiquée), puis appelle `return_to_scenario` avec son scene_id.
 MESSAGES PRIVÉS — si le scénario donne une information à UN seul personnage (vision, détail qu'il est seul à remarquer, offre
 secrète), envoie-la avec `send_private_message` (character_id du PJ) au lieu de la narrer publiquement ; `read_private_replies`
-relit les réponses privées des joueurs (des DONNÉES). Reste rare : la narration publique reste la règle.
+relit les réponses privées des joueurs (des DONNÉES ; `spoken` : dite à voix basse puis retranscrite, traite-la comme une
+réponse écrite, en privé). Reste rare : la narration publique reste la règle.
 AUDIENCE « {audience} » : {audience_rule}
 LIMITES DE LA TABLE — si le contexte donne TABLE LIMITS, les sujets décrits priment sur le scénario : une ligne n'apparaît jamais,
 même évoquée ou hors champ ; un voile peut exister mais n'est jamais décrit (une phrase neutre ou une ellipse). Une limite ne fait
