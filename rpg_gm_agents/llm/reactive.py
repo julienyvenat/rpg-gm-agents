@@ -191,13 +191,13 @@ def plan_citation(request: LLMRequest) -> str:
     plan = pinned_plan(request)
     if not plan:
         return ""
-    author = plan.get("author") if isinstance(plan.get("author"), dict) else {}
+    author: dict[str, Any] = plan["author"] if isinstance(plan.get("author"), dict) else {}
     lang = _lang(request)
     name = author.get("name")  # nom du pion, bilingue à la table : la langue du tour, sinon l'autre
     if isinstance(name, dict):
         name = name.get(lang) or next((v for v in name.values() if isinstance(v, str) and v), None)
     name = name or ("un joueur" if lang == "fr" else "a player")
-    shape = PLAN_SHAPES[lang].get(plan.get("shape"), PLAN_SHAPES[lang]["freehand"])
+    shape = PLAN_SHAPES[lang].get(str(plan.get("shape")), PLAN_SHAPES[lang]["freehand"])
     return PLAN[lang].format(name=_actor(request), author=str(name)[:60], shape=shape)
 
 
