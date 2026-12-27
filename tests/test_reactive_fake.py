@@ -357,3 +357,36 @@ def test_arbiter_asks_nothing_for_other_actions_or_without_hidden_rolls():
     assert not other.tool_calls
     unbound = run(p.complete(LLMRequest("fake", [arbiter_user("Je tends l'oreille.")], tools=TOOLS, role="arbiter")))
     assert not unbound.tool_calls
+
+
+# ---------- Dessin et pointeur (lot 4, démo de recette) : le narrateur factice lit le plan épinglé et pointe ----------
+PLAN_TOOLS = [ToolSpec(name, name, {"type": "object", "properties": {}}) for name in ("pinned_drawings", "point_on_map")]
+PLAN = {"items": [{"drawing_id": "d0", "shape": "circle", "points": [{"x": 1.0, "y": 1.0}, {"x": 2.0, "y": 1.0}],
+                   "author": {"name": {"fr": "Ancien", "en": None}}},  # plan plus ancien : le dernier épinglé compte
+                  {"drawing_id": "d1", "shape": "arrow", "points": [{"x": 2.5, "y": 4.5}, {"x": 9.5, "y": 3.5}],
+                   "cells": [[2, 4], [9, 3]], "pinned": True,
+                   "author": {"sub": "s", "role": "player", "character_ref": "c", "name": {"fr": "Brunhild", "en": None}}}]}
+
+
+def test_narrator_reads_the_pinned_plan_points_at_it_and_cites_its_author():
+    p = ReactiveFakeProvider()
+    asked = [Message("system", "narrator"), narrator_user("Nous suivons le plan d'attaque épinglé sur la carte.")]
+    first = run(p.complete(LLMRequest("fake", asked, tools=PLAN_TOOLS, role="narrator")))
+    assert [(c.name, c.arguments) for c in first.tool_calls] == [("pinned_drawings", {})]
+    read = [*asked, Message("tool", json.dumps(PLAN), tool_call_id="fake-plan", name="pinned_drawings")]
+    second = run(p.complete(LLMRequest("fake", read, tools=PLAN_TOOLS, role="narrator")))
+    assert [(c.name, c.arguments) for c in second.tool_calls] == [("point_on_map", {"x": 9.5, "y": 3.5})]  # où mène le plan
+    done = run(p.complete(LLMRequest("fake", [*read, Message("tool", "{}", tool_call_id="fake-point", name="point_on_map")],
+                                     tools=PLAN_TOOLS, role="narrator")))
+    assert not done.tool_calls and "plan épinglé sur la carte par Brunhild : une flèche" in done.content
+
+
+def test_narrator_does_not_read_the_plan_unprompted_nor_point_without_a_plan():
+    p = ReactiveFakeProvider()
+    plain = run(p.complete(LLMRequest("fake", [narrator_user("Je salue le tavernier.")], tools=PLAN_TOOLS, role="narrator")))
+    assert not plain.tool_calls
+    asked = [narrator_user("Nous suivons notre plan.")]
+    for out in ('{"error": "tool_failed"}', json.dumps({"items": []})):
+        done = run(p.complete(LLMRequest("fake", [*asked, Message("tool", out, tool_call_id="x", name="pinned_drawings")],
+                                         tools=PLAN_TOOLS, role="narrator")))
+        assert not done.tool_calls and done.content and "plan épinglé" not in done.content

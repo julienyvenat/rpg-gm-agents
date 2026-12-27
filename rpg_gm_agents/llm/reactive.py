@@ -152,6 +152,55 @@ def group_notebook_read(request: LLMRequest) -> ToolCall | None:
     return ToolCall("fake-notebook", "read_group_notebook", {})
 
 
+PLAN_WORDS = re.compile(r"\bplans?\b", re.I)
+PLAN = {"fr": "{name} suit le plan épinglé sur la carte par {author} : {shape}.",
+        "en": "{name} follows the plan pinned on the map by {author}: {shape}."}
+PLAN_SHAPES = {"fr": {"arrow": "une flèche", "line": "un trait", "circle": "un cercle", "freehand": "un tracé"},
+               "en": {"arrow": "an arrow", "line": "a line", "circle": "a circle", "freehand": "a sketch"}}
+
+
+def pinned_plan(request: LLMRequest) -> dict[str, Any] | None:
+    """Dernier dessin épinglé reçu de `pinned_drawings` (le plan le plus récent, dict), None sans plan lu ou sans dessin."""
+    out = next((m.content for m in reversed(request.messages) if m.role == "tool" and m.name == "pinned_drawings"), None)
+    try:
+        data = json.loads(out or "")
+    except ValueError:
+        return None
+    items = data.get("items") if isinstance(data, dict) else None
+    return next((i for i in reversed(items or []) if isinstance(i, dict)), None)
+
+
+def plan_read(request: LLMRequest) -> ToolCall | None:
+    """Le joueur évoque le plan (démo de recette, CDC Dessin et pointeur, DP-10 et DP-11) : `pinned_drawings`, puis
+    `point_on_map` sur le dernier point du dernier dessin épinglé (là où mène la flèche), une seule fois chacun par tour."""
+    tools, done = {t.name for t in request.tools}, {m.name for m in request.messages if m.role == "tool"}
+    if "pinned_drawings" not in tools or not PLAN_WORDS.search(_player_text(request)):
+        return None
+    if "pinned_drawings" not in done:
+        return ToolCall("fake-plan", "pinned_drawings", {})
+    plan = pinned_plan(request)
+    points = plan.get("points") if plan else None
+    last = points[-1] if isinstance(points, list) and points and isinstance(points[-1], dict) else None
+    if "point_on_map" not in tools or "point_on_map" in done or last is None:
+        return None
+    return ToolCall("fake-point", "point_on_map", {"x": last.get("x"), "y": last.get("y")})
+
+
+def plan_citation(request: LLMRequest) -> str:
+    """Le plan lu, cité avec son auteur (nom du pion de son personnage) et sa forme ; vide sans plan."""
+    plan = pinned_plan(request)
+    if not plan:
+        return ""
+    author: dict[str, Any] = plan["author"] if isinstance(plan.get("author"), dict) else {}
+    lang = _lang(request)
+    name = author.get("name")  # nom du pion, bilingue à la table : la langue du tour, sinon l'autre
+    if isinstance(name, dict):
+        name = name.get(lang) or next((v for v in name.values() if isinstance(v, str) and v), None)
+    name = name or ("un joueur" if lang == "fr" else "a player")
+    shape = PLAN_SHAPES[lang].get(str(plan.get("shape")), PLAN_SHAPES[lang]["freehand"])
+    return PLAN[lang].format(name=_actor(request), author=str(name)[:60], shape=shape)
+
+
 LISTEN_WORDS = ("tend l'oreille", "tends l'oreille", "listen closely")
 DC_SECTION = "playing-the-game/d20-tests/ability-checks"
 ARBITER_ACTOR = re.compile(r"Acting character \(UUID ([0-9a-fA-F-]{36})\)")
@@ -613,7 +662,8 @@ class ReactiveFakeProvider:
     - arbitre : texte sans outil, puis `ArbiterOutput` non mécanique (aucun jet, règle ni effet ; pas de refus) ; le
       joueur tend l'oreille : Perception de la fiche demandée par `hidden_roll`, voir `perception_request` ;
     - monteur de scène (`SceneDecision`) : `ignore` ; narrateur avec outils : narration FR en rotation ; le joueur
-      évoque le carnet : `read_group_notebook`, puis les titres reçus cités, voir `group_notebook_read` ;
+      évoque le carnet : `read_group_notebook`, puis les titres reçus cités, voir `group_notebook_read` ; le joueur
+      évoque le plan : `pinned_drawings` puis `point_on_map`, et le plan cité avec son auteur, voir `plan_read` ;
     - traducteur de règles (`RuleTranslation`) : recette en vigueur ou premier exemple, voir `rule_translation` ;
     - proposition de personnage (`Proposal`) : références du catalogue reçu, voir `character_proposal` ;
     - suggestion de montée de niveau (`LevelUpSuggestion`) : options reçues, voir `level_up_suggestion` ;
@@ -643,7 +693,8 @@ class ReactiveFakeProvider:
         if request.response_schema is not None:
             content = json.dumps(self._structured(request), ensure_ascii=False)
         elif request.tools:
-            call = ((scenario_return(request) or group_notebook_read(request)) if request.role == "narrator" else
+            call = ((scenario_return(request) or group_notebook_read(request) or plan_read(request))
+                    if request.role == "narrator" else
                     perception_request(request) if request.role == "arbiter" else None)
             if call is not None:
                 return LLMResponse(content=None, tool_calls=[call], usage=Usage(_estimate(request), 8), model=MODEL)
@@ -722,5 +773,5 @@ class ReactiveFakeProvider:
             return RETURN[_lang(request)].format(name=_actor(request), title=due.get("title") or "le scénario")
         text = narration(request, self._narrations)
         self._narrations += 1
-        cited = group_notebook_citation(request)
+        cited = " ".join(c for c in (group_notebook_citation(request), plan_citation(request)) if c)
         return f"{text} {cited}" if cited else text
