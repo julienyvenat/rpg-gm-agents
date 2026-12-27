@@ -153,8 +153,8 @@ def group_notebook_read(request: LLMRequest) -> ToolCall | None:
 
 
 PLAN_WORDS = re.compile(r"\bplans?\b", re.I)
-PLAN = {"fr": "{name} suit le plan de {author} épinglé sur la carte : {shape}.",
-        "en": "{name} follows {author}'s plan pinned on the map: {shape}."}
+PLAN = {"fr": "{name} suit le plan épinglé sur la carte par {author} : {shape}.",
+        "en": "{name} follows the plan pinned on the map by {author}: {shape}."}
 PLAN_SHAPES = {"fr": {"arrow": "une flèche", "line": "un trait", "circle": "un cercle", "freehand": "un tracé"},
                "en": {"arrow": "an arrow", "line": "a line", "circle": "a circle", "freehand": "a sketch"}}
 

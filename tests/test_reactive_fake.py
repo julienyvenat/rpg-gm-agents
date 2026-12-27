@@ -376,7 +376,7 @@ def test_narrator_reads_the_pinned_plan_points_at_it_and_cites_its_author():
     assert [(c.name, c.arguments) for c in second.tool_calls] == [("point_on_map", {"x": 9.5, "y": 3.5})]  # où mène le plan
     done = run(p.complete(LLMRequest("fake", [*read, Message("tool", "{}", tool_call_id="fake-point", name="point_on_map")],
                                      tools=PLAN_TOOLS, role="narrator")))
-    assert not done.tool_calls and "plan de Brunhild" in done.content and "flèche" in done.content
+    assert not done.tool_calls and "plan épinglé sur la carte par Brunhild : une flèche" in done.content
 
 
 def test_narrator_does_not_read_the_plan_unprompted_nor_point_without_a_plan():
@@ -387,4 +387,4 @@ def test_narrator_does_not_read_the_plan_unprompted_nor_point_without_a_plan():
     for out in ('{"error": "tool_failed"}', json.dumps({"items": []})):
         done = run(p.complete(LLMRequest("fake", [*asked, Message("tool", out, tool_call_id="x", name="pinned_drawings")],
                                          tools=PLAN_TOOLS, role="narrator")))
-        assert not done.tool_calls and done.content and "plan de" not in done.content
+        assert not done.tool_calls and done.content and "plan épinglé" not in done.content
