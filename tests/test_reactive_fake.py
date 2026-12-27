@@ -361,7 +361,9 @@ def test_arbiter_asks_nothing_for_other_actions_or_without_hidden_rolls():
 
 # ---------- Dessin et pointeur (lot 4, démo de recette) : le narrateur factice lit le plan épinglé et pointe ----------
 PLAN_TOOLS = [ToolSpec(name, name, {"type": "object", "properties": {}}) for name in ("pinned_drawings", "point_on_map")]
-PLAN = {"items": [{"drawing_id": "d1", "shape": "arrow", "points": [{"x": 2.5, "y": 4.5}, {"x": 9.5, "y": 3.5}],
+PLAN = {"items": [{"drawing_id": "d0", "shape": "circle", "points": [{"x": 1.0, "y": 1.0}, {"x": 2.0, "y": 1.0}],
+                   "author": {"name": {"fr": "Ancien", "en": None}}},  # plan plus ancien : le dernier épinglé compte
+                  {"drawing_id": "d1", "shape": "arrow", "points": [{"x": 2.5, "y": 4.5}, {"x": 9.5, "y": 3.5}],
                    "cells": [[2, 4], [9, 3]], "pinned": True,
                    "author": {"sub": "s", "role": "player", "character_ref": "c", "name": {"fr": "Brunhild", "en": None}}}]}
 

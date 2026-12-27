@@ -160,19 +160,19 @@ PLAN_SHAPES = {"fr": {"arrow": "une flèche", "line": "un trait", "circle": "un 
 
 
 def pinned_plan(request: LLMRequest) -> dict[str, Any] | None:
-    """Premier dessin épinglé reçu de `pinned_drawings` (dict), None sans plan lu ou sans dessin."""
+    """Dernier dessin épinglé reçu de `pinned_drawings` (le plan le plus récent, dict), None sans plan lu ou sans dessin."""
     out = next((m.content for m in reversed(request.messages) if m.role == "tool" and m.name == "pinned_drawings"), None)
     try:
         data = json.loads(out or "")
     except ValueError:
         return None
     items = data.get("items") if isinstance(data, dict) else None
-    return next((i for i in items or [] if isinstance(i, dict)), None)
+    return next((i for i in reversed(items or []) if isinstance(i, dict)), None)
 
 
 def plan_read(request: LLMRequest) -> ToolCall | None:
     """Le joueur évoque le plan (démo de recette, CDC Dessin et pointeur, DP-10 et DP-11) : `pinned_drawings`, puis
-    `point_on_map` sur le dernier point du premier dessin épinglé (là où mène la flèche), une seule fois chacun par tour."""
+    `point_on_map` sur le dernier point du dernier dessin épinglé (là où mène la flèche), une seule fois chacun par tour."""
     tools, done = {t.name for t in request.tools}, {m.name for m in request.messages if m.role == "tool"}
     if "pinned_drawings" not in tools or not PLAN_WORDS.search(_player_text(request)):
         return None
