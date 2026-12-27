@@ -363,7 +363,7 @@ def test_arbiter_asks_nothing_for_other_actions_or_without_hidden_rolls():
 PLAN_TOOLS = [ToolSpec(name, name, {"type": "object", "properties": {}}) for name in ("pinned_drawings", "point_on_map")]
 PLAN = {"items": [{"drawing_id": "d1", "shape": "arrow", "points": [{"x": 2.5, "y": 4.5}, {"x": 9.5, "y": 3.5}],
                    "cells": [[2, 4], [9, 3]], "pinned": True,
-                   "author": {"sub": "s", "role": "player", "character_ref": "c", "name": "Brunhild"}}]}
+                   "author": {"sub": "s", "role": "player", "character_ref": "c", "name": {"fr": "Brunhild", "en": None}}}]}
 
 
 def test_narrator_reads_the_pinned_plan_points_at_it_and_cites_its_author():
