@@ -1,11 +1,14 @@
 name: verifications
 
-# CDC Intégration continue, lot 2 : vérifications rapides (moins de 2 min) à côté des tests : style et types (CI-6),
-# motifs de secrets (CI-7). Mêmes déclencheurs que tests.yml.
+# CDC Intégration continue, lot 2 : vérifications rapides à côté des tests : style et types (CI-6),
+# motifs de secrets (CI-7), failles des dépendances et de l'image Docker (CI-11). Mêmes déclencheurs que tests.yml, plus un
+# passage chaque lundi sur main : une faille publiée depuis le dernier envoi y fait rougir le contrôle, visible dans la page santé.
 on:
   push:
     branches: ["**"]
   pull_request:
+  schedule:
+    - cron: "23 4 * * 1"
 
 permissions:
   contents: read
@@ -17,7 +20,7 @@ concurrency:
 jobs:
   rapides:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,16 +47,34 @@ jobs:
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
           "$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose --log-opts=HEAD .
-      - name: Dépendances et configuration (trivy)
-        # Feuille de route Paperclip (F3) : une vulnérabilité ou une mauvaise configuration CRITIQUE qui a un correctif fait
-        # échouer ; une HAUTE n'est qu'un avertissement (journal + annotation). Binaire figé et vérifié par empreinte, sans
-        # action tierce : la chaîne de distribution de Trivy a été compromise en mars 2026.
+      - name: Image Docker
+        run: docker build --quiet --tag verifications:ci .
+      - name: Dépendances, configuration et image (trivy)
+        # CI-11 : une faille CRITIQUE ou HAUTE qui a un correctif fait échouer, dans les dépendances comme dans l'image ; les
+        # autres sont signalées (journal et annotation). Mauvaise configuration : CRITIQUE bloque, HAUTE avertit. Une exception
+        # s'écrit dans .trivyignore, avec sa raison et une date de fin. Binaire figé et vérifié par empreinte, sans action
+        # tierce : la chaîne de distribution de Trivy a été compromise en mars 2026.
         run: |
           curl -sSfL -o "$RUNNER_TEMP/trivy.tgz" \
             https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
           echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  $RUNNER_TEMP/trivy.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/trivy.tgz" -C "$RUNNER_TEMP" trivy
-          trivy() { "$RUNNER_TEMP/trivy" fs --scanners vuln,misconfig --ignore-unfixed --skip-dirs node_modules --no-progress "$@" .; }
-          trivy --severity HIGH --exit-code 2 \
-            || { test $? -eq 2 && echo "::warning title=Trivy::vulnérabilités ou configurations HAUTES, détail dans le journal"; }
-          trivy --severity CRITICAL --exit-code 1
+          depot() { "$RUNNER_TEMP/trivy" fs --skip-dirs node_modules --no-progress "$@" .; }
+          image() { "$RUNNER_TEMP/trivy" image --no-progress "$@" verifications:ci; }
+          echecs=0
+          signaler() {  # signaler <niveau> <message> <commande...> : le code 9 veut dire « trouvé », tout autre code est une panne
+            local niveau="$1" message="$2" code=0; shift 2
+            "$@" --exit-code 9 || code=$?
+            case "$code" in
+              0) ;;
+              9) echo "::$niveau title=Trivy::$message, détail dans le journal"; test "$niveau" = warning || echecs=1 ;;
+              *) echo "::error title=Trivy::analyse impossible (code $code)"; exit 1 ;;
+            esac
+          }
+          signaler warning "mauvaises configurations hautes" depot --scanners misconfig --severity HIGH
+          signaler error "mauvaises configurations critiques" depot --scanners misconfig --severity CRITICAL
+          for cible in depot image; do
+            signaler warning "$cible : failles relevées, toutes gravités et sans correctif compris" "$cible" --scanners vuln --table-mode summary
+            signaler error "$cible : failles critiques ou hautes corrigeables" "$cible" --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL
+          done
+          exit "$echecs"
