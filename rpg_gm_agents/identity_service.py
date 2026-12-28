@@ -227,7 +227,7 @@ class IdentityService:
                     text = agent.text_of(line.get("text"), lang)
                     if text and (not line.get("asset_ref") or line.get("voice_asset_ref") != voice["asset_ref"]):
                         body = agent.line_request(text, lang, voice, universe_ref, cfg.identity_speech_provider,
-                                                  cfg.preparer_speech_format)
+                                                  cfg.preparer_speech_format, line["key"])
                         jobs.append(Job(body, {"key": line["key"], "text": line["text"]}))
             return Work(revision, jobs, {"tool": TOOLS[kind], "new": new, "voice": voice.get("asset_ref")})
         if kind == "location_image":

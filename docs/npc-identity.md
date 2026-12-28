@@ -15,7 +15,7 @@ Le codex met les tâches en file, sans action du créateur :
 | `npc_portrait` | création d'un PNJ, relance du portrait | le modèle écrit une description et un prompt ; media produit `GM_AGENTS_IDENTITY_CANDIDATES` portraits (3 par défaut, un par seed) |
 | `npc_voice` | création d'un PNJ, relance de la voix | le modèle écrit une description de voix (voice design) et un extrait de 40 à 70 mots (10 à 30 s) dit par le PNJ ; media produit autant de voix candidates (WAV) |
 | `creature_cry` | relance du cri d'un type de créature | recherche dans les banques de sons de media (`category: cry`), source et licence gardées ; pas de modèle |
-| `npc_lines` | voix confirmée (du PNJ ou de son type), réplique réécrite par le créateur | le modèle écrit les répliques fétiches manquantes (dix clés du CDC) ; chacune est clonée de la voix confirmée |
+| `npc_lines` | voix confirmée (du PNJ ou de son type), réplique réécrite par le créateur | le modèle écrit les répliques fétiches manquantes (dix clés du CDC) ; chacune est clonée de la voix confirmée, `fear`, `anger` et `threat` avec leur émotion (`speech.emotion` de media, marqueur de Fish Speech) |
 | `location_image` | lieu créé, « Lancer » de la liste de tâches (CDC « Créer un univers par chat », lot 4) | le modèle décrit le lieu (`PlaceDesign`), media génère une image au format scène ; la tâche est prête avec `{assets, description, prompt}`, sans bloc identité ni confirmation |
 | `random_tables` | proposition demandée depuis le Studio ou le chat créateur (`creator_request_random_tables`), CDC « Tables aléatoires », lot 1 (TA-2) | le modèle lit le lore et les tables existantes (`TablesProposal`, `agents/random_tables.py`) ; chaque table est ramenée au modèle du lot 0 ; une rencontre ne garde que les créatures des fiches de l'univers (`codex:npc/…`) ou du SRD (`rules:monster/…`, confirmé par `get_entity` de rules) ; `store_proposed_random_tables` enregistre au statut « proposée », sans jamais réécrire une table corrigée ; la tâche est prête avec `{written, skipped_corrected, dropped_rows}`, en erreur `no_valid_table` si rien ne reste. Pas de job de media |
 
@@ -82,5 +82,5 @@ rpg-table, qui diffuse la réplique aussitôt avec le portrait du PNJ :
   narrateur (S-4). Le tour n'attend jamais. Sans GPU local, media clone avec sa voix générique de repli (ID-7) ;
 - une créature muette joue son cri (S-5) ; `character_id` en fait une réplique privée (S-6).
 
-Sur la GTX 1080, un clonage de quelques secondes de parole prend ~30 s : en pratique une réplique improvisée est le
+Sur la GTX 1080, un clonage de quelques secondes de parole prend ~20 s (Fish Speech fp32, hors chargement) : en pratique une réplique improvisée est le
 plus souvent lue par la voix du narrateur ; les répliques fétiches et de scénario, pré-générées, sont le cas nominal.
