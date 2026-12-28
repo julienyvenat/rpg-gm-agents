@@ -301,6 +301,10 @@ def test_confirmed_voice_records_ten_personal_signature_lines_by_cloning():
     assert len(clones) == 10
     assert {(s["reference_asset_id"], s["reference_text"]) for s in clones} == {
         (voice["asset_ref"].removeprefix("media:"), voice["transcript"])}
+    # peur, colère et menace sont dites avec leur émotion (marqueur de Fish Speech côté media), les autres sans
+    key_of = {line["text"]["fr"]: line["key"] for line in lines}
+    emotions = {key_of[s["text"]]: s.get("emotion") for s in clones}
+    assert {k: e for k, e in emotions.items() if e} == {"fear": "fear", "anger": "anger", "threat": "threat"}
     assert codex.tasks[("npc_lines", "npc/mara")]["result"] == {"lines": 10, "recorded": 10}
     # le créateur réécrit une réplique : elle seule est réenregistrée, sans nouvel appel au modèle
     calls = len(provider.requests)

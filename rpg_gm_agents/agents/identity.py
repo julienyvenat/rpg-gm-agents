@@ -26,6 +26,8 @@ ROLE = "architect"
 LANG_NAME = {"fr": "French", "en": "English"}
 # Répliques fétiches du CDC (§4), mêmes clés que le codex.
 SIGNATURE_KEYS = ("greeting", "farewell", "threat", "refusal", "bargain", "fear", "thanks", "anger", "rumor", "dont_know")
+# Répliques dites avec une émotion (`speech.emotion` de media, marqueur de Fish Speech sur le GPU local).
+EMOTIONS = ("fear", "anger", "threat")
 PORTRAIT_SIZE = 1024  # format carré, servi par le GPU local comme par le repli
 MAX_FIELD_CHARS = 3_000
 # Fournisseurs de media qui clonent vraiment une voix de référence ; tout autre est un repli générique (docs/speech.md).
@@ -198,10 +200,13 @@ def voice_request(design: VoiceDesign, lang: str, universe_ref: str, provider: s
 
 
 def line_request(text: str, lang: str, voice: dict[str, Any], universe_ref: str, provider: str,
-                 fmt: str) -> dict[str, Any]:
-    """Réplique enregistrée par clonage de la voix confirmée (extrait de référence + sa transcription)."""
+                 fmt: str, key: str | None = None) -> dict[str, Any]:
+    """Réplique enregistrée par clonage de la voix confirmée (extrait de référence + sa transcription), avec l'émotion
+    de la réplique fétiche `key` s'il y en a une."""
     speech = {"text": text, "lang": lang, "format": fmt, "reference_asset_id": asset_id(voice["asset_ref"]),
               "reference_text": voice["transcript"]}
+    if key in EMOTIONS:
+        speech["emotion"] = key
     return {"speech": speech, "provider": provider, "universe_ref": universe_ref}
 
 
