@@ -459,7 +459,8 @@ def npc_identity(request: LLMRequest, title: str) -> dict[str, Any]:
     if title == "PlaceDesign":
         return {"description": f"{name} : {about}.", "prompt": f"Wide establishing view of {name}, {about}, no text"}
     if title == "PortraitDesign":
-        return {"description": f"{name} : {about}.", "prompt": f"Head and shoulders portrait of {name}, {about}, neutral background"}
+        return {"description": f"{name} : {about}.", "subject": f"adult human, {name}, {about}"[:300],
+                "world_style": "grim low-fantasy, painterly"}
     if title == "VoiceDesign":
         return {"description": f"Voice of {name}: {about}"[:600],
                 "sample": f"Je suis {name}. {about}. Approchez, je n'ai pas toute la journée, et vous non plus."}

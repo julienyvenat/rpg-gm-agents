@@ -8,7 +8,9 @@ est impossible, conception de voix refusée sans GPU (docs/local-gpu.md, docs/sp
 """
 import asyncio
 
-from rpg_gm_agents.agents.identity import SIGNATURE_KEYS
+from pydantic import ValidationError
+
+from rpg_gm_agents.agents.identity import PORTRAIT_SUFFIX, PORTRAIT_TASK, SIGNATURE_KEYS, PortraitDesign
 from rpg_gm_agents.config import Limits, Settings
 from rpg_gm_agents.db import make_engine
 from rpg_gm_agents.identity_service import IdentityService
@@ -486,3 +488,44 @@ def test_each_location_of_the_task_list_gets_an_image_without_creator_confirmati
     assert "Port-Sel" in result["description"] and result["prompt"] == body["image"]["prompt"]
     assert not any(tool == "propose_npc_identity" for tool, _ in codex.calls)  # pas de bloc identité pour un lieu
     assert [r.response_schema["title"] for r in provider.requests] == ["PlaceDesign"]
+
+
+def test_the_portrait_prompt_is_composed_from_a_short_subject_and_the_world_style():
+    """YVE-501 : le modèle écrit `subject` et `world_style`, le code assemble le prompt court envoyé à media."""
+    assert "subject" in PORTRAIT_TASK and "world_style" in PORTRAIT_TASK and "<world>" in PORTRAIT_TASK
+    assert "gender" in PORTRAIT_TASK and "age" in PORTRAIT_TASK and "40 words" in PORTRAIT_TASK
+    codex, media, provider, _, service = setup()
+    codex.create_npc("npc/mara", "Mara", "Vieille gardienne du port.")
+    settle(service, media, 2)
+    prompts = {body["image"]["prompt"] for tool, body in media.submitted if tool == "generate_image"}
+    assert len(prompts) == 1
+    (prompt,) = prompts
+    assert prompt.startswith("adult human, Mara, ") and "Vieille gardienne du port" in prompt
+    assert prompt.endswith(f", grim low-fantasy, painterly, {PORTRAIT_SUFFIX}")
+    assert {c["prompt"] for c in codex.view("npc/mara")["portrait"]["candidates"]} == prompts
+
+
+def test_a_portrait_subject_or_world_style_over_the_limit_is_refused():
+    ok = {"description": "Mara.", "subject": "old woman", "world_style": "grim low-fantasy"}
+    PortraitDesign(**ok)
+    for field, size in (("subject", 301), ("world_style", 161)):
+        try:
+            PortraitDesign(**{**ok, field: "x" * size})
+        except ValidationError:
+            continue
+        raise AssertionError(f"{field} of {size} characters accepted")
+
+
+def test_a_portrait_job_failed_on_the_daily_quota_waits_without_new_model_calls():
+    codex, media, provider, _, service = setup()
+    codex.create_npc("npc/mara", "Mara", "Gardienne du port.")
+    run(service)
+    for job in media.jobs.values():
+        if job["kind"] == "image":
+            job.update(status="failed", error_code="daily_quota_exhausted")
+    media.finish()
+    calls = len(provider.requests)
+    run(service)
+    assert codex.tasks[("npc_portrait", "npc/mara")]["error_code"] == "daily_quota_exhausted"
+    assert codex.pending("npc_portrait") == ["npc/mara"]  # en attente, pas perdu
+    assert len(provider.requests) == calls

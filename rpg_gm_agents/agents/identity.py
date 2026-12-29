@@ -1,7 +1,7 @@
 """Identité des PNJ par l'architecte d'univers (CDC « Identité visuelle et sonore des PNJ », lot 3 : ID-3, ID-9).
 
 L'architecte rédige, à partir du PNJ (ou du type de créature) lu dans le codex, ce que rpg-media doit produire :
-- portrait : une description pour le créateur et un prompt d'image (anglais) ; plusieurs candidats, un par seed ;
+- portrait : une description pour le créateur, un sujet et un style de monde (anglais) que le code assemble en prompt ; plusieurs candidats, un par seed ;
 - voix : une description (« voice design ») et un extrait de 10 à 30 s dit par le PNJ, qui devient la voix de
   référence si le créateur la confirme ; plusieurs candidats, un par seed ;
 - répliques fétiches : une dizaine, personnalisées, enregistrées ensuite par clonage de la voix confirmée.
@@ -16,7 +16,7 @@ import json
 import re
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 from rpg_gm_agents.llm.budget import TurnBudget
 from rpg_gm_agents.llm.client import LLMClient
@@ -29,6 +29,9 @@ SIGNATURE_KEYS = ("greeting", "farewell", "threat", "refusal", "bargain", "fear"
 # Répliques dites avec une émotion (`speech.emotion` de media, marqueur de Fish Speech sur le GPU local).
 EMOTIONS = ("fear", "anger", "threat")
 PORTRAIT_SIZE = 1024  # format carré, servi par le GPU local comme par le repli
+# Fin du prompt de portrait : ce qu'exigent LivePortrait (visage entier) et le détourage (fond uni).
+PORTRAIT_SUFFIX = ("character portrait, head and shoulders, full face visible, detailed face, dramatic lighting, "
+                   "plain neutral background, no text")
 MAX_FIELD_CHARS = 3_000
 # Fournisseurs de media qui clonent vraiment une voix de référence ; tout autre est un repli générique (docs/speech.md).
 CLONING = ("local-speech", "fake-speech")
@@ -42,9 +45,14 @@ Nothing you write is shown to players: the creator reviews it first."""
 PORTRAIT_TASK = """Write:
 - description: in {lang_name}, two or three sentences the creator reads to judge the portraits (face, age, build,
   clothing, expression, mood);
-- prompt: in English, one paragraph for an image generator: head and shoulders portrait of this character, consistent
-  with the world style, neutral background, no text, no frame.
-If <creator_description> is given, it is the creator's own, more precise description: follow it exactly."""
+- subject: in English, ONE short sentence of at most 40 words, visual traits separated by commas. Always give the
+  character's gender, approximate age and people or species, then 2 to 4 striking traits (face, hair, clothing) and the
+  expression. No lighting, framing or style in this field;
+- world_style: in English, at most 15 words, the visual style of the world taken only from <world>: genre, era, tone,
+  materials or palette (for example "grim low-fantasy, late medieval, muted earthy palette, painterly"). Never a generic
+  "dark fantasy" unless the world is one.
+If <creator_description> is given, it is the creator's own, more precise description: subject follows it exactly
+(gender included)."""
 
 VOICE_TASK = """Write:
 - description: in English, at most 600 characters, for a voice design model: gender, age, timbre, pitch, pace, accent,
@@ -77,7 +85,13 @@ class PlaceDesign(BaseModel):
 
 class PortraitDesign(BaseModel):
     description: str = Field(min_length=1, max_length=2000)
-    prompt: str = Field(min_length=1, max_length=4000)
+    subject: str = Field(min_length=1, max_length=300)
+    world_style: str = Field(min_length=1, max_length=160)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def prompt(self) -> str:
+        return f"{self.subject.strip()}, {self.world_style.strip()}, {PORTRAIT_SUFFIX}"
 
 
 class VoiceDesign(BaseModel):
@@ -187,7 +201,7 @@ def place_request(design: PlaceDesign, universe_ref: str, provider: str, value: 
 
 
 def portrait_request(design: PortraitDesign, universe_ref: str, provider: str, value: int) -> dict[str, Any]:
-    image = {"type": "portrait", "prompt": design.prompt.strip(), "width": PORTRAIT_SIZE, "height": PORTRAIT_SIZE,
+    image = {"type": "portrait", "prompt": design.prompt, "width": PORTRAIT_SIZE, "height": PORTRAIT_SIZE,
              "lang": "en", "seed": value}
     return {"image": image, "provider": provider, "universe_ref": universe_ref}
 
