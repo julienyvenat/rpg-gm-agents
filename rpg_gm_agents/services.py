@@ -157,6 +157,7 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     turns.campaign_memory = campaign_memory  # relevé par lots après les tours, jamais attendu par le tour
     narrator.recaps = lambda campaign_ref, session_id: getattr(
         campaign_memory.recap_for(campaign_ref, before=session_id), "text", None)  # « Précédemment… » (lot 2)
+    narrator.world_news = campaign_memory.world.rumors  # nouvelles du monde partagé (partage d'univers, lot 3)
     turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
     _recover_jobs(engine)
     services = Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets,

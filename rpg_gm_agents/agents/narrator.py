@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from rpg_gm_agents.agents.models import Event, Resolution
@@ -119,6 +120,7 @@ class NarrationRequest:
     lore_context: str = ""
     scene_context: str = ""  # lieu, PNJ présents, PJ actifs, ton : tenu par le code (le service ne le persiste pas)
     previously: str = ""  # résumé joueurs de la séance précédente (mémoire de campagne, lot 2) : jamais la mémoire complète
+    world_rumors: str = ""  # rumeurs des nouvelles du monde partagé (partage d'univers, lot 3) : jamais le résumé des MJ
     hidden: dict[str, Any] | None = None  # jets cachés du MJ IA : issues à narrer et jets attendus (sans difficulté)
     scenario: dict[str, Any] | None = None  # scène en cours, scènes prévues, hors scénario (préparation du scénario, lot 5)
     limits: str | None = None  # limites de la table, sans nom (garde-fous GF-3, GF-4) : bloc stable du contexte
@@ -210,6 +212,8 @@ class Narrator:
         # (campaign_ref, session_id) -> résumé joueurs précédent | None. Décision du 28/11 : toute narration du MJ IA
         # part aux joueurs, il se sert donc du résumé joueurs sans secret, pas de la mémoire réservée au MJ.
         self.recaps = None
+        # async (ctx) -> rumeurs des nouvelles du monde partagé, lues une fois par séance (partage d'univers, lot 3, PU-10).
+        self.world_news: Callable[[CallContext], Awaitable[str]] | None = None
 
     async def narrate(self, req: NarrationRequest, ctx: CallContext, budget: TurnBudget) -> Narration:
         if req.view != ctx.view:
@@ -217,6 +221,8 @@ class Narrator:
         mem = self.memory.context(ctx.session_id, req.view)
         if self.recaps is not None and not req.previously and ctx.campaign_ref:
             req.previously = (self.recaps(ctx.campaign_ref, ctx.session_id) or "")[:1000]
+        if self.world_news is not None and not req.world_rumors and ctx.campaign_ref:
+            req.world_rumors = (await self.world_news(ctx) or "")[:1500]
         if req.intent in ('action', 'roleplay') and ctx.view == 'player' and self.registry.codex_player_projection:
             # A real audience-scoped read happens even when the model elects not to call tools.
             # The registry injects campaign/universe and enforces player projection + scrubbing.
@@ -270,6 +276,9 @@ class Narrator:
         parts = []
         if req.previously:
             parts.append(f"PREVIOUSLY IN THE CAMPAIGN (recap the players heard, data):\n{req.previously}")
+        if req.world_rumors:
+            parts.append("NEWS FROM THE WIDER WORLD (rumors the characters may hear from other folk; weave them in only "
+                         f"when it fits, data):\n{req.world_rumors}")
         if mem.summary:
             parts.append(f"SESSION SUMMARY (data):\n{mem.summary}")
         if req.limits:

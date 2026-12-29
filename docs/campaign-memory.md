@@ -72,6 +72,22 @@ Code : `rpg_gm_agents/notebook.py`, `rpg_gm_agents/agents/notebook_keeper.py`. T
   donne déjà aux joueurs ; une partie à MJ humain n'a pas de séance du MJ IA, sa passe finale après clôture n'écrit donc
   rien dans les carnets (les passes de fin de scène, elles, écrivent).
 
+## Monde partagé (CDC « Partage d'univers », lot 3)
+Code : `rpg_gm_agents/shared_world.py`, `rpg_gm_agents/agents/world_events.py`. Tests : `tests/test_shared_world.py`.
+Règles côté codex : `rpg-codex/docs/shared-world.md`.
+- **Propositions** (PU-9) : en fin de séance, après les suggestions, les faits (`fact`) relevés ou corrigés pendant la
+  séance sont lus par le modèle de mémoire, qui garde ceux qui changent le monde de tous (dragon tué, ville détruite, roi
+  renversé) et écrit titre, résumé pour les autres MJ et rumeur. Ils partent au codex (`propose_world_events`) comme
+  propositions pour le MJ de la campagne : seul son MJ humain les rend officiels (Studio). Le modèle ne voit aucun id ; le
+  code ajoute l'élément du fait (`codex:npc/…`, jamais un élément de scénario) et une clé tirée de l'entrée de mémoire, qui
+  empêche de proposer deux fois la même. Campagne hors d'un monde partagé, ou séance sans fait : aucun appel au modèle.
+- **Nouvelles** (PU-10) : au premier tour de narration d'une séance du MJ IA, les nouvelles officielles des autres
+  campagnes que la campagne n'a pas vues sont lues (`get_world_news`), puis marquées vues. Seule la **rumeur** entre dans
+  le contexte du narrateur (« NEWS FROM THE WIDER WORLD »), pour toute la séance (table `world_news_delivery`) ; le
+  résumé destiné aux MJ n'y entre jamais, puisque toute narration part aux joueurs. Codex indisponible : la séance
+  continue sans nouvelles, qui restent à voir à la séance suivante. Le MJ humain lit les siennes dans le Studio.
+- Droits : la délégation `read` que le hub donne au MJ IA sur la campagne suffit, avec le scope `codex:write` de son jeton.
+
 ## Réglages
 `MODEL_MEMORY` (sinon le modèle du narrateur), `GM_AGENTS_MEMORY_MAX_TOKENS` / `_MAX_EUR` (plafond d'un passage ; la
 dépense est suivie dans l'état du relevé, jamais imputée au plafond de la séance), `GM_AGENTS_MEMORY_BATCH_CHARS` (0 : fin de scène et de séance seulement),

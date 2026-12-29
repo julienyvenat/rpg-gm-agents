@@ -38,6 +38,7 @@ from rpg_gm_agents.logging_utils import in_action, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 from rpg_gm_agents.memory import MAX_WINDOW_CHARS, MemoryContext, clean
 from rpg_gm_agents.notebook import NotebookWriter
+from rpg_gm_agents.shared_world import SharedWorld
 from rpg_gm_agents.table_dice import TableLink
 
 BATCH_CHARS = 10_000  # un appel au modèle par tranche de transcription, jamais tronquée : découpée
@@ -113,6 +114,7 @@ class CampaignMemoryService:
         self.prepare = None  # async (owners, lang) -> rapport de `PreparationService.run` (lot 5)
         self._preparing: set[str] = set()
         self.notebook = NotebookWriter(engine=engine, settings=settings, llm=llm, registry=registry)  # carnet, lot 2
+        self.world = SharedWorld(engine=engine, registry=registry, llm=llm)  # monde partagé (partage d'univers, lot 3)
 
     # ---------- état ----------
 
@@ -458,6 +460,18 @@ class CampaignMemoryService:
                                               universe_id=subject.universe_ref.removeprefix("codex:")))
                 db.commit()
 
+    async def _world_events(self, ctx: CallContext, subject: Subject, known: list[dict[str, Any]], budget,
+                            counts: dict[str, int]) -> None:
+        """Monde partagé (partage d'univers, lot 3, PU-9) : les faits de la séance qui changent le monde de tous sont
+        proposés au MJ de la campagne, qui seul les rend officiels. Un échec n'arrête jamais la mémoire."""
+        try:
+            proposed = await self.world.propose(ctx, subject.hub_id, known, budget, lang=subject.lang)
+        except GMError as exc:
+            log_event("campaign_memory.world_events", reason="failed", session_id=subject.id, code=exc.reason or exc.code)
+            return
+        if proposed:
+            counts["world_events"] = proposed
+
     async def prepare_next(self, session_id: str) -> None:
         """Préparation d'avance des scènes retenues (MC-18), hors du verrou de la mémoire, dans la langue de la
         préparation (le contenu préparé est celui de l'univers de base, commun à toutes les campagnes). Une scène en
@@ -587,6 +601,7 @@ class CampaignMemoryService:
                         known.insert(0, entry)
                 await self._summaries(ctx, subject, known, budget, counts)
                 await self._next_session(ctx, subject, known, planned, visited, budget, counts)
+                await self._world_events(ctx, subject, known, budget, counts)
                 final_done = True
         except GMError as exc:
             error = exc.reason or exc.code
