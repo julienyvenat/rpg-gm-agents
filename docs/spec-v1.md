@@ -162,6 +162,21 @@ Tant que `table` n'est pas disponible, `roll_dice` est un outil local :
 - expressions `NdM[+|-K]`, N ≤ 100, M ≤ 1000 ; suffixes `adv` / `dis`
   uniquement sur `1d20` (`1d20+5 adv` : deux d20, le meilleur/pire retenu,
   les deux conservés dans l'événement) ; toute autre forme est refusée.
+- un mode `adv` / `dis` n'existe que si le module de règles de la partie le
+  déclare (Starfinder 2e n'en a pas) : sinon `roll_mode_not_in_rules`, aucun dé tiré.
+
+### Système de règles de la partie (CDC Systèmes de règles multiples, SR-1, SR-3)
+
+Les consignes de l'arbitre ne contiennent aucune règle propre à un système. À
+chaque tour, le code lit dans rpg-rules les facettes `resolution` et
+`action_economy` du module de l'édition de la partie (`get_rules_module`, une
+fois par tour, `rules_system.py`) et ajoute aux consignes un bloc « SYSTÈME DE
+RÈGLES » : dé de test, modes, cibles des tests, degrés de réussite, marge
+critique, résultats naturels, critiques, échelle des difficultés, économie
+d'action. La lecture est citable (`rules:module/resolution`, avec la licence du
+module). La sortie de l'arbitre porte `degree` (un degré du module, sinon
+écarté) ; `success` suit ce degré. Le degré passe dans les faits du narrateur
+et dans la réponse de la consultation du MJ humain.
 - PRNG déterministe : `Random(f"{session.seed}:{turn_seq}:{roll_index}")`.
   Même graine + même séquence d'appels → mêmes résultats (reproductible
   pour le banc d'évaluation). La graine est tirée par le serveur (`secrets`) à la

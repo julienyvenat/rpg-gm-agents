@@ -108,6 +108,8 @@ def read_refs(tool: str, args: dict[str, Any], data: Any) -> set[str]:
     if tool == "get_section":
         ident = body.get("id") or args.get("section_id")
         return {"rules:section/" + ident} if isinstance(ident, str) else set()
+    if tool == "get_rules_module" and body.get("facet") == "resolution":
+        return {"rules:module/resolution"}  # échelle des difficultés du module (Systèmes de règles multiples, SR-3)
     return set()
 
 
@@ -158,6 +160,8 @@ class CallContext:
     read_cache: dict[str, Any] | None = field(default=None, repr=False)
     # Règles réellement lues pendant ce tour (rules:section/<id>, rules:<type>/<slug>) : seules citables (jets cachés, IA-1).
     rules_read: set[str] = field(default_factory=set, repr=False)
+    # Facettes du module de règles de l'édition, lues une fois par tour (rules_system.load) ; None : pas encore lues.
+    rules_system: dict[str, Any] | None = field(default=None, repr=False)
     # Jets cachés créés par le MJ IA pendant ce tour (hidden-roll/<uuid>) : leur issue est narrée puis close (IA-3).
     hidden_rolls: list[str] = field(default_factory=list, repr=False)
     # Tirages de tables aléatoires de ce tour (empreinte de la demande) : un tour relancé relit les mêmes dés.
@@ -245,6 +249,10 @@ CATALOG: tuple[ToolDef, ...] = (
     ToolDef("get_character_mechanics", "rules", "rules:read",
             "Read the immutable mechanics catalog of the session edition (needed to compute modifiers and DCs).",
             _obj({}), _ARB, _RULES_INJECT),
+    ToolDef("get_rules_module", "rules", "rules:read",
+            "Read a facet of the rules module of the game's edition (resolution, action_economy, abilities_skills, conditions, "
+            "zones, grid, progression, currency, character_creation, reference); not_found: the system does not provide it.",
+            _obj({"facet": _S}, ["facet"]), ("arbiter", "narrator", ENGINE), _RULES_INJECT),
     ToolDef("search_rules", "rules", "rules:read",
             "Find rules by FR or EN keywords. Returns short excerpts and ids; then use get_entity or get_section.",
             _obj({"query": _S, "types": {"type": "array", "items": _S, "maxItems": 10}, **_PAGE}, ["query"]),

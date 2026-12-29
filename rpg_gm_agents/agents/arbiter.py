@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from rpg_gm_agents import rules_system
 from rpg_gm_agents.agents.models import (CONDITION_REF, EFFECT_KINDS, MAX_AMOUNT, RULE_REF, ArbiterOutput, Effect,
                                          Event, Resolution)
 from rpg_gm_agents.dice import DiceRoller
@@ -43,11 +44,12 @@ PROCÉDURE
    search_rules puis relis l'id trouvé avec get_entity. Ne refuse qu'après avoir réellement essayé.
 3. Tout jet passe par roll_dice, avec une `reason` unique (« attaque », « dégâts épée », « sauvegarde DEX de Gobelin 2 »). Jamais de
    nombre inventé, JAMAIS de relance : un seul jet par raison. Un jet par cible pour une sauvegarde.
-4. Attaque : d20 + modificateurs de la fiche contre la CA. 20 naturel : touche toujours, les dés de dégâts sont doublés (pas les
-   bonus) ; 1 naturel : rate toujours. `adv`/`dis` seulement si une règle lue ou une condition de la fiche/cible l'impose.
-5. Sauvegarde : d20 + bonus du sauveur contre le DD du lanceur (fiche : spell_save_dc ; absent, DD = 8 + bonus de maîtrise + modificateur
-   de la caractéristique d'incantation ; un modificateur = (valeur - 10) // 2 depuis `abilities`). Réussite : demi-dégâts si la règle le dit
-   (fraction "half", arrondi inférieur, appliqué par le code).
+4. Attaque et test : dé de test + modificateurs de la fiche contre la cible donnée par le SYSTÈME DE RÈGLES (CA, DD). Modes de
+   jet, résultats naturels, critiques et degrés de réussite : UNIQUEMENT ceux du bloc SYSTÈME DE RÈGLES, jamais ceux d'un autre
+   jeu. Un mode autre que normal seulement si une règle lue ou un état de la fiche/cible l'impose.
+5. Sauvegarde : jet du sauveur contre le DD du lanceur lu sur la fiche ; absent, le DD que fixe une règle lue (jamais une formule
+   de mémoire). Réussite : demi-dégâts si la règle le dit (fraction "half", arrondi inférieur, appliqué par le code).
+   Si le système a des degrés de réussite, donne `degree` (un des degrés listés) ; `success` suit ce degré.
 6. Effets (damage, heal, spend_slot, add_condition), un par cible et par composante de dégâts (un type de dégâts = un effet = ses
    propres jets). damage/heal : donne `roll_ids` (le code additionne les totaux) ; ne donne JAMAIS de montant. Un sort à emplacement
    émet aussi un spend_slot (niveau réel). Pour un PJ : target_kind = "pc" et target = l'UUID du personnage agissant
@@ -63,8 +65,8 @@ PROCÉDURE
 10. Les résistances, vulnérabilités, PV temporaires, jets de mort, concentration et objets consommés ne sont pas gérés par le service :
    mentionne-les dans `summary` mais n'invente aucun effet pour eux.
 11. Jets cachés (partie liée à une table) : quand l'issue doit rester secrète (un PNJ se cache, un piège à repérer, une réaction),
-   utilise `hidden_roll` au lieu de roll_dice. Lis d'abord la règle qui fixe la difficulté (get_section
-   playing-the-game/d20-tests/ability-checks pour l'échelle des DD, ou le sort / le monstre) et cite-la dans `rule_ref`.
+   utilise `hidden_roll` au lieu de roll_dice. La difficulté vient d'une règle lue (l'échelle des difficultés du SYSTÈME DE
+   RÈGLES, rules:module/resolution, ou le sort / la créature) : cite-la dans `rule_ref`.
    kind=secret : ton propre jet ; kind=requested : le PJ concerné lance (character_id) ; kind=group : plusieurs PJ, chacun avec
    l'expression de sa fiche. N'écris jamais la difficulté dans `summary` : le narrateur racontera l'issue, en fiction.
 
@@ -74,7 +76,7 @@ EFFICACITÉ (tu as au plus 8 tours d'outils, ensuite le tour échoue)
 - Ne répète JAMAIS un appel identique (même outil, mêmes arguments) : le résultat sera le même. Après deux recherches sans résultat
   utile, refuse (`refusal`) au lieu de boucler.
 - Les effets (damage, heal, spend_slot, add_condition) ne sont PAS des outils : ils se déclarent uniquement dans la sortie JSON finale.
-- Une section se cite rules:section/<id> (ex. rules:section/spells/casting-spells), une entité rules:<type>/<slug>.
+- Une section se cite rules:section/<id>, une entité rules:<type>/<slug>, l'échelle des difficultés rules:module/resolution.
 
 Ne décris pas la scène : un narrateur s'en charge. Sois factuel et chiffré dans `summary`."""
 
@@ -85,6 +87,7 @@ def register_dice_tool(registry: ToolRegistry) -> None:
     async def handler(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
         if ctx.roller is None:
             raise GMError("No dice roller in this context")
+        rules_system.check_mode(await rules_system.load(registry, ctx), args.get("expression"))
         try:
             value = ctx.roller.roll(args["expression"], args.get("reason", ""))
             value = await value if inspect.isawaitable(value) else value
@@ -100,8 +103,8 @@ def register_dice_tool(registry: ToolRegistry) -> None:
 
     registry.register_local(ToolDef(
         "roll_dice", "local", "local:roll",
-        "Roll dice. Expression NdM[+K|-K], optionally ' adv' or ' dis' on 1d20 only. `reason` is required and unique per "
-        "turn (no re-rolls). Returns the total, every die, the natural d20 and crit/fumble.",
+        "Roll dice. Expression NdM[+K|-K], optionally ' adv' or ' dis' on 1d20 only when the game's rules system has that "
+        "mode. `reason` is required and unique per turn (no re-rolls). Returns the total, every die and the natural d20.",
         _obj({"expression": {"type": "string", "maxLength": 20},
               "reason": {"type": "string", "minLength": 1, "maxLength": 200}}, ["expression", "reason"]),
         ("arbiter",)), handler)
@@ -178,7 +181,9 @@ class Arbiter:
         if prompt is None:
             res = Resolution("unknown", False, None, "", refused="insufficient_data")
             return res, self.events(res)
+        module = await rules_system.load(self.registry, ctx)
         consulted = Consulted({})
+        consulted.note(rules_system.MODULE_REF, rules_system.module_meta(module))
 
         async def execute(name: str, args: dict[str, Any]) -> str:
             try:
@@ -190,7 +195,8 @@ class Arbiter:
             collect_refs(name, args, out, consulted, ctx.lang)
             return self.registry.render_for_llm("arbiter", name, out)
 
-        msgs = [Message("system", SYSTEM.format(edition=ctx.edition_id, lang=req.lang)), Message("user", prompt)]
+        system = SYSTEM.format(edition=ctx.edition_id, lang=req.lang) + "\n\n" + rules_system.brief(module)
+        msgs = [Message("system", system), Message("user", prompt)]
         try:
             candidate, msgs = await self.llm.run_tools("arbiter", msgs, self.registry.specs_for("arbiter"), execute, budget,
                                                max_rounds=self.max_rounds, max_tokens=1500)
@@ -270,6 +276,7 @@ def validate(out: ArbiterOutput, roller: DiceRoller, consulted: Consulted, ctx: 
         res.refused, res.success = "rule_citation_missing", None
         return res
     res.citations = [{"ref": r, "edition_id": ctx.edition_id, **consulted.refs[r]} for r in cited]
+    _degree(out.degree, ctx, res)
     if out.starts_combat:  # simple déclaration : bornée ici, résolue et validée par le moteur contre l'état réel de la table
         res.starts_combat = True
         res.combatants = [" ".join(c.split())[:60] for c in out.combatants[:12] if isinstance(c, str) and c.strip()]
@@ -279,6 +286,19 @@ def validate(out: ArbiterOutput, roller: DiceRoller, consulted: Consulted, ctx: 
         if e:
             res.effects.append(e)
     return res
+
+
+def _degree(degree: str | None, ctx: CallContext, res: Resolution) -> None:
+    """Degré de réussite du module de la partie (SR-3) : un degré absent du module est écarté ; `success` le suit."""
+    if not degree:
+        return
+    degrees = rules_system.degrees(ctx.rules_system)
+    if degree not in degrees:
+        res.dropped.append(f"degree:{degree[:40]}")
+        return
+    res.degree = degree
+    if "success" in degrees:
+        res.success = degrees.index(degree) >= degrees.index("success")
 
 
 def norm_ref(ref: str) -> str:
