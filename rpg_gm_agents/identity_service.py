@@ -39,7 +39,7 @@ from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 
 KINDS = ("npc_portrait", "npc_voice", "creature_cry", "npc_lines", "location_image", "random_tables")
 # Codes qui attendent le retour d'un fournisseur (GPU local arrêté…) : la tâche reste en file, ses jobs repartiront.
-WAITING = TRANSIENT | {"provider_unavailable", "voice_fallback"}
+WAITING = TRANSIENT | {"provider_unavailable", "voice_fallback", "daily_quota_exhausted"}
 MAX_TASKS_PER_RUN = 50
 TOOLS = {"npc_portrait": "prepare_image", "npc_voice": "prepare_speech", "npc_lines": "prepare_speech",
          "creature_cry": "prepare_sound", "location_image": "prepare_image", "random_tables": None}

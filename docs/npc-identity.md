@@ -12,7 +12,7 @@ Le codex met les tâches en file, sans action du créateur :
 
 | Tâche | Quand (codex) | Ce que fait l'architecte |
 | --- | --- | --- |
-| `npc_portrait` | création d'un PNJ, relance du portrait | le modèle écrit une description et un prompt ; media produit `GM_AGENTS_IDENTITY_CANDIDATES` portraits (3 par défaut, un par seed) |
+| `npc_portrait` | création d'un PNJ, relance du portrait | le modèle écrit une description, un `subject` et un `world_style` (voir ci-dessous) ; media produit `GM_AGENTS_IDENTITY_CANDIDATES` portraits (3 par défaut, un par seed) |
 | `npc_voice` | création d'un PNJ, relance de la voix | le modèle écrit une description de voix (voice design) et un extrait de 40 à 70 mots (10 à 30 s) dit par le PNJ ; media produit autant de voix candidates (WAV) |
 | `creature_cry` | relance du cri d'un type de créature | recherche dans les banques de sons de media (`category: cry`), source et licence gardées ; pas de modèle |
 | `npc_lines` | voix confirmée (du PNJ ou de son type), réplique réécrite par le créateur | le modèle écrit les répliques fétiches manquantes (dix clés du CDC) ; chacune est clonée de la voix confirmée, `fear`, `anger` et `threat` avec leur émotion (`speech.emotion` de media, marqueur de Fish Speech) |
@@ -52,6 +52,19 @@ redémarrage, la tâche, toujours en file, est refaite (même seed : media rend 
 `GM_AGENTS_IDENTITY_IMAGE_PROVIDER` et `GM_AGENTS_IDENTITY_SPEECH_PROVIDER` valent `default` : media choisit son
 serveur GPU local (coût nul), sinon son repli. Jeton de service `media:prepare`, sans campagne,
 `universe_ref: codex:<univers>`, comme la préparation. Codex : scope de service `codex:prepare` seulement.
+
+### Prompt de portrait
+
+Le modèle rend deux champs courts, en anglais : `subject` (une phrase de 40 mots au plus, 300 caractères au plus :
+genre, âge approximatif, peuple ou espèce, 2 à 4 traits marquants, expression ; ni lumière, ni cadrage, ni style) et
+`world_style` (15 mots au plus, 160 caractères au plus, style visuel tiré seulement de `<world>`). Le code compose le
+prompt envoyé à media : `f"{subject}, {world_style}, {PORTRAIT_SUFFIX}"`, avec `PORTRAIT_SUFFIX` = « character
+portrait, head and shoulders, full face visible, detailed face, dramatic lighting, plain neutral background, no text »
+(visage entier pour LivePortrait, fond uni pour le détourage). Ce prompt composé est le champ `prompt` de chaque
+candidat proposé. La description du créateur reste prioritaire : `subject` la suit exactement, genre compris.
+
+Un job de portrait que media fait échouer en `daily_quota_exhausted` (quota Cloudflare du jour épuisé entre la
+soumission et l'exécution) laisse la tâche en file, sans nouvel appel au modèle : le portrait n'est pas perdu.
 
 | GPU local arrêté | Effet |
 | --- | --- |
