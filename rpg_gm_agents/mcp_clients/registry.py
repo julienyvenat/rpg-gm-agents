@@ -320,6 +320,17 @@ CATALOG: tuple[ToolDef, ...] = (
             "Store the lyrics written for a song, with the sensitive themes they touch; the creator validates them.",
             _obj({"universe_id": _S, "song_id": _S, "lyrics": {"type": "object"}}, ["universe_id", "song_id", "lyrics"]),
             (ENGINE,)),
+    # Monde partagé entre campagnes (CDC Partage d'univers, lot 3) : nouvelles du monde lues en début de séance du MJ IA,
+    # événements marquants proposés depuis la mémoire de campagne ; le code les appelle, jamais un modèle. Le MJ humain
+    # de la campagne seul les rend officiels (codex, Studio).
+    ToolDef("get_world_news", "codex", "codex:read", "Read the shared-world news this campaign's GM has not seen yet.",
+            _obj({}), (ENGINE,), _CODEX_WRITE_INJECT),
+    ToolDef("mark_world_news_seen", "codex", "codex:write", "Mark the shared-world news as seen by the campaign's GM.",
+            _obj({"upto_seq": {"type": "integer", "minimum": 0}}, ["upto_seq"]), (ENGINE,), _CODEX_WRITE_INJECT),
+    ToolDef("propose_world_events", "codex", "codex:write",
+            "Propose notable events of the campaign for the shared world; only its human GM makes them official.",
+            _obj({"proposals": {"type": "array", "items": _OBJ, "minItems": 1, "maxItems": 20}}, ["proposals"]), (ENGINE,),
+            _CODEX_WRITE_INJECT),
     ToolDef("get_character", "characters", "characters:read",
             "Read a character sheet by UUID (what the caller is allowed to see).",
             _obj({"ident": _S}, ["ident"]), (ENGINE, "arbiter", *CLAUDE), {"lang": "lang"}, character_arg="ident"),

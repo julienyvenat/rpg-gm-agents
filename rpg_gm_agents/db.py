@@ -275,6 +275,17 @@ class CampaignRecap(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class WorldNewsDelivery(SQLModel, table=True):  # type: ignore[call-arg]  # sqlmodel absent du job de types
+    """Nouvelles du monde partagé lues une fois par séance du MJ IA (CDC Partage d'univers, lot 3, PU-10) : la rumeur
+    seule entre dans la narration ; vide si la campagne n'est dans aucun monde ou si rien n'est arrivé."""
+    __tablename__ = "world_news_delivery"
+    session_id: str = Field(primary_key=True)
+    campaign_ref: str = Field(index=True)
+    rumors: str = ""
+    upto_seq: Optional[int] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class JournalTexts(SQLModel, table=True):  # type: ignore[call-arg]  # sqlmodel absent du job de types
     """Introduction et liaisons du journal de campagne en PDF (CDC Exports PDF, lot 2), par empreinte des textes reçus
     (version, langue, chapitres) : réexporter le même journal ne coûte aucun appel au modèle."""

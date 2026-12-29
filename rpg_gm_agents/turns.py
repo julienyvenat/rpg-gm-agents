@@ -544,7 +544,8 @@ class TurnService:
         human = req.mode == "human_gm"
         scene = await self._scene_context(req) if intent.intent in ('action', 'roleplay') else ""
         nreq = NarrationRequest(actor_name=req.actor_name, player_text=req.text, intent=intent.intent, lang=req.lang,
-                                view=ctx.view, pc_names=names, scene_context=scene, lore_query=intent.target or '')
+                                view=ctx.view, pc_names=names, scene_context=scene, lore_query=intent.target or '',
+                                world_news=req.mode == "ai_gm")
         if intent.intent == "action":
             res, events = await self.arbiter.resolve(
                 ArbiterRequest(actor, req.text, intent.summary, intent.target, req.lang, scene_context=scene),
@@ -666,7 +667,7 @@ class TurnService:
             emit(Event("narration", {"text": reason, "lang": req.lang, "visibility": "all"}))
             return
         nreq = NarrationRequest(actor_name=req.actor_name, player_text=req.text, intent="roleplay", lang=req.lang,
-                                view=ctx.view, scene_context=await self._scene_context(req))
+                                view=ctx.view, scene_context=await self._scene_context(req), world_news=req.mode == "ai_gm")
         nreq.scenario, scenario_id, _ = await self._scenario(req)
         if getattr(self, "safety", None) is not None:
             nreq.limits = await self.safety.block(ctx, scenario_id)
