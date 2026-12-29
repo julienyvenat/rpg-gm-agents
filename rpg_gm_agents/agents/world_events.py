@@ -21,6 +21,7 @@ from rpg_gm_agents.llm.types import Message
 
 MAX_FACTS = 20
 MAX_EVENTS = 5
+RUMORS_MAX = 1500  # contexte du narrateur
 SCENARIO_TYPES = ("scenario", "act", "scene", "encounter", "clue")  # propres à chaque campagne (PU-5)
 
 SYSTEM = """You help the game master of a tabletop RPG campaign whose world is shared with other campaigns, in
@@ -84,13 +85,16 @@ async def select(llm: LLMClient, items: list[dict[str, Any]], budget: TurnBudget
     return proposals
 
 
-def rumors(items: list[dict[str, Any]], limit: int = 1500) -> str:
-    """Rumeurs des nouvelles du monde pour la narration : le texte validé pour les joueurs, rien d'autre."""
-    lines, size = [], 0
-    for item in items:
+def rumors(items: list[dict[str, Any]], limit: int = RUMORS_MAX) -> tuple[str, int | None]:
+    """Rumeurs des nouvelles du monde pour la narration (le texte validé pour les joueurs, rien d'autre), dans l'ordre des
+    événements, et le dernier `seq` transmis : ce qui ne tient pas reste à voir pour la séance suivante."""
+    lines, size, upto = [], 0, None
+    for item in sorted((value for value in items if type(value.get("seq")) is int), key=lambda value: int(value["seq"])):
         rumor = str(item.get("rumor") or "").strip().replace("\n", " ")
-        if not rumor or size + len(rumor) + 2 > limit:
-            continue
-        lines.append(f"- {rumor}")
-        size += len(rumor) + 3
-    return "\n".join(lines)
+        if rumor:
+            if size + len(rumor) + 3 > limit:
+                break
+            lines.append(f"- {rumor}")
+            size += len(rumor) + 3
+        upto = item["seq"]
+    return "\n".join(lines), upto

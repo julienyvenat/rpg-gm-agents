@@ -48,37 +48,36 @@ class SharedWorld:
         return len(res.data.get("created") or [])
 
     async def rumors(self, ctx: CallContext) -> str:
-        """Début de séance du MJ IA : rumeurs des nouvelles du monde (PU-10), lues une fois par séance puis marquées vues.
+        """Début de séance du MJ IA : rumeurs des nouvelles du monde (PU-10), lues une fois par séance. Gardées ici d'abord,
+        puis marquées vues jusqu'à la dernière transmise : un arrêt entre les deux les redonne, il ne les perd jamais.
 
-        Seule la rumeur (validée pour les joueurs) est rendue : toute la narration part aux joueurs."""
+        Seule la rumeur (validée pour les joueurs) est rendue : toute la narration part aux joueurs. Jamais d'exception :
+        le tour continue sans nouvelles, qui restent à voir."""
         if not ctx.session_id or not ctx.campaign_ref or not ctx.universe_ref:
             return ""
         lock = self._locks.setdefault(ctx.session_id, asyncio.Lock())
         async with lock:
-            with Session(self.engine) as db:
-                row = db.get(WorldNewsDelivery, ctx.session_id)
-                if row is not None:
-                    return row.rumors
-            gm = CallContext(view="gm", session_id=ctx.session_id, turn_id=f"world-{uuid.uuid4()}",
-                             campaign_ref=ctx.campaign_ref, universe_ref=ctx.universe_ref, edition_id=ctx.edition_id,
-                             lang=ctx.lang)
-            text, upto = "", None
             try:
+                with Session(self.engine) as db:
+                    row = db.get(WorldNewsDelivery, ctx.session_id)
+                    if row is not None:
+                        return row.rumors
+                gm = CallContext(view="gm", session_id=ctx.session_id, turn_id=f"world-{uuid.uuid4()}",
+                                 campaign_ref=ctx.campaign_ref, universe_ref=ctx.universe_ref, edition_id=ctx.edition_id,
+                                 lang=ctx.lang, authorize=ctx.authorize)
                 news = await self._news(gm)
-                if news is not None:
-                    text = world_events.rumors([item for item in news.get("items") or [] if isinstance(item, dict)])
-                    upto = news.get("upto_seq") if type(news.get("upto_seq")) is int else None
-                    if upto is not None and news.get("items"):
-                        seen = await self.registry.call(ENGINE, "mark_world_news_seen", {"upto_seq": upto}, gm)
-                        if not seen.ok:
-                            log_event("shared_world.news", reason="mark_failed", session_id=ctx.session_id,
-                                      code=seen.error_code)
-            except GMError as exc:  # codex indisponible : la séance continue sans nouvelles, elles restent à voir
-                log_event("shared_world.news", reason="read_failed", session_id=ctx.session_id, code=exc.reason or exc.code)
-                text, upto = "", None
-            with Session(self.engine) as db:
-                if db.get(WorldNewsDelivery, ctx.session_id) is None:
+                text, upto = world_events.rumors([item for item in (news or {}).get("items") or [] if isinstance(item, dict)])
+                with Session(self.engine) as db:
                     db.add(WorldNewsDelivery(session_id=ctx.session_id, campaign_ref=ctx.campaign_ref, rumors=text,
                                              upto_seq=upto))
                     db.commit()
-            return text
+                if upto is not None:
+                    seen = await self.registry.call(ENGINE, "mark_world_news_seen", {"upto_seq": upto}, gm)
+                    if not seen.ok:
+                        log_event("shared_world.news", reason="mark_failed", session_id=ctx.session_id,
+                                  code=seen.error_code)
+                return text
+            except Exception as exc:  # noqa: BLE001 - codex, base ou autorité : jamais d'échec du tour pour des nouvelles
+                log_event("shared_world.news", reason="failed", session_id=ctx.session_id,
+                          code=getattr(exc, "reason", None) or type(exc).__name__)
+                return ""

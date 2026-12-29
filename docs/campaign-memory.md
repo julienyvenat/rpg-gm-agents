@@ -81,11 +81,13 @@ Règles côté codex : `rpg-codex/docs/shared-world.md`.
   propositions pour le MJ de la campagne : seul son MJ humain les rend officiels (Studio). Le modèle ne voit aucun id ; le
   code ajoute l'élément du fait (`codex:npc/…`, jamais un élément de scénario) et une clé tirée de l'entrée de mémoire, qui
   empêche de proposer deux fois la même. Campagne hors d'un monde partagé, ou séance sans fait : aucun appel au modèle.
-- **Nouvelles** (PU-10) : au premier tour de narration d'une séance du MJ IA, les nouvelles officielles des autres
-  campagnes que la campagne n'a pas vues sont lues (`get_world_news`), puis marquées vues. Seule la **rumeur** entre dans
-  le contexte du narrateur (« NEWS FROM THE WIDER WORLD »), pour toute la séance (table `world_news_delivery`) ; le
-  résumé destiné aux MJ n'y entre jamais, puisque toute narration part aux joueurs. Codex indisponible : la séance
-  continue sans nouvelles, qui restent à voir à la séance suivante. Le MJ humain lit les siennes dans le Studio.
+- **Nouvelles** (PU-10) : au premier tour de narration d'une séance du MJ IA (jamais une consultation ni un tour à MJ
+  humain, qui lit les siennes dans le Studio), les nouvelles officielles des autres campagnes que la campagne n'a pas vues
+  sont lues (`get_world_news`), gardées pour toute la séance (table `world_news_delivery`), puis marquées vues jusqu'à la
+  dernière transmise : ce qui dépasse le contexte (1 500 caractères) reste pour la séance suivante. Seule la **rumeur**
+  entre dans le contexte du narrateur, entre balises (« NEWS FROM THE WIDER WORLD ») ; le résumé destiné aux MJ n'y entre
+  jamais, puisque toute narration part aux joueurs. Codex indisponible : la séance continue sans nouvelles, qui restent à
+  voir.
 - Droits : la délégation `read` que le hub donne au MJ IA sur la campagne suffit, avec le scope `codex:write` de son jeton.
 
 ## Réglages

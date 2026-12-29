@@ -9,7 +9,7 @@ from rpg_gm_agents.agents import world_events
 from rpg_gm_agents.db import WorldNewsDelivery
 from rpg_gm_agents.llm.types import LLMResponse, Usage
 from rpg_gm_agents.mcp_clients.backend import ToolResult
-from tests.test_campaign_memory_keeper import CAMP, HUB_SESSION, env, memory_requests, play
+from tests.test_campaign_memory_keeper import CAMP, HUB_SESSION, env, headers, memory_requests, play
 from tests.test_campaign_suggestions import close, recorder
 
 FACT = {"key": "ai/fact/dragon-dead", "kind": "fact", "title": "Le dragon du nord est mort",
@@ -124,4 +124,28 @@ def test_helpers():
     assert world_events.resource_ids("codex:scene/antre") == [] and world_events.resource_ids("Vorgath") == []
     key = world_events.origin_key("ai/fact/une clé è")
     assert key.startswith("memory/") and len(key) == 47 and key == world_events.origin_key("ai/fact/une clé è")
-    assert world_events.rumors([{"rumor": "Un\nbruit"}, {"rumor": ""}, {"summary": "secret"}]) == "- Un bruit"
+    assert world_events.rumors([{"rumor": "Un\nbruit", "seq": 4}, {"rumor": "", "seq": 5}, {"summary": "secret", "seq": 6}]) == (
+        "- Un bruit", 6)
+    # Ce qui ne tient pas dans le contexte n'est pas marqué vu : la séance suivante l'entendra.
+    many = [{"rumor": "x" * 900, "seq": 1}, {"rumor": "y" * 900, "seq": 2}]
+    assert world_events.rumors(many) == ("- " + "x" * 900, 1)
+
+
+def session(e):
+    created = e.client.post("/api/v1/sessions", headers=headers(e), json={
+        "campaign_ref": CAMP, "universe_ref": "codex:universe/aria", "edition_id": "dnd5e-srd-5.2.1", "lang": "fr",
+        "character_refs": [f"characters:character/{e.pc}", f"characters:character/{e.pc2}"]})
+    assert created.status_code == 201, created.text
+    return created.json()["id"]
+
+
+def test_a_consultation_or_a_human_gm_turn_never_takes_the_news(tmp_path):
+    """Revue : les nouvelles « à voir » d'une partie à MJ humain restent pour lui (Studio) ; une consultation est sans effet."""
+    e = env(tmp_path)
+    world = World(e, NEWS)
+    sid = session(e)
+    consult = e.client.post("/api/v1/consult/narrator", json={"session_id": sid, "text": "Décris l'auberge"},
+                            headers=e.h("mj", campaigns={CAMP: "gm"}, scope=("gm-agents:consult",)))
+    assert consult.status_code == 200, consult.text
+    assert e.turn(sid, text="Je regarde autour", extra=headers(e), mode="human_gm").status_code == 200
+    assert world.calls == []
