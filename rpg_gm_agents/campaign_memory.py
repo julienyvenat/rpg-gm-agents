@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func
@@ -34,8 +35,8 @@ from rpg_gm_agents.agents import next_session, recap
 from rpg_gm_agents.agents.memory_keeper import (KEY_PREFIX, MAX_PLANNED, Planned, codex_ref, missed_places,
                                                 observe, records)
 from rpg_gm_agents.config import Limits
-from rpg_gm_agents.db import (CampaignMemoryCursor, CampaignRecap, CampaignTranscriptPass, GameSession,
-                              MemoryJournalSession, MemoryMessage, NextSessionPreparation, utcnow)
+from rpg_gm_agents.db import (CampaignMemoryCursor, CampaignRecap, GameSession, MemoryJournalSession, MemoryMessage,
+                              NextSessionPreparation, utcnow)
 from rpg_gm_agents.errors import GMError
 from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.logging_utils import in_action, log_event
@@ -244,6 +245,8 @@ class CampaignMemoryService:
             for key, value in changes.items():
                 if key == "upto_seq":
                     value = max(row.upto_seq, value)  # jamais en arrière (passages concurrents entre processus)
+                if key == "counts" and "transcript" in (row.counts or {}):
+                    value = {**value, "transcript": row.counts["transcript"]}  # marqueur de la passe transcription
                 setattr(row, key, value)
             row.updated_at = utcnow()
             db.add(row)
@@ -548,11 +551,14 @@ class CampaignMemoryService:
         return out
 
     def _transcript_mark(self, session_id: str, **changes) -> None:
+        """Marqueur de la passe, gardé dans `counts` du curseur (`transcript`) : première et dernière vérification, lignes
+        déjà relevées, `done`, échecs. Jamais le texte de la transcription."""
         with Session(self.engine) as db:
-            row = db.get(CampaignTranscriptPass, session_id) or CampaignTranscriptPass(session_id=session_id)
-            for key, value in changes.items():
-                setattr(row, key, value)
-            row.checked_at = utcnow()
+            row = self.cursor(db, session_id)
+            now = utcnow().isoformat()
+            mark = {"created_at": now, "upto_line": 0, "done": False, "failures": 0, **(row.counts or {}).get("transcript", {}),
+                    **changes, "checked_at": now}
+            row.counts = {**(row.counts or {}), "transcript": mark}
             db.add(row)
             db.commit()
 
@@ -571,10 +577,11 @@ class CampaignMemoryService:
     async def _transcription(self, session_id: str) -> dict[str, Any] | None:
         subject = self.subject(session_id)
         with Session(self.engine) as db:
-            cursor, mark = self.cursor(db, session_id), db.get(CampaignTranscriptPass, session_id)
-            if subject is None or not cursor.final_done or (mark is not None and mark.done):
+            cursor = self.cursor(db, session_id)
+            mark = (cursor.counts or {}).get("transcript") or {}
+            if subject is None or not cursor.final_done or mark.get("done"):
                 return None
-            scenario_ref, start, failures = cursor.scenario_ref, mark.upto_line if mark else 0, mark.failures if mark else 0
+            scenario_ref, start, failures = cursor.scenario_ref, mark.get("upto_line", 0), mark.get("failures", 0)
         ctx = self._ctx(subject)
         try:
             res = await self.registry.call(ENGINE, "get_session_transcript", {"session_ref": f"hub:session/{subject.hub_id}"}, ctx)
@@ -597,7 +604,9 @@ class CampaignMemoryService:
             if lines[start:]:
                 planned = await self.planned(ctx, scenario_ref, subject.hub_id)
                 known = await self.known(ctx)
-                batches, batch, size = [], [], 0
+                batches: list[list[str]] = []
+                batch: list[str] = []
+                size = 0
                 for line in lines[start:]:
                     if batch and size + len(line) > BATCH_CHARS:
                         batches.append(batch)
@@ -647,13 +656,14 @@ class CampaignMemoryService:
         now, out = utcnow(), []
         with Session(self.engine) as db:
             for cursor in db.exec(select(CampaignMemoryCursor).where(CampaignMemoryCursor.final_done == True)).all():  # noqa: E712
-                mark = db.get(CampaignTranscriptPass, cursor.session_id)
+                mark = (cursor.counts or {}).get("transcript")
                 if mark is None:
                     if (now - _aware(cursor.updated_at)).total_seconds() < TRANSCRIPT_WATCH_S:
                         out.append(cursor.session_id)
-                elif (not mark.done and mark.failures < MAX_FAILURES
-                      and (now - _aware(mark.created_at)).total_seconds() < TRANSCRIPT_WATCH_S
-                      and (now - _aware(mark.checked_at)).total_seconds() >= retry_s):
+                    continue
+                age, since = (_aware(datetime.fromisoformat(mark[k])) for k in ("created_at", "checked_at"))
+                if (not mark["done"] and mark["failures"] < MAX_FAILURES and (now - age).total_seconds() < TRANSCRIPT_WATCH_S
+                        and (now - since).total_seconds() >= retry_s):
                     out.append(cursor.session_id)
         return out
 

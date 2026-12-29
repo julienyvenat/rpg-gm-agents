@@ -175,3 +175,12 @@ def test_get_session_transcript_is_a_code_only_gm_tool(tmp_path):
     player = CallContext(**{**gm.__dict__, "view": "player"})
     assert asyncio.run(registry.call(ENGINE, "get_session_transcript", args, player)).error_code == "forbidden"
     assert asyncio.run(registry.call("narrator", "get_session_transcript", args, gm)).error_code == "tool_not_allowed"
+
+
+def test_the_marker_survives_a_later_pass_of_the_session(tmp_path):
+    e, sid = finished(tmp_path)
+    e.media.status = "done"
+    assert [r["reason"] for r in sweep(e)] == ["transcript"]
+    e.services.campaign_memory._save(sid, counts={"created": 1})  # une passe tardive réécrit les compteurs
+    requests = len(memory_requests(e))
+    assert sweep(e) == [] and len(memory_requests(e)) == requests

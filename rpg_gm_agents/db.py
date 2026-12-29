@@ -251,21 +251,6 @@ class CampaignMemoryCursor(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
-class CampaignTranscriptPass(SQLModel, table=True):
-    """Passe « transcription » de la mémoire de campagne (CDC mémoire v1.2, MC-21) : rpg-media transcrit la séance la nuit,
-    bien après la passe de fin de séance. Marqueur persistant, une ligne par séance : dernière vérification (réessai au
-    balayage), lignes déjà relevées (une longue séance se lit sur plusieurs passages), `done` une fois le résumé MJ refait.
-    Jamais le texte de la transcription."""
-    __tablename__ = "campaign_transcript_pass"
-    session_id: str = Field(primary_key=True)
-    created_at: datetime = Field(default_factory=utcnow)  # première vérification : le balayage abandonne passé le délai
-    checked_at: datetime = Field(default_factory=utcnow)
-    upto_line: int = 0
-    done: bool = False
-    failures: int = 0
-    last_error: Optional[str] = None
-
-
 class MemoryJournalSession(SQLModel, table=True):
     """Séance d'un MJ humain annoncée par la table (CDC mémoire, MC-4) : sans transcription du MJ IA, la mémoire est
     relevée dans le journal de la séance du hub."""
