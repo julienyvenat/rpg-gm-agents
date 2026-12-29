@@ -12,6 +12,10 @@ Robustesse (CDC §7) : un passage tourne en tâche de fond, après le tour ; la 
 échec (modèle, budget, hub) laisse le curseur où il était : les messages seront relevés au lot suivant, ou par la
 boucle de rattrapage du service (`sweep`), à partir de la transcription conservée.
 
+Transcription de la nuit (lot 5 de la saisie vocale, MC-21) : rpg-media transcrit la séance après coup, souvent bien après la
+passe de fin de séance. Une passe « transcription », rattrapée par le balayage, relit alors la parole en plus du journal
+(`transcription`) : mémoire et résumé MJ seulement, jamais le résumé joueurs (MC-8), une seule fois par séance.
+
 Écriture : outil `record_memory` du hub, au nom du service gm-agents, clé stable par chose observée. Le hub ne réécrit
 jamais une entrée corrigée par le MJ (`protected`, MC-6) ; ce service ne corrige ni ne retire jamais d'entrée.
 """
@@ -20,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func
@@ -51,6 +56,8 @@ IDLE_S = 900.0  # transcription en attente depuis 15 min sans nouveau message : 
 STALE_S = 14 * 86400.0  # séance sans message depuis 14 jours : plus interrogée par le rattrapage (abandonnée)
 MAX_FAILURES = 5  # échecs de suite : le rattrapage ne relance plus la séance (un nouveau tour, si)
 MAX_JOURNAL = 2000  # entrées du journal du hub relues par passage (MJ humain)
+TRANSCRIPT_RETRY_S = 3600.0  # transcription de la nuit : une vérification par heure et par séance au plus
+TRANSCRIPT_WATCH_S = 10 * 86400.0  # rpg-media garde l'audio 7 jours : passé ce délai, la séance n'est plus interrogée
 GM_LINES = ("narration", "effect")  # entrées du journal écrites par le MJ
 PREPARED = ("prepared", "unchanged", "media_pending")  # scène préparée (un média en cours se termine par la file)
 
@@ -86,6 +93,17 @@ def origin(body: dict[str, Any], known: list[dict[str, Any]]) -> dict[str, Any]:
         return body
     first = str(entry.get("session_ref") or "").removeprefix("session/")
     return {**body, "session_id": first or body["session_id"], "scene_ref": entry.get("scene_ref") or body.get("scene_ref")}
+
+
+def _tail(rows: list[str], limit: int) -> list[str]:
+    """Les lignes les plus récentes qui tiennent dans `limit` caractères, dans l'ordre."""
+    kept, size = [], 0
+    for line in reversed(rows):
+        if size + len(line) > limit:
+            break
+        kept.append(line)
+        size += len(line)
+    return list(reversed(kept))
 
 
 def _preparation(row: NextSessionPreparation | None) -> dict[str, Any] | None:
@@ -227,6 +245,8 @@ class CampaignMemoryService:
             for key, value in changes.items():
                 if key == "upto_seq":
                     value = max(row.upto_seq, value)  # jamais en arrière (passages concurrents entre processus)
+                if key == "counts" and "transcript" in (row.counts or {}):
+                    value = {**value, "transcript": row.counts["transcript"]}  # marqueur de la passe transcription
                 setattr(row, key, value)
             row.updated_at = utcnow()
             db.add(row)
@@ -514,6 +534,139 @@ class CampaignMemoryService:
                 db.expunge(row)
             return row
 
+    # ---------- transcription de la nuit (MC-21) ----------
+
+    async def transcript_lines(self, ctx: CallContext, subject: Subject, transcript: dict[str, Any]) -> list[str]:
+        """Lignes `rôle: qui parle: texte` de la transcription de rpg-media (rôle relu au hub : gm ou player)."""
+        roles: dict[str, str | None] = {}
+        out: list[str] = []
+        for item in transcript.get("lines") or []:
+            text = clean(str(item.get("text") or "")) if isinstance(item, dict) else ""
+            if not text:
+                continue
+            sub, who = item.get("speaker_sub"), clean(str(item.get("speaker") or item.get("speaker_sub") or "?"), 80)
+            if isinstance(sub, str) and sub not in roles and self.membership is not None:
+                roles[sub] = await self.membership.role(sub, subject.campaign_ref)
+            out.append(f"{'gm' if roles.get(sub) == 'gm' else 'player'}: {who}: {text}")
+        return out
+
+    def _transcript_mark(self, session_id: str, **changes) -> None:
+        """Marqueur de la passe, gardé dans `counts` du curseur (`transcript`) : première et dernière vérification, lignes
+        déjà relevées, `done`, échecs. Jamais le texte de la transcription."""
+        with Session(self.engine) as db:
+            row = self.cursor(db, session_id)
+            now = utcnow().isoformat()
+            mark = {"created_at": now, "upto_line": 0, "done": False, "failures": 0, **(row.counts or {}).get("transcript", {}),
+                    **changes, "checked_at": now}
+            row.counts = {**(row.counts or {}), "transcript": mark}
+            db.add(row)
+            db.commit()
+
+    async def transcription(self, session_id: str) -> dict[str, Any] | None:
+        """Passe « transcription » d'une séance dont la passe de fin est faite : rien (`None`) tant que rpg-media n'a pas
+        fini de transcrire (`not_found`, `pending`, panne : on réessaiera au balayage suivant) ; sinon la parole sert à la
+        mémoire (mêmes clés : une entrée corrigée par le MJ reste protégée, MC-6) puis au résumé MJ. Jamais au résumé
+        joueurs (MC-8). Reprise là où elle en était si le modèle échoue ; le texte n'est jamais journalisé."""
+        async with self._locks.setdefault(session_id, asyncio.Lock()):
+            report = await self._transcription(session_id)
+        if report is not None:
+            log_event("campaign_memory.transcript", reason=report["outcome"], session_id=session_id,
+                      code=report.get("error"))
+        return report
+
+    async def _transcription(self, session_id: str) -> dict[str, Any] | None:
+        subject = self.subject(session_id)
+        with Session(self.engine) as db:
+            cursor = self.cursor(db, session_id)
+            mark = (cursor.counts or {}).get("transcript") or {}
+            if subject is None or not cursor.final_done or mark.get("done"):
+                return None
+            scenario_ref, start, failures = cursor.scenario_ref, mark.get("upto_line", 0), mark.get("failures", 0)
+        ctx = self._ctx(subject)
+        try:
+            res = await self.registry.call(ENGINE, "get_session_transcript", {"session_ref": f"hub:session/{subject.hub_id}"}, ctx)
+            transcript = res.data.get("transcript") if res.ok and isinstance(res.data, dict) else None
+            if not isinstance(transcript, dict) or res.data.get("status") != "done":
+                self._transcript_mark(session_id)  # `not_found`, `pending`, panne de rpg-media : au balayage suivant
+                return None
+            lines = await self.transcript_lines(ctx, subject, transcript)
+        except GMError as exc:  # rpg-media ou hub injoignable : la mémoire reste celle du journal
+            self._transcript_mark(session_id)
+            log_event("campaign_memory.transcript", reason="unavailable", session_id=session_id, code=exc.reason or exc.code)
+            return None
+        report: dict[str, Any] = {"session_id": session_id, "reason": "transcript", "outcome": "unchanged", "counts": {},
+                                  "batches": 0, "lines": len(lines)}
+        cfg = self.settings
+        sb = SessionBudget(Limits(cfg.memory_max_tokens, cfg.memory_max_tokens, cfg.memory_max_eur, cfg.memory_max_eur),
+                           demo=is_demo(self.engine, ctx.campaign_ref))
+        budget, counts = sb.open_turn(), report["counts"]
+        try:
+            if lines[start:]:
+                planned = await self.planned(ctx, scenario_ref, subject.hub_id)
+                known = await self.known(ctx)
+                batches: list[list[str]] = []
+                batch: list[str] = []
+                size = 0
+                for line in lines[start:]:
+                    if batch and size + len(line) > BATCH_CHARS:
+                        batches.append(batch)
+                        batch, size = [], 0
+                    batch.append(line)
+                    size += len(line) + 1
+                if batch:
+                    batches.append(batch)
+                for chunk in batches[:MAX_BATCHES_PER_PASS]:
+                    observations = await observe(self.llm, chunk, planned, known, budget, lang=subject.lang,
+                                                 max_tokens=min(2500, cfg.memory_max_tokens // 4))
+                    for body in records(observations, planned, scene_ref=None, lang=subject.lang):
+                        entry = await self._record(ctx, origin({**body, "session_id": subject.hub_id}, known), counts)
+                        if entry is not None:
+                            known.insert(0, entry)
+                    start += len(chunk)
+                    self._transcript_mark(session_id, upto_line=start)
+                    report["batches"] += 1
+                if len(batches) > MAX_BATCHES_PER_PASS:
+                    return {**report, "outcome": "partial"}  # le reste au balayage suivant
+                await self._voice_summary(ctx, subject, known, lines, budget, counts)
+            self._transcript_mark(session_id, done=True, failures=0, last_error=None)
+        except GMError as exc:
+            error = exc.reason or exc.code
+            self._transcript_mark(session_id, failures=failures + 1, last_error=error)
+            return {**report, "outcome": "failed", "error": error}
+        finally:
+            self._spend(session_id, budget)  # suivie à part, comme les autres passes de la mémoire
+        written = sum(counts.get(k, 0) for k in ("created", "updated"))
+        return {**report, "outcome": "recorded" if written else "unchanged"}
+
+    async def _voice_summary(self, ctx: CallContext, subject: Subject, known: list[dict[str, Any]], lines: list[str],
+                             budget, counts: dict[str, int]) -> None:
+        """Résumé MJ refait avec la parole de la séance (même clé : le hub le met à jour, ou le garde s'il est corrigé)."""
+        views = await self.views(ctx, subject)
+        gm_view = views[0] if views is not None else MemoryContext("", [])
+        text = await recap.gm_summary(self.llm, gm_view, known, budget, lang=subject.lang,
+                                      voice=_tail(lines, MAX_WINDOW_CHARS))
+        title = "Résumé de la séance" if subject.lang == "fr" else "Session summary"
+        await self._record(ctx, {"key": f"{KEY_PREFIX}summary/session-{subject.hub_id}", "kind": "summary", "title": title,
+                                 "text": text, "attitude": None, "subject_ref": None, "status": "closed", "scene_ref": None,
+                                 "lang": subject.lang, "session_id": subject.hub_id}, counts)
+
+    def transcript_candidates(self, retry_s: float) -> list[str]:
+        """Séances à fin de séance faite, dont la transcription de la nuit n'a pas encore servi : vérifiées au plus une fois
+        par `retry_s`, abandonnées `TRANSCRIPT_WATCH_S` après leur première vérification (ou leur fin de séance)."""
+        now, out = utcnow(), []
+        with Session(self.engine) as db:
+            for cursor in db.exec(select(CampaignMemoryCursor).where(CampaignMemoryCursor.final_done == True)).all():  # noqa: E712
+                mark = (cursor.counts or {}).get("transcript")
+                if mark is None:
+                    if (now - _aware(cursor.updated_at)).total_seconds() < TRANSCRIPT_WATCH_S:
+                        out.append(cursor.session_id)
+                    continue
+                age, since = (_aware(datetime.fromisoformat(mark[k])) for k in ("created_at", "checked_at"))
+                if (not mark["done"] and mark["failures"] < MAX_FAILURES and (now - age).total_seconds() < TRANSCRIPT_WATCH_S
+                        and (now - since).total_seconds() >= retry_s):
+                    out.append(cursor.session_id)
+        return out
+
     # ---------- passage ----------
 
     async def run(self, session_id: str, *, reason: str = "manual", final: bool = False, queued: bool = False
@@ -624,7 +777,8 @@ class CampaignMemoryService:
                 "usage": {"tokens": budget.tokens, "eur": round(budget.eur, 6)}}
 
     @in_action  # passage périodique sans action d'origine : son propre request_id
-    async def catch_up(self, *, limit: int = 20, idle_s: float = IDLE_S) -> list[dict[str, Any]]:
+    async def catch_up(self, *, limit: int = 20, idle_s: float = IDLE_S, transcript_s: float = TRANSCRIPT_RETRY_S
+                       ) -> list[dict[str, Any]]:
         """Rattrapage : séance close (session du MJ IA ou du hub) sans passage de fin de séance, transcription restée en
         attente (IA de mémoire indisponible pendant la partie, lot sous le seuil depuis plus de `idle_s`). Une séance en
         échec `MAX_FAILURES` fois de suite, ou sans message depuis `STALE_S`, n'est plus relancée."""
@@ -662,6 +816,10 @@ class CampaignMemoryService:
                 NextSessionPreparation.done == False, NextSessionPreparation.attempts < MAX_FAILURES)).all()  # noqa: E712
         for session_id in waiting[:limit]:
             await self.prepare_next(session_id)
+        for session_id in self.transcript_candidates(transcript_s)[:limit]:  # en dernier : ne retarde aucune passe de fin
+            report = await self.transcription(session_id)
+            if report is not None:
+                reports.append(report)
         return reports
 
     async def sweep(self, *, interval: float, limit: int = 20) -> None:
