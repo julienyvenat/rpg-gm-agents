@@ -232,16 +232,24 @@ def register_hidden_roll_tools(registry, table) -> HiddenRollTable:
 
     hidden = HiddenRollTable(table)
 
+    async def _mode(args, ctx):  # un mode de jet que le système de la partie n'a pas (SR-3) n'atteint jamais la table
+        from rpg_gm_agents import rules_system
+        for expression in [args.get("expression"), *(m.get("expression") for m in args.get("members") or [])]:
+            if expression:
+                rules_system.check_mode(await rules_system.load(registry, ctx), expression)
+
     def ai_gm(ctx):
         if ctx.view != "player":
             raise GMError("The human GM rolls hidden dice at the table", reason="hidden_roll_not_allowed")
 
     async def create(args, ctx):
         ai_gm(ctx)
+        await _mode(args, ctx)
         return await hidden.create(args, ctx)
 
     async def manage(args, ctx):
         ai_gm(ctx)
+        await _mode(args, ctx)
         return await hidden.manage(args, ctx)
 
     async def listing(args, ctx):
@@ -264,9 +272,9 @@ def register_hidden_roll_tools(registry, table) -> HiddenRollTable:
         "sheet); the group outcome follows the group rule of rpg-rules. check = the roll of the players' sheets "
         "(skill/perception, save/dexterity, ability/strength): its button lights up on their phones and the table adds "
         "each sheet's bonus, so « Perception for everyone » is kind=group + check, without expressions. secret=true "
-        "(requested, group): the player taps but only you get the die and the total (an insight, a hidden danger). A difficulty comes from the rules: read the rule "
-        "first (e.g. get_section playing-the-game/d20-tests/ability-checks for the DC table, or the spell / monster) and "
-        "cite it in rule_ref. label = type of roll shown to players (« Perception »); reason = your private note. "
+        "(requested, group): the player taps but only you get the die and the total (an insight, a hidden danger). A difficulty comes from the rules: cite in rule_ref "
+        "a rule read this turn (rules:module/resolution for the difficulty scale of the game's rules system, or the spell / "
+        "creature). ' adv' / ' dis' only if the rules system has that mode. label = type of roll shown to players (« Perception »); reason = your private note. "
         "Narrate every outcome in fiction, NEVER the difficulty, a DC/DD value nor the words success/failure.",
         _obj({"kind": {"type": "string", "enum": ["secret", "requested", "group"]}, "expression": EXPR,
               "difficulty": {"type": "integer", "minimum": 0, "maximum": 60}, "rule_ref": RULE,

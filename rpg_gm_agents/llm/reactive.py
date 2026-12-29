@@ -202,7 +202,7 @@ def plan_citation(request: LLMRequest) -> str:
 
 
 LISTEN_WORDS = ("tend l'oreille", "tends l'oreille", "listen closely")
-DC_SECTION = "playing-the-game/d20-tests/ability-checks"
+MODULE_REF = "rules:module/resolution"  # échelle des difficultés du module de la partie, quel que soit le système
 ARBITER_ACTOR = re.compile(r"Acting character \(UUID ([0-9a-fA-F-]{36})\)")
 ARBITER_ACTION = re.compile(r"^Player action: (.*)$", re.M)
 
@@ -212,22 +212,82 @@ def _listening(text: str) -> bool:
 
 
 def perception_request(request: LLMRequest) -> ToolCall | None:
-    """Le joueur tend l'oreille (démo de recette, CDC Jets en un clic, JU-2) : l'arbitre lit l'échelle des DD, puis demande
-    au personnage la Perception de sa fiche (`hidden_roll` requested + check), une seule fois par tour."""
-    if not {"get_section", "hidden_roll"} <= {t.name for t in request.tools}:
+    """Le joueur tend l'oreille (démo de recette, CDC Jets en un clic, JU-2) : l'arbitre lit l'échelle des difficultés du
+    module de la partie (SR-3), puis demande au personnage la Perception de sa fiche (`hidden_roll` requested + check), une
+    seule fois par tour."""
+    if not {"get_rules_module", "hidden_roll"} <= {t.name for t in request.tools}:
         return None
     prompt = _last_user(request)
     actor, action = ARBITER_ACTOR.search(prompt), ARBITER_ACTION.search(prompt)
     if actor is None or action is None or not _listening(action.group(1)):
         return None
     done = {m.name for m in request.messages if m.role == "tool"}
-    if "get_section" not in done:
-        return ToolCall("fake-dc", "get_section", {"section_id": DC_SECTION})
+    if "get_rules_module" not in done:
+        return ToolCall("fake-dc", "get_rules_module", {"facet": "resolution"})
     if "hidden_roll" in done:
         return None
     return ToolCall("fake-perception", "hidden_roll", {
         "kind": "requested", "character_id": actor.group(1), "check": "skill/perception", "label": "Perception",
-        "difficulty": 12, "rule_ref": "rules:section/" + DC_SECTION, "reason": "Le personnage tend l'oreille."})
+        "difficulty": 12, "rule_ref": MODULE_REF, "reason": "Le personnage tend l'oreille."})
+
+
+SEARCH_WORDS = ("fouille", "i search")
+SEARCH_DC = 15  # présent dans l'échelle des difficultés de la 5e (Moyen) et de Starfinder (Qualifié)
+SEARCH_REASON = "Fouille"
+
+
+def _searching(text: str) -> bool:
+    return any(word in text.casefold() for word in SEARCH_WORDS)
+
+
+def _tool_data(request: LLMRequest, name: str) -> dict[str, Any] | None:
+    out = next((m.content for m in reversed(request.messages) if m.role == "tool" and m.name == name), None)
+    try:
+        data = json.loads(out or "")
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) and "error" not in data else None
+
+
+def search_check(request: LLMRequest) -> ToolCall | None:
+    """Le joueur fouille (Systèmes de règles multiples, SR-3) : l'arbitre lit le module de la partie, puis lance le dé de test
+    dans le seul mode normal ; sa sortie donne le degré de réussite du module (`search_outcome`)."""
+    if not {"get_rules_module", "roll_dice"} <= {t.name for t in request.tools}:
+        return None
+    action = ARBITER_ACTION.search(_last_user(request))
+    if action is None or not _searching(action.group(1)):
+        return None
+    done = {m.name for m in request.messages if m.role == "tool"}
+    if "get_rules_module" not in done:
+        return ToolCall("fake-module", "get_rules_module", {"facet": "resolution"})
+    if "roll_dice" in done:
+        return None
+    dice = (((_tool_data(request, "get_rules_module") or {}).get("data") or {}).get("data") or {}).get("kernel", {}).get("dice")
+    faces = (dice or {}).get("faces", 20)
+    return ToolCall("fake-search", "roll_dice", {"expression": f"1d{faces}+5", "reason": SEARCH_REASON})
+
+
+def search_outcome(request: LLMRequest) -> dict[str, Any] | None:
+    """Degré d'un test contre SEARCH_DC selon le noyau du module lu : réussite, marge critique, résultats naturels."""
+    module, rolled = _tool_data(request, "get_rules_module"), _tool_data(request, "roll_dice")
+    data = ((module or {}).get("data") or {}).get("data") or {}
+    kernel = data.get("kernel") or {}
+    degrees = kernel.get("degrees") or ["failure", "success"]
+    if not rolled or "total" not in rolled or not {"failure", "success"} <= set(degrees):
+        return None
+    total = rolled["total"]
+    index = degrees.index("success" if total >= SEARCH_DC else "failure")
+    margin = kernel.get("critical_margin")
+    if margin and (total >= SEARCH_DC + margin or total <= SEARCH_DC - margin):
+        index += 1 if total >= SEARCH_DC else -1
+    natural = ((kernel.get("natural_results") or {}).get("ability_check") or {}).get(str(rolled.get("natural")))
+    index += {"degree_up": 1, "degree_down": -1}.get(natural, 0)
+    degree = degrees[max(0, min(len(degrees) - 1, index))]
+    labels = data.get("labels") or {}
+    return {"action_type": "check", "mechanical": True, "success": degrees.index(degree) >= degrees.index("success"),
+            "degree": degree if len(degrees) > 2 else None,
+            "summary": f"Fouille : {total} contre {SEARCH_DC}, {labels.get(degree, degree)}.",
+            "roll_ids": [rolled.get("roll_id")], "rule_refs": [MODULE_REF], "effects": [], "refusal": None}
 
 
 def group_notebook_citation(request: LLMRequest) -> str:
@@ -696,7 +756,7 @@ class ReactiveFakeProvider:
         elif request.tools:
             call = ((scenario_return(request) or group_notebook_read(request) or plan_read(request))
                     if request.role == "narrator" else
-                    perception_request(request) if request.role == "arbiter" else None)
+                    (perception_request(request) or search_check(request)) if request.role == "arbiter" else None)
             if call is not None:
                 return LLMResponse(content=None, tool_calls=[call], usage=Usage(_estimate(request), 8), model=MODEL)
             content = self._text_with_tools(request)
@@ -710,13 +770,13 @@ class ReactiveFakeProvider:
         if title == "PlayerIntent":
             text = _player_text(request) or _last_user(request)
             question = "?" in text
-            if not question and _listening(text):  # démo de recette : la Perception demandée par l'arbitre
+            if not question and (_listening(text) or _searching(text)):  # démo de recette : un test résolu par l'arbitre
                 return {"intent": "action", "summary": text[:200], "target": None, "action_type": "skill_check"}
             return {"intent": "system" if question else "roleplay",
                     "summary": (text[:200] or "Le joueur poursuit la scène."),
                     "target": None, "action_type": "question" if question else "dialogue"}
         if title == "ArbiterOutput":
-            return {"action_type": "other", "mechanical": False, "success": None, "summary": ARBITER_NOTE,
+            return search_outcome(request) or {"action_type": "other", "mechanical": False, "success": None, "summary": ARBITER_NOTE,
                     "roll_ids": [], "rule_refs": [], "effects": [], "refusal": None}
         if title == "SceneDecision":
             return {"decision": "ignore", "reason": "Pas de nouveau moment visuel."}

@@ -10,6 +10,7 @@ from rpg_gm_agents.llm.types import ToolCall
 from rpg_gm_agents.mcp_clients.backend import CallableBackend, ToolResult
 from rpg_gm_agents.mcp_clients.registry import CallContext, ToolRegistry
 from rpg_gm_agents.mcp_clients.tokens import StaticTokenProvider
+from rpg_gm_agents.testing.rules_modules import MODULES
 
 EDITION = "dnd5e-srd-5.2.1"
 LICENSE = {"license": "CC-BY-4.0", "attribution": "SRD 5.2.1 © Wizards of the Coast, CC-BY-4.0"}
@@ -59,6 +60,9 @@ def rules_handler(tool: str, args: dict[str, Any], token: str | None):
         hits = [{"id": k, "excerpt": v["name"]["en"]} for k, v in ENTITIES.items()
                 if args["query"].lower() in v["name"]["en"].lower()]
         return {"items": hits, "total": len(hits), **LICENSE}
+    if tool == "get_rules_module":  # facettes recopiées des modules de rpg-rules (édition de la partie)
+        facet = MODULES.get(args.get("edition") or EDITION, {}).get(args.get("facet"))
+        return copy.deepcopy(facet) if facet else ToolResult(False, {"error": {"code": "not_found"}}, "not_found")
     if tool in ("get_character_mechanics", "list_entity_types", "list_editions", "query_entities"):
         return {"data": {}, "items": [], **LICENSE}
     return ToolResult(False, {"error": {"code": "not_found"}}, "not_found")

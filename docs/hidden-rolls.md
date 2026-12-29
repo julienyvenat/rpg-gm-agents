@@ -12,8 +12,9 @@ La table (rpg-table) tire chaque dé, garde la difficulté et l'issue, et n'en m
 | `list_hidden_rolls` | jets récents, statut et issue | `list_hidden_rolls` |
 
 - **IA-1** : une difficulté exige `rule_ref`, une règle **lue pendant le tour** (`get_section` / `get_entity`, suivies dans
-  `CallContext.rules_read`), sinon `rule_citation_required` / `rule_not_read`. Ex. l'échelle des DD :
-  `rules:section/playing-the-game/d20-tests/ability-checks`. La règle citée est gardée sur le jet (console de l'hôte, IA-2).
+  `CallContext.rules_read`), sinon `rule_citation_required` / `rule_not_read`. Ex. l'échelle des difficultés du module de
+  la partie : `rules:module/resolution` (lue par le code à chaque tour, quel que soit le système). La règle citée est gardée
+  sur le jet (console de l'hôte, IA-2). Un mode ` adv` / ` dis` absent du module est refusé (`roll_mode_not_in_rules`).
 - Le modèle ne choisit ni la table (lien de la partie) ni l'identifiant d'opération (tour + requête) : un tour rejoué ne relance
   aucun dé. Les résultats rendus au modèle ne portent jamais la difficulté.
 - **Jets en un clic, lot 3** (JU-2, JU-3) : `check` (`skill/perception`, `save/dexterity`, `ability/strength`) demande le jet

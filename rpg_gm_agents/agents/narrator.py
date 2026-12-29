@@ -191,7 +191,8 @@ def facts_for(req: NarrationRequest) -> dict[str, Any]:
     if req.hidden:
         from rpg_gm_agents.hidden_rolls import DIFFICULTY
         note = DIFFICULTY.sub("…", note or "")  # la note chiffrée de l'arbitre ne porte jamais une difficulté cachée
-    facts.update(action=res.action_type, success=res.success, all_effects_applied=recorded,
+    facts.update(action=res.action_type, success=res.success, **({"degree": res.degree} if res.degree else {}),
+                 all_effects_applied=recorded,
                  arbiter_note_unverified=note,
                  rolls=[{"reason": r.reason, "total": r.total, "natural": r.natural, "crit": r.crit} for r in res.rolls],
                  effects=effects)
