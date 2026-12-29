@@ -136,7 +136,7 @@ def create_mcp(app_getter: Callable[[], Any] | None = None, *, transport: str = 
         return {"service": "rpg-gm-agents", "version": "0.1.0"}
 
     @server.tool(description=(
-        "Demander à l'ARBITRE comment résoudre une action d'un PJ avec les règles réelles (SRD). À appeler quand le MJ hésite sur une "
+        "Demander à l'ARBITRE comment résoudre une action d'un PJ avec les règles réelles de l'édition de la partie. À appeler quand le MJ hésite sur une "
         "règle, un jet ou un effet. Arguments : session_id, actor_ref (PJ de la session, characters:character/<uuid>), text (situation "
         "ou action), lang. Résultat : jets de dés réels (journalisés), règles citées (avec licence et attribution), effets PROPOSÉS "
         "(damage/heal/spend_slot/add_condition) — jamais appliqués : aucune écriture sur la fiche. Réservé au MJ (gm-agents:consult)."))

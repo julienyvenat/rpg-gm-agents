@@ -38,6 +38,7 @@ class ArbiterOutput(BaseModel):
     action_type: str = Field(description="attack, spell, save, check, rest, other…")
     mechanical: bool = Field(description="true if a game rule was applied (roll, DC, damage, slot, condition)")
     success: Optional[bool] = Field(description="outcome of the action; null if not applicable or refused")
+    degree: Optional[str] = Field(default=None, description="degree of success from the rules system's list (e.g. critical_success); null if it has none")
     summary: str = Field(description="short factual summary of what happened, numbers included")
     roll_ids: list[str] = Field(description="ids of the rolls (r0, r1…) returned by roll_dice that were used")
     rule_refs: list[str] = Field(description="rules refs applied: rules:<type>/<slug> or rules:section/<id>")
@@ -75,6 +76,7 @@ class Resolution:
     mechanical: bool
     success: Optional[bool]
     summary: str
+    degree: Optional[str] = None  # degré de réussite lu dans le module de la partie (Systèmes de règles multiples, SR-3)
     rolls: list[Any] = field(default_factory=list)  # Roll : produits par le code uniquement
     citations: list[dict[str, Any]] = field(default_factory=list)
     effects: list[Effect] = field(default_factory=list)

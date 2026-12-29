@@ -218,7 +218,7 @@ def _lore(prefix: str, profile: str, who: str) -> list[GatewayTool]:
 
 def _rules(prefix: str, profile: str, who: str) -> list[GatewayTool]:
     return [
-        GatewayTool(prefix+"search_rules", profile, f"{who} Chercher une règle de l'édition de la campagne (SRD), par mots-clés "
+        GatewayTool(prefix+"search_rules", profile, f"{who} Chercher une règle de l'édition de la campagne, par mots-clés "
                     "FR ou EN. Renvoie des extraits et des identifiants ; citer la règle, ne jamais lancer de dés soi-même.",
                     {"query": _S, "types": {"type": "array", "items": _S, "maxItems": 10}, **_PAGE}, ("query",), "search_rules"),
         GatewayTool(prefix+"get_rule_section", profile, f"{who} Lire une section de règles complète (ex. spells/casting-spells).",

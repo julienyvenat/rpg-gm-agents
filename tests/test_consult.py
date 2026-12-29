@@ -264,3 +264,18 @@ def test_scene_consult_suggests_an_ambiance_the_human_gm_applies_or_not(tmp_path
     assert post(e, "scene", {"session_id": e.sid, "text": "idem"}).json()["suggestion"]["music"] is None
     assert post(e, "scene", {"session_id": e.sid, "text": "idem"}).json()["suggestion"]["music"] is None
     assert_no_side_effects(e)
+
+
+def test_arbiter_consult_in_a_starfinder_game_returns_the_module_degree(tmp_path):
+    """Systèmes de règles multiples, SR-3 : le MJ humain d'une partie Starfinder reçoit le degré de réussite du module."""
+    e = Env(tmp_path)
+    e.sid = e.create_session(seed="consult-seed", edition_id="sf2e-player-core").json()["id"]
+    e.provider.push(calls(("roll_dice", {"expression": "1d20+7", "reason": "Acrobaties"})), "done",
+                    {"action_type": "check", "mechanical": True, "success": False, "degree": "critical_success",
+                     "summary": "saut", "roll_ids": ["r0"], "rule_refs": ["rules:module/resolution"], "effects": [],
+                     "refusal": None})
+    body = post(e, "arbiter", arb_body(e, text="Et si Elarion sautait par-dessus la passerelle ?")).json()
+    assert body["degree"] == "critical_success" and body["success"] is True
+    assert [x["data"]["mode"] for x in body["events"] if x["event"] == "roll"] == ["normal"]
+    cited = [x["data"] for x in body["events"] if x["event"] == "rule.cited"]
+    assert [(c["ref"], c["edition_id"], c["license"]) for c in cited] == [("rules:module/resolution", "sf2e-player-core", "ORC")]

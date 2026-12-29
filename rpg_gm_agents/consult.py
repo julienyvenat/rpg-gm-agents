@@ -114,7 +114,7 @@ class ConsultService:
                 self.s.table.finish_consult(g.id, operation_id)
             raise ValidationFailed("The proposal cites no rule that was actually read", reason="rule_citation_missing")
         result = {"kind": "arbiter", "applied": False, "visibility": "gm",
-                "refused": res.refused, "success": res.success, "summary": res.summary,
+                "refused": res.refused, "success": res.success, "degree": res.degree, "summary": res.summary,
                 "events": [{"event": e.event, "data": e.data} for e in events],
                 "dropped": res.dropped, "usage": {"tokens": tb.tokens, "eur": round(tb.eur, 6)}}
         if linked:
