@@ -500,6 +500,7 @@ def random_tables_proposal(request: LLMRequest) -> dict[str, Any]:
 
 MEMORY_BLOCK = re.compile(r"<(planned|known)>(.*?)</\1>", re.S)
 TRANSCRIPT = re.compile(r"<transcript>\n?(.*?)\n?</transcript>", re.S)
+VOICE = re.compile(r"<voice>\n?(.*?)\n?</voice>", re.S)
 FRIENDLY = ("merci", "ami", "aide", "thank", "friend", "help")
 PROMISE = ("promet", "promis", "promise", "jure", "swear")
 LEAD = ("je me demande", "j'enquête", "je cherche", "i wonder", "i investigate", "i look for")
@@ -590,6 +591,8 @@ def session_recap(request: LLMRequest, *, player: bool) -> dict[str, Any]:
     last = _last_user(request)
     found = TRANSCRIPT.search(last)
     lines = [line for line in (found.group(1) if found else "").split("\n") if line.strip()]
+    voice = VOICE.search(last)  # transcription de la nuit (résumé MJ seulement)
+    lines += [line for line in (voice.group(1) if voice else "").split("\n") if line.strip()]
     said = [line.split(": ", 1)[-1] for line in lines if line.startswith("gm: ")] or [line.split(": ", 1)[-1] for line in lines]
     fr = "in French" in next((m.content or "" for m in request.messages if m.role == "system"), "")
     if player:

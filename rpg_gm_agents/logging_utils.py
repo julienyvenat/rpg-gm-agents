@@ -73,6 +73,7 @@ MESSAGES = {
     "campaign_memory.world_events": "Shared world events step failed",
     "shared_world.propose": "Shared world events were not proposed",
     "shared_world.news": "Shared world news step failed",
+    "campaign_memory.transcript": "Campaign memory transcription pass processed",
     "notebook.pass": "Automatic notebook entries processed",
     "db.migrate": "Data migration applied",
     "llm.batch_cancelled": "LLM batch cancelled at its deadline; succeeded requests are billed but not recorded",

@@ -376,6 +376,10 @@ CATALOG: tuple[ToolDef, ...] = (
     ToolDef("get_job", "media", "media:read", "Read a media job.", _obj({"ident": _S}, ["ident"]), (ENGINE,)),
     ToolDef("get_asset", "media", "media:read", "Read an asset.", _obj({"ident": _S}, ["ident"]), (ENGINE,),
             {"lang": "lang"}),
+    # Transcription de la séance, faite la nuit (MC-21) : texte de tout ce qui s'est dit, MJ seul, lu par le code de la
+    # mémoire de campagne et jamais montré à un modèle de partie.
+    ToolDef("get_session_transcript", "media", "media:read", "Read the night transcription of a session.",
+            _obj({"session_ref": _S}, ["session_ref"]), (ENGINE,), {"campaign_ref": "campaign_ref"}, gm_only=True),
     ToolDef("generate_image", "media", "media:generate", "Request an image.", _obj({"body": {"type": "object"}},
                                                                                     ["body"]), (ENGINE,)),
     ToolDef("generate_speech", "media", "media:generate", "Request a speech.", _obj({"body": {"type": "object"}},
