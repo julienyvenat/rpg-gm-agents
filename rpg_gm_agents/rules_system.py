@@ -141,7 +141,7 @@ def brief(module: dict[str, Any] | None) -> str:
     per_turn = [p for p in economy.get("per_turn") or [] if isinstance(p, dict)]
     if per_turn:
         lines.append("- Économie d'action par tour : " + ", ".join(
-            f"{p.get('label') or p.get('id')} ×{p.get('count')} ({TIMING.get(p.get('timing'), p.get('timing'))})"
+            f"{p.get('label') or p.get('id')} ×{p.get('count')} ({TIMING.get(str(p.get('timing')), p.get('timing'))})"
             for p in per_turn) + ".")
     move = economy.get("movement") or {}
     if move:

@@ -61,7 +61,7 @@ def rules_handler(tool: str, args: dict[str, Any], token: str | None):
                 if args["query"].lower() in v["name"]["en"].lower()]
         return {"items": hits, "total": len(hits), **LICENSE}
     if tool == "get_rules_module":  # facettes recopiées des modules de rpg-rules (édition de la partie)
-        facet = MODULES.get(args.get("edition") or EDITION, {}).get(args.get("facet"))
+        facet = MODULES.get(args.get("edition") or EDITION, {}).get(str(args.get("facet")))
         return copy.deepcopy(facet) if facet else ToolResult(False, {"error": {"code": "not_found"}}, "not_found")
     if tool in ("get_character_mechanics", "list_entity_types", "list_editions", "query_entities"):
         return {"data": {}, "items": [], **LICENSE}

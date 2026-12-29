@@ -281,7 +281,7 @@ def search_outcome(request: LLMRequest) -> dict[str, Any] | None:
     if margin and (total >= SEARCH_DC + margin or total <= SEARCH_DC - margin):
         index += 1 if total >= SEARCH_DC else -1
     natural = ((kernel.get("natural_results") or {}).get("ability_check") or {}).get(str(rolled.get("natural")))
-    index += {"degree_up": 1, "degree_down": -1}.get(natural, 0)
+    index += {"degree_up": 1, "degree_down": -1}.get(str(natural), 0)
     degree = degrees[max(0, min(len(degrees) - 1, index))]
     labels = data.get("labels") or {}
     return {"action_type": "check", "mechanical": True, "success": degrees.index(degree) >= degrees.index("success"),
