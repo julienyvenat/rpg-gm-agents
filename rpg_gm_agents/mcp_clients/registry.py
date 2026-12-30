@@ -315,6 +315,11 @@ CATALOG: tuple[ToolDef, ...] = (
     ToolDef("store_proposed_random_tables", "codex", "codex:prepare",
             "Store the random tables proposed for a universe; tables corrected by the creator are never overwritten.",
             _obj({"universe_id": _S, "proposal": {"type": "object"}}, ["universe_id", "proposal"]), (ENGINE,)),
+    # Direction artistique par univers (lot 2) : fiche proposée à partir du lore, jamais par-dessus celle du créateur.
+    ToolDef("propose_art_direction", "codex", "codex:prepare",
+            "Propose the art direction of a universe; a sheet modified by the creator is never replaced.",
+            _obj({"universe_id": _S, "images": _OBJ, "sound": _OBJ, "voice": _OBJ, "interface": _OBJ,
+                  "expected_revision": _REV}, ["universe_id"]), (ENGINE,)),
     # Musique générée (CDC Musique générée en local, lot 3) : le codex soumet le job à rpg-media et le suit, jamais gm-agents
     # (rpg-media ne laisse lire un job qu'à son propriétaire). Préparation seulement, jamais en partie.
     ToolDef("request_universe_music", "codex", "codex:prepare",
@@ -403,6 +408,9 @@ CATALOG: tuple[ToolDef, ...] = (
     # asset de préparation, lisible avec media:prepare.
     ToolDef("clone_speech", "media", "media:generate", "Clone an NPC voice for an improvised line.",
             _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_speech", extra_scopes=("media:prepare",)),
+    # Extrait de musique de la planche de référence (direction artistique, lot 2) : préparation, jamais en partie.
+    ToolDef("prepare_music", "media", "media:generate", "Request a prepared music excerpt.",
+            _obj({"body": {"type": "object"}}, ["body"]), (ENGINE,), remote="generate_music", extra_scopes=("media:prepare",)),
     ToolDef("get_prepared_job", "media", "media:read", "Read a preparation media job.",
             _obj({"ident": _S}, ["ident"]), (ENGINE,), remote="get_job", extra_scopes=("media:prepare",)),
     # Génération anticipée devenue improbable (Accès rapide aux tables, lot 5) : annulée tant qu'elle attend en file.

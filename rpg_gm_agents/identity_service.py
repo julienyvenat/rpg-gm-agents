@@ -12,7 +12,11 @@ sans action du créateur (ID-3) :
 - `location_image` (liste de tâches de l'univers, CDC « Créer un univers par chat », lot 4) : le modèle décrit le lieu,
   rpg-media génère une image au format scène ; la tâche est prête avec la référence de l'image et sa description ;
 - `random_tables` (CDC « Tables aléatoires », lot 1) : le modèle propose les tables de l'univers à partir de son lore,
-  enregistrées dans le codex au statut « proposée » (`store_proposed_random_tables`), sans job de media.
+  enregistrées dans le codex au statut « proposée » (`store_proposed_random_tables`), sans job de media ;
+- `art_direction` (CDC « Direction artistique par univers », lot 2) : le modèle propose la fiche de l'univers
+  (`propose_art_direction`, jamais par-dessus une fiche modifiée par le créateur), puis media génère la planche de
+  référence (un PNJ, un lieu, un objet, un extrait de musique), rapportée dans le résultat de la tâche. Jamais bloquante :
+  sans le PC de calcul, la planche est prête sans musique.
 
 Rien n'est confirmé ici : seul le créateur humain confirme, dans le Studio. Les jobs de media tournent entre deux
 passages ; le travail en cours est gardé en mémoire et suivi à chaque passage (`--watch`, ou `--until-done` pour un
@@ -28,6 +32,7 @@ from itertools import zip_longest
 from dataclasses import dataclass, field
 from typing import Any
 
+from rpg_gm_agents.agents import art_direction as art
 from rpg_gm_agents.agents import identity as agent
 from rpg_gm_agents.agents import random_tables
 from rpg_gm_agents.agents.prepared_media import TRANSIENT, license_from, safe_code, uuid_of
@@ -37,12 +42,13 @@ from rpg_gm_agents.llm.budget import SessionBudget
 from rpg_gm_agents.logging_utils import in_action, log_event
 from rpg_gm_agents.mcp_clients.registry import ENGINE, CallContext
 
-KINDS = ("npc_portrait", "npc_voice", "creature_cry", "npc_lines", "location_image", "random_tables")
+KINDS = ("npc_portrait", "npc_voice", "creature_cry", "npc_lines", "location_image", "random_tables", "art_direction")
 # Codes qui attendent le retour d'un fournisseur (GPU local arrêté…) : la tâche reste en file, ses jobs repartiront.
 WAITING = TRANSIENT | {"provider_unavailable", "voice_fallback", "daily_quota_exhausted"}
 MAX_TASKS_PER_RUN = 50
 TOOLS = {"npc_portrait": "prepare_image", "npc_voice": "prepare_speech", "npc_lines": "prepare_speech",
-         "creature_cry": "prepare_sound", "location_image": "prepare_image", "random_tables": None}
+         "creature_cry": "prepare_sound", "location_image": "prepare_image", "random_tables": None,
+         "art_direction": "prepare_image"}  # planche : chaque job porte son outil (image ou musique)
 
 
 @dataclass
@@ -145,12 +151,13 @@ class IdentityService:
         return outcome
 
     async def advance(self, ctx: CallContext, work: Work) -> str | None:
-        """Soumet ou relit chaque job. Rend le code d'attente si un fournisseur manque (les jobs touchés repartiront)."""
-        tool = work.data["tool"]
+        """Soumet ou relit chaque job. Rend le code d'attente si un fournisseur manque (les jobs touchés repartiront). Un job
+        facultatif (musique de la planche) dont le fournisseur manque est abandonné : il n'arrête pas le reste."""
         waiting = None
         for job in work.jobs:
             if job.view is not None or job.error is not None:
                 continue
+            tool = job.meta.get("tool") or work.data["tool"]
             try:
                 if job.ident is None:
                     view = await self._call(ctx, tool, {"body": job.body})
@@ -161,14 +168,14 @@ class IdentityService:
                     view = await self._call(ctx, "get_prepared_job", {"ident": uuid_of(job.ident, "job/")})
             except GMError as exc:
                 code = safe_code(exc.reason)
-                if code in WAITING:
+                if code in WAITING and not job.meta.get("optional"):
                     job.ident, waiting = None, waiting or code
                 else:
                     job.error = code  # job refusé ou illisible (purgé…) : ce candidat est perdu
                 continue
             if view.get("status") == "failed":
                 code = safe_code(view.get("error_code"))
-                if code in WAITING:
+                if code in WAITING and not job.meta.get("optional"):
                     job.ident, waiting = None, waiting or code
                 else:
                     job.error = code
@@ -242,7 +249,35 @@ class IdentityService:
             if not tables:
                 raise GMError("No valid table proposed", reason="no_valid_table")
             return Work(revision, [], {"tool": TOOLS[kind], "tables": tables, "dropped": dropped})
+        if kind == "art_direction":
+            return await self.plan_board(ctx, task, material, revision, budget)
         raise GMError("Unsupported task", reason="unsupported_task")
+
+    async def plan_board(self, ctx, task, material, revision, budget) -> Work:
+        """Propose la fiche si le créateur ne l'a pas modifiée (avant les jobs : media la lit à chaque image), puis prépare
+        les jobs de la planche. Une proposition refusée (fiche modifiée entre-temps) laisse la planche se faire."""
+        cfg, universe = self.s.settings, task["universe_id"]
+        current = material.get("art_direction") or {}
+        propose = current.get("status") != "modified"
+        output = await art.design(self.s.llm, material, propose=propose, budget=budget,
+                                  max_tokens=min(4000, cfg.architect_max_tokens // 2))
+        board, sound, sheet_revision = output, current.get("sound"), current.get("revision")
+        if isinstance(output, art.ArtDirectionDesign):
+            board = output.board
+            proposal = art.to_codex(output, current, current.get("revision"))
+            try:
+                sheet = await self._call(ctx, "propose_art_direction", {"universe_id": universe, **proposal})
+                sound, sheet_revision = (sheet or {}).get("sound"), (sheet or {}).get("revision")
+            except GMError as exc:
+                if exc.reason != "conflict":
+                    raise
+                sheet_revision = None  # le créateur vient de la modifier : le codex a remis la planche en file
+        assert isinstance(board, art.BoardDesign)
+        requests = art.board_requests(board, sound, "codex:" + universe, cfg.identity_image_provider,
+                                      cfg.art_board_music_provider, universe, revision)
+        jobs = [Job(body, {"item": item, "tool": tool, "optional": item == "music"}) for item, tool, body in requests]
+        return Work(revision, jobs, {"tool": TOOLS["art_direction"], "board": board.model_dump(),
+                                     "sheet_revision": sheet_revision})
 
     def _monster_check(self, ctx: CallContext):
         """Monstre du SRD confirmé par rpg-rules (slug exact), ou None : inconnu, ou rpg-rules indisponible."""
@@ -267,6 +302,8 @@ class IdentityService:
                 "dropped_rows": work.data["dropped"]})
             return "proposed"
         done = [job for job in work.jobs if job.view is not None]
+        if kind == "art_direction":
+            return await self.finish_board(ctx, task, work, done)
         if kind == "npc_lines":
             return await self.finish_lines(ctx, task, work, done)
         if not done:
@@ -301,6 +338,27 @@ class IdentityService:
         await self._call(ctx, "propose_npc_identity", {"universe_id": universe, "owner_id": owner, "proposal": proposal})
         await self.report(ctx, task, work.revision, "ready", result={"candidates": [c["asset_ref"] for c in candidates]})
         return "proposed"
+
+    async def finish_board(self, ctx, task, work: Work, done: list[Job]) -> str:
+        """Planche prête avec ce qui a pu être généré (DAU-10 : jamais bloquante) ; aucune image : la tâche est en erreur.
+        `applied_revision` : révision de la fiche que media a appliquée (None : il ne l'a pas lue, charte commune)."""
+        made = {job.meta["item"]: job.view["asset_ids"] for job in done if job.view is not None}
+        images = [made[item][0] for item in ("npc", "place", "item") if item in made]
+        if not images:
+            raise GMError("No board image produced", reason=next((j.error for j in work.jobs if j.error), "media_failed"))
+        asset = await self._call(ctx, "get_prepared_asset", {"ident": uuid_of(images[0], "asset/")})
+        applied = ((asset or {}).get("art_direction") or {}).get("revision")
+        subjects = {"npc": "npc_subject", "place": "place_subject", "item": "item_subject"}
+        result: dict[str, Any] = {"sheet_revision": work.data["sheet_revision"],
+                                  "applied_revision": applied if isinstance(applied, int) else None}
+        for item, assets in made.items():
+            if item == "music":
+                result["music"] = {"assets": ["media:" + ident for ident in assets[:8]],
+                                   "description": work.data["board"]["music_description"][:300]}
+            else:
+                result[item] = {"asset": "media:" + assets[0], "subject": work.data["board"][subjects[item]][:400]}
+        await self.report(ctx, task, work.revision, "ready", result=result)
+        return "generated"
 
     async def finish_lines(self, ctx, task, work: Work, done: list[Job]) -> str:
         """Écrit les textes nouveaux et les audios enregistrés avec la voix confirmée. Un texte changé entre-temps par le

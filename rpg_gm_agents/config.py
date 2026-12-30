@@ -154,6 +154,8 @@ class Settings:
     # media, puis son repli gratuit (images) ou générique (voix clonée).
     identity_candidates: int = 3
     identity_image_provider: str = "default"
+    # Extrait de musique de la planche de référence (direction artistique, lot 2) : `default` = PC de calcul local de media.
+    art_board_music_provider: str = "default"
     identity_speech_provider: str = "default"
     memory_max_tokens: int = 60_000  # plafond d'un passage de l'IA de mémoire de campagne (un lot de transcription)
     memory_max_eur: float = 0.30
@@ -371,6 +373,7 @@ class Settings:
             preparer_narrator_voice=e.get("GM_AGENTS_PREPARER_NARRATOR_VOICE") or None,
             identity_candidates=candidates,
             identity_image_provider=e.get("GM_AGENTS_IDENTITY_IMAGE_PROVIDER", "default"),
+            art_board_music_provider=e.get("GM_AGENTS_ART_BOARD_MUSIC_PROVIDER", "default"),
             identity_speech_provider=e.get("GM_AGENTS_IDENTITY_SPEECH_PROVIDER", "default"),
             memory_max_tokens=mem[0], memory_max_eur=mem[1], memory_batch_chars=mem[2], memory_sweep_s=mem[3],
             media_watch_delays=watch,
