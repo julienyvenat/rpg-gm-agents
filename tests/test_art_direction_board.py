@@ -52,7 +52,7 @@ class ArtCodex(FakeCodex):
             self.clock += 1
             self.sheet.update({k: args[k] for k in ("images", "sound", "voice", "interface")}, status="proposed",
                               revision=(self.sheet["revision"] or 0) + 1, updated_at=f"{self.clock:04d}")
-            return {"universe_id": U, **self.sheet, "gm_notes": self.gm_notes}
+            return {"universe_id": U, **self.sheet}  # jamais les notes du MJ
         return super().handle(tool, args, token)
 
 
