@@ -22,6 +22,7 @@ jamais une entrée corrigée par le MJ (`protected`, MC-6) ; ce service ne corri
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -54,6 +55,10 @@ PAGE = 50
 OUTCOMES = ("created", "updated", "unchanged", "protected")
 IDLE_S = 900.0  # transcription en attente depuis 15 min sans nouveau message : relevée par le rattrapage
 STALE_S = 14 * 86400.0  # séance sans message depuis 14 jours : plus interrogée par le rattrapage (abandonnée)
+# Séance calme (sans message ni annonce depuis IDLE_S) : sa clôture n'est relue au hub qu'une fois par HUB_RECHECK_S, le
+# balayage par défaut. Une séance active l'est à chaque balayage. YVE-516 : la démo balaie toutes les 10 s, et des dizaines
+# de séances restées ouvertes chargeaient le hub d'appels inutiles (ouverture des tables plus lente).
+HUB_RECHECK_S = 120.0
 MAX_FAILURES = 5  # échecs de suite : le rattrapage ne relance plus la séance (un nouveau tour, si)
 MAX_JOURNAL = 2000  # entrées du journal du hub relues par passage (MJ humain)
 TRANSCRIPT_RETRY_S = 3600.0  # transcription de la nuit : une vérification par heure et par séance au plus
@@ -131,6 +136,8 @@ class CampaignMemoryService:
         self._planned: dict[str, Planned] = {}  # scénario lu une fois par session et par processus
         self.prepare = None  # async (owners, lang) -> rapport de `PreparationService.run` (lot 5)
         self._preparing: set[str] = set()
+        self._active: dict[str, float] = {}  # séance → dernière annonce (table, tour, fin de scène), horloge monotone
+        self._hub_checked: dict[str, float] = {}  # séance calme → dernière lecture de sa clôture au hub
         self.notebook = NotebookWriter(engine=engine, settings=settings, llm=llm, registry=registry)  # carnet, lot 2
         self.world = SharedWorld(engine=engine, registry=registry, llm=llm)  # monde partagé (partage d'univers, lot 3)
 
@@ -286,6 +293,7 @@ class CampaignMemoryService:
     def schedule(self, session_id: str, reason: str, *, final: bool = False, then_scene: str | None = None) -> bool:
         """Lance un passage en tâche de fond. Au plus un passage attend le verrou de la session : une demande arrivée
         pendant un passage (tour, fin de scène ou de séance, rattrapage) rejoint celui qui attend, jamais perdue."""
+        self._active[session_id] = time.monotonic()
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -782,7 +790,8 @@ class CampaignMemoryService:
         """Rattrapage : séance close (session du MJ IA ou du hub) sans passage de fin de séance, transcription restée en
         attente (IA de mémoire indisponible pendant la partie, lot sous le seuil depuis plus de `idle_s`). Une séance en
         échec `MAX_FAILURES` fois de suite, ou sans message depuis `STALE_S`, n'est plus relancée."""
-        candidates: list[tuple[str, CampaignMemoryCursor, bool, float]] = []  # (séance, curseur, en attente, âge)
+        # (séance, curseur, en attente, âge du dernier passage ou message, âge pour l'abandon, MJ IA : âge d'activité)
+        candidates: list[tuple[str, CampaignMemoryCursor, bool, float, float, float | None]] = []
         with Session(self.engine) as db:
             for link in db.exec(select(TableLink)).all():
                 game = db.get(GameSession, link.session_id)
@@ -791,23 +800,26 @@ class CampaignMemoryService:
                     continue
                 last = db.exec(select(MemoryMessage).where(MemoryMessage.session_id == game.id)
                                .order_by(MemoryMessage.seq.desc())).first()
-                age = (utcnow() - _aware(last.created_at)).total_seconds() if last is not None else 0.0
-                candidates.append((game.id, cursor, last is not None and last.seq > cursor.upto_seq, age))
+                # Sans message : l'âge court depuis l'ouverture (avant : 0, jamais calme ni abandonnée).
+                age = (utcnow() - _aware(last.created_at if last is not None else game.created_at)).total_seconds()
+                candidates.append((game.id, cursor, last is not None and last.seq > cursor.upto_seq, age, age, age))
             # MJ humain : le journal n'est lu qu'au hub ; relu quand le dernier passage date de plus de `idle_s`.
             for row in db.exec(select(MemoryJournalSession)).all():
                 cursor = self.cursor(db, row.hub_session_id)
                 if cursor.final_done or cursor.failures >= MAX_FAILURES:
                     continue
                 seen = cursor.updated_at if db.get(CampaignMemoryCursor, row.hub_session_id) else row.created_at
-                candidates.append((row.hub_session_id, cursor, True, (utcnow() - _aware(seen)).total_seconds()))
+                # Chaque relecture du journal date le curseur : l'abandon se compte depuis l'annonce de la séance.
+                candidates.append((row.hub_session_id, cursor, True, (utcnow() - _aware(seen)).total_seconds(),
+                                   (utcnow() - _aware(row.created_at)).total_seconds(), None))
         reports = []
-        for session_id, cursor, waiting, age in candidates:
+        for session_id, cursor, waiting, age, abandon, activity in candidates:
             if len(reports) >= limit:
                 break
             subject = self.subject(session_id)
-            if subject is None or not subject.closed and age >= STALE_S:
+            if subject is None or not subject.closed and abandon >= STALE_S:
                 continue  # abandonnée : le hub n'est plus interrogé
-            closed = subject.closed or await self.hub_closed(self._ctx(subject), subject.hub_id)
+            closed = subject.closed or await self.closed_at_hub(subject, activity)
             stale = waiting and (age >= idle_s or cursor.last_outcome == "failed")
             if closed or stale:
                 reports.append(await self.run(session_id, reason="catch_up", final=closed))
@@ -821,6 +833,16 @@ class CampaignMemoryService:
             if report is not None:
                 reports.append(report)
         return reports
+
+    async def closed_at_hub(self, subject: Subject, age: float | None) -> bool:
+        """Clôture lue au hub à chaque balayage pour une séance active (message de moins de IDLE_S pour le MJ IA, annonce
+        de la table dans ce processus pour un MJ humain), au plus une fois par HUB_RECHECK_S pour une séance calme."""
+        now = time.monotonic()
+        active = age < IDLE_S if age is not None else now - self._active.get(subject.id, -IDLE_S - 1) < IDLE_S
+        if not active and now - self._hub_checked.get(subject.id, -HUB_RECHECK_S - 1) < HUB_RECHECK_S:
+            return False
+        self._hub_checked[subject.id] = now
+        return await self.hub_closed(self._ctx(subject), subject.hub_id)
 
     async def sweep(self, *, interval: float, limit: int = 20) -> None:
         """Boucle du service (`GM_AGENTS_MEMORY_SWEEP_S`) : fins de séance et rattrapages sans aucune action du MJ."""
