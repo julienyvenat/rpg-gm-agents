@@ -119,10 +119,11 @@ def test_a_quiet_session_is_checked_at_the_hub_at_most_once_per_default_sweep(tm
     """YVE-516 : la démo balaie toutes les 10 s ; une séance active voit sa clôture lue au hub à chaque balayage, une
     séance calme au plus une fois par HUB_RECHECK_S (le balayage par défaut). Des dizaines de séances restées ouvertes
     chargeaient le hub et ralentissaient l'ouverture des tables."""
+    from types import SimpleNamespace
+
     import rpg_gm_agents.campaign_memory as module
-    module.HUB_RECHECK_S, module.time = 120.0, __import__("time")
     clock = [1000.0]
-    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))  # l'horloge du module seule
     e, hub_id = human_table(tmp_path)
     e.client.post(f"/api/v1/hub-sessions/{hub_id}/memory/scene-end", headers=table(e), json={})  # la table annonce
     e.drain()
@@ -142,8 +143,8 @@ def test_a_quiet_session_is_checked_at_the_hub_at_most_once_per_default_sweep(tm
 
 
 def test_a_human_gm_session_announced_long_ago_is_abandoned_even_if_its_log_was_reread(tmp_path):
-    """Chaque relecture du journal date le curseur : l'abandon (STALE_S) se compte depuis l'annonce de la séance, sinon
-    une séance jamais close était interrogée pour toujours."""
+    """Chaque relecture du journal date le curseur : l'abandon (STALE_S) se compte depuis la dernière annonce de la
+    table, sinon une séance jamais close était interrogée pour toujours. Une séance encore annoncée ne l'est pas."""
     from datetime import timedelta
 
     from rpg_gm_agents.campaign_memory import STALE_S
@@ -159,3 +160,9 @@ def test_a_human_gm_session_announced_long_ago_is_abandoned_even_if_its_log_was_
     before = hub_reads(e)
     assert e.client.portal.call(lambda: e.services.campaign_memory.catch_up(idle_s=0)) == []
     assert hub_reads(e) == before
+    # La table l'annonce encore (séance laissée ouverte, rejouée plus tard) puis le MJ la clôt : passage final fait.
+    e.client.post(f"/api/v1/hub-sessions/{hub_id}/memory/scene-end", headers=table(e), json={})
+    e.drain()
+    e.hub.state = "closed"
+    reports = e.client.portal.call(lambda: e.services.campaign_memory.catch_up(idle_s=3600))
+    assert [r["final_done"] for r in reports] == [True]

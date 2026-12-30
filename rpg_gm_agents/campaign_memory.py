@@ -165,9 +165,14 @@ class CampaignMemoryService:
                            row.lang, False, True)
 
     def register(self, hub_session_id: str, context: dict[str, Any], lang: str | None = None) -> None:
-        """MJ humain : la table annonce la séance du hub ; sa mémoire sera relevée dans le journal (idempotent)."""
+        """MJ humain : la table annonce la séance du hub ; sa mémoire sera relevée dans le journal (idempotent). Chaque
+        annonce redate `created_at` : l'abandon (STALE_S) se compte depuis la dernière, pas depuis la première."""
         with Session(self.engine) as db:
-            if db.get(MemoryJournalSession, hub_session_id) is not None:
+            row = db.get(MemoryJournalSession, hub_session_id)
+            if row is not None:
+                row.created_at = utcnow()
+                db.add(row)
+                db.commit()
                 return
             names = (context.get("session") or {}).get("names") or {}
             lang = lang or next((code for code in names if code in ("fr", "en")), "en")
@@ -809,7 +814,7 @@ class CampaignMemoryService:
                 if cursor.final_done or cursor.failures >= MAX_FAILURES:
                     continue
                 seen = cursor.updated_at if db.get(CampaignMemoryCursor, row.hub_session_id) else row.created_at
-                # Chaque relecture du journal date le curseur : l'abandon se compte depuis l'annonce de la séance.
+                # Chaque relecture du journal date le curseur : l'abandon se compte depuis la dernière annonce de la table.
                 candidates.append((row.hub_session_id, cursor, True, (utcnow() - _aware(seen)).total_seconds(),
                                    (utcnow() - _aware(row.created_at)).total_seconds(), None))
         reports = []
