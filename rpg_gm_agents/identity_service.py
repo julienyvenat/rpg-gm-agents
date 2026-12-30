@@ -255,10 +255,14 @@ class IdentityService:
 
     async def plan_board(self, ctx, task, material, revision, budget) -> Work:
         """Propose la fiche si le créateur ne l'a pas modifiée (avant les jobs : media la lit à chaque image), puis prépare
-        les jobs de la planche. Une proposition refusée (fiche modifiée entre-temps) laisse la planche se faire."""
+        les jobs de la planche. Une proposition refusée (fiche modifiée entre-temps) laisse la planche se faire.
+        Une fiche déjà proposée depuis la demande (passage précédent, autre processus) n'est pas reproposée : sa révision
+        changerait, media referait les images et la planche ne finirait jamais. Dates ISO du codex, à la seconde."""
         cfg, universe = self.s.settings, task["universe_id"]
         current = material.get("art_direction") or {}
-        propose = current.get("status") != "modified"
+        updated, requested = current.get("updated_at"), (material.get("task") or {}).get("requested_at")
+        propose = current.get("status") == "none" or current.get("status") == "proposed" and not (
+            isinstance(updated, str) and isinstance(requested, str) and updated >= requested)
         output = await art.design(self.s.llm, material, propose=propose, budget=budget,
                                   max_tokens=min(4000, cfg.architect_max_tokens // 2))
         board, sound, sheet_revision = output, current.get("sound"), current.get("revision")

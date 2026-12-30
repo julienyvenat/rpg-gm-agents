@@ -25,7 +25,7 @@ EMPTY = {"images": {"style": None, "references": [], "palette": [], "avoid": Non
 class ArtCodex(FakeCodex):
     def __init__(self):
         super().__init__()
-        self.sheet = {"status": "none", "revision": None, **json.loads(json.dumps(EMPTY))}
+        self.sheet = {"status": "none", "revision": None, "updated_at": None, **json.loads(json.dumps(EMPTY))}
         self.gm_notes = {"fr": NOTES}
         self.lore = [{"id": "npc/keeper", "type": "npc", "name": {"fr": "Gwen la gardienne"}, "body": {"fr": "Veille sur le phare."}},
                      {"id": "location/lighthouse", "type": "location", "name": {"fr": "Le phare"}, "body": {"fr": "Une tour noire."}},
@@ -33,22 +33,25 @@ class ArtCodex(FakeCodex):
 
     def modify(self, **parts):
         """Le créateur modifie la fiche dans le Studio : une partie montrée par la planche la remet en file."""
-        self.sheet.update(parts, status="modified", revision=(self.sheet["revision"] or 0) + 1)
+        self.clock += 1
+        self.sheet.update(parts, status="modified", revision=(self.sheet["revision"] or 0) + 1, updated_at=f"{self.clock:04d}")
         self.request("art_direction", U, "modified")
 
     def handle(self, tool, args, token):
         if tool == "get_task_material" and args["kind"] == "art_direction":
             self.calls.append((tool, args))
             return {"universe": {"id": U, "name": {"fr": "La Côte"}, "description": {"fr": "Une côte battue par les vents."}},
-                    "task": self.tasks[("art_direction", U)], "target": None, "lore": self.lore,
+                    "task": {**self.tasks[("art_direction", U)], "requested_at": f"{self.tasks[('art_direction', U)]['at']:04d}"},
+                    "target": None, "lore": self.lore,
                     "art_direction": json.loads(json.dumps(self.sheet))}  # jamais les notes du MJ
         if tool == "propose_art_direction":
             self.calls.append((tool, args))
             if self.sheet["status"] == "modified" or args.get("expected_revision") != self.sheet["revision"]:
                 return ToolResult(False, {"error": {"code": "conflict"}}, "conflict")
             assert "gm_notes" not in args
+            self.clock += 1
             self.sheet.update({k: args[k] for k in ("images", "sound", "voice", "interface")}, status="proposed",
-                              revision=(self.sheet["revision"] or 0) + 1)
+                              revision=(self.sheet["revision"] or 0) + 1, updated_at=f"{self.clock:04d}")
             return {"universe_id": U, **self.sheet, "gm_notes": self.gm_notes}
         return super().handle(tool, args, token)
 
@@ -57,14 +60,20 @@ class ArtMedia(FakeMedia):
     def __init__(self, codex):
         super().__init__()
         self.codex = codex
+        self.seen = {}
 
     def handle(self, tool, args, token):
+        if tool.startswith("generate_"):  # même demande et même fiche : même job (empreinte de media)
+            key = json.dumps([tool, args["body"], self.codex.sheet["revision"]], sort_keys=True)
+            if key in self.seen and self.jobs[self.seen[key]]["status"] != "failed":
+                return {k: v for k, v in self.jobs[self.seen[key]].items() if k not in ("kind", "applied")}
         if tool == "generate_music" and not self.gpu:
             return ToolResult(False, {"error": {"code": "provider_unavailable"}}, "provider_unavailable")
         result = super().handle(tool, args, token)
         if tool.startswith("generate_"):
             # media applique la fiche lue à ce moment-là (lot 1) et en garde la révision sur l'asset
             self.jobs[result["id"]]["applied"] = self.codex.sheet["revision"]
+            self.seen[key] = result["id"]
         return result
 
     def finish(self):
@@ -169,6 +178,24 @@ def test_a_creator_edit_during_the_proposal_keeps_the_creators_sheet():
     first = run(service)
     assert first["counts"] == {"in_progress": 1} and codex.sheet["voice"] == {"tone": {"fr": "Joyeux"}}
     assert codex.sheet["status"] == "modified"
+
+
+def test_a_restarted_architect_does_not_propose_again_and_finishes_the_board():
+    """Un passage par processus (`identities` sans `--watch`, redémarrage) : le travail en mémoire est perdu. La fiche
+    déjà proposée pour cette demande n'est pas reproposée (sinon sa révision change, media refait les images et la
+    planche ne finit jamais) ; « Lancer » la repropose."""
+    codex, media, provider, service = art_setup()
+    codex.request("art_direction", U)
+    run(service)
+    service.work.clear()  # nouveau processus
+    run(service)
+    media.finish()
+    service.work.clear()
+    assert run(service)["counts"] == {"generated": 1} and codex.sheet["revision"] == 1
+    assert [r.response_schema["title"] for r in provider.requests] == ["ArtDirectionDesign", "BoardDesign", "BoardDesign"]
+    codex.request("art_direction", U, "launch")
+    run(service)
+    assert codex.sheet["revision"] == 2 and provider.requests[-1].response_schema["title"] == "ArtDirectionDesign"
 
 
 def test_without_the_local_pc_the_board_is_ready_without_music():
