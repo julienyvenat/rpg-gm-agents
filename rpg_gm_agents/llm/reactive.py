@@ -558,6 +558,42 @@ def random_tables_proposal(request: LLMRequest) -> dict[str, Any]:
     return {"tables": [table for table in tables if f"random-table/{table['slug']}" not in corrected]}
 
 
+def art_direction_proposal(request: LLMRequest, title: str) -> dict[str, Any]:
+    """Fiche et planche factices (architecte, CDC Direction artistique par univers, lot 2), tirées du monde et du lore
+    reçus : un monde qui parle d'étoiles ou de vaisseaux reçoit un style science-fiction et un accent cyan, les autres un
+    style gravure et un accent or. Premier PNJ, premier lieu et premier objet du lore pour la planche."""
+    blocks: dict[str, Any] = {}
+    for name, raw in TABLES_BLOCK.findall(_last_user(request)):
+        try:
+            blocks[name] = json.loads(raw)
+        except ValueError:
+            blocks[name] = None
+    world = blocks.get("world") or {}
+    lore = [entity for entity in blocks.get("lore") or [] if isinstance(entity, dict)]
+    name = _label(world.get("name")) or "l'univers"
+    text = json.dumps([world, lore], ensure_ascii=False).lower()
+    future = any(word in text for word in ("étoile", "vaisseau", "station", "star", "ship", "neon", "néon"))
+
+    def first(kind: str, default: str) -> str:
+        entity = next((e for e in lore if e.get("type") == kind), None)
+        return f"{_label(entity.get('name'))}, {_words(entity.get('body'), 10)}" if entity else default
+    board = {"npc_subject": first("npc", f"a typical inhabitant of {name}")[:400],
+             "place_subject": first("location", f"a landmark of {name}")[:400],
+             "item_subject": first("item", f"a typical object of {name}")[:400],
+             "music_description": f"main theme of {name}"[:300]}
+    if title == "BoardDesign":
+        return board
+    style = (("Illustration science-fiction, chrome et néons", "Science-fiction illustration, chrome and neon lights")
+             if future else ("Gravure à l'encre, brume et lumière rasante", "Ink engraving, mist and low light"))
+    return {"images_style_fr": style[0], "images_style_en": style[1],
+            "palette": ["#0b1d2a", "#22d3ee", "#e2e8f0"] if future else ["#1c1917", "#78716c", "#d6b46a"],
+            "avoid_fr": "Couleurs criardes", "avoid_en": "Garish colours",
+            "music_fr": "Synthétiseurs lents" if future else "Cordes et orgue", "music_en": "Slow synthesizers" if future else "Strings and organ",
+            "sound_effects_fr": None, "sound_effects_en": None,
+            "voice_tone_fr": "Posé et grave", "voice_tone_en": "Calm and deep",
+            "accent": "#22d3ee" if future else "#d6b46a", "title_font": "Orbitron" if future else "Cinzel", "board": board}
+
+
 MEMORY_BLOCK = re.compile(r"<(planned|known)>(.*?)</\1>", re.S)
 TRANSCRIPT = re.compile(r"<transcript>\n?(.*?)\n?</transcript>", re.S)
 VOICE = re.compile(r"<voice>\n?(.*?)\n?</voice>", re.S)
@@ -735,6 +771,7 @@ class ReactiveFakeProvider:
     - contrôle des limites au lancement (`CoveredThemes`) : identifiant du thème cité dans une limite, voir `covered_themes` ;
     - architecte, identité des PNJ (`PortraitDesign`, `VoiceDesign`, `SignatureLines`) : voir `npc_identity` ;
       tables aléatoires de l'univers (`TablesProposal`) : tirées du lore reçu, voir `random_tables_proposal` ;
+      direction artistique et planche (`ArtDirectionDesign`, `BoardDesign`) : voir `art_direction_proposal` ;
     - IA de mémoire de campagne (`MemoryObservations`) : lieux, PNJ, pistes et promesses, voir `memory_observations` ;
       résumés de fin de séance (`GMSessionSummary`, `PlayerRecap`) : reprise de la transcription reçue, voir `session_recap` ;
       suggestions entre séances (`NextSessionIdeas`) : une proposition par élément reçu, voir `next_session_ideas` ;
@@ -809,6 +846,8 @@ class ReactiveFakeProvider:
             return npc_identity(request, title)
         if title == "TablesProposal":
             return random_tables_proposal(request)
+        if title in ("ArtDirectionDesign", "BoardDesign"):
+            return art_direction_proposal(request, title)
         if title == "MemoryObservations":
             return memory_observations(request)
         if title == "NotebookObservations":
