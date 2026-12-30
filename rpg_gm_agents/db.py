@@ -260,7 +260,7 @@ class MemoryJournalSession(SQLModel, table=True):
     universe_ref: str
     edition_id: str
     lang: str = "en"
-    created_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow)  # dernière annonce de la table (abandon après STALE_S)
 
 
 class CampaignRecap(SQLModel, table=True):

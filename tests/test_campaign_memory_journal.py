@@ -109,3 +109,66 @@ def test_summaries_of_a_long_session_read_its_end(tmp_path, monkeypatch):
     gm_view, public = e.client.portal.call(lambda: memory.views(memory._ctx(subject), subject))
     assert gm_view.lines[-1].endswith("grotte.") and len(gm_view.lines) == 3
     assert not any("traversée" in line for line in gm_view.lines)  # le début de la séance n'est plus lu
+
+
+def hub_reads(e):
+    return sum(tool == "get_session_context" for tool, _ in e.hub.calls)
+
+
+def test_a_quiet_session_is_checked_at_the_hub_at_most_once_per_default_sweep(tmp_path, monkeypatch):
+    """YVE-516 : la démo balaie toutes les 10 s ; une séance active voit sa clôture lue au hub à chaque balayage, une
+    séance calme au plus une fois par HUB_RECHECK_S (le balayage par défaut). Des dizaines de séances restées ouvertes
+    chargeaient le hub et ralentissaient l'ouverture des tables."""
+    from types import SimpleNamespace
+
+    import rpg_gm_agents.campaign_memory as module
+    clock = [1000.0]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))  # l'horloge du module seule
+    e, hub_id = human_table(tmp_path)
+    e.client.post(f"/api/v1/hub-sessions/{hub_id}/memory/scene-end", headers=table(e), json={})  # la table annonce
+    e.drain()
+    memory = e.services.campaign_memory
+    sweep = lambda: e.client.portal.call(lambda: memory.catch_up(idle_s=3600))  # noqa: E731
+    before = hub_reads(e)
+    sweep(), sweep()
+    assert hub_reads(e) == before + 2  # active : à chaque balayage
+    clock[0] += module.IDLE_S + 1  # plus d'annonce de la table : calme
+    sweep(), sweep(), sweep()
+    assert hub_reads(e) == before + 3  # une seule lecture, puis rien avant HUB_RECHECK_S
+    e.hub.state = "closed"
+    assert sweep() == []
+    clock[0] += module.HUB_RECHECK_S
+    reports = sweep()  # la clôture est vue au plus HUB_RECHECK_S plus tard
+    assert [r["outcome"] for r in reports] == ["recorded"] and reports[0]["final_done"]
+
+
+def test_a_human_gm_session_announced_long_ago_is_abandoned_but_its_closing_is_still_seen(tmp_path, monkeypatch):
+    """Chaque relecture du journal date le curseur : l'abandon (STALE_S) se compte depuis la dernière annonce de la
+    table. Une séance abandonnée n'a plus son journal relu, mais sa clôture est encore lue au hub une fois par
+    STALE_RECHECK_S : close après 14 jours de pause, elle a quand même son passage final."""
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    import rpg_gm_agents.campaign_memory as module
+    from rpg_gm_agents.db import MemoryJournalSession, utcnow
+    clock = [1000.0]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    e, hub_id = human_table(tmp_path)
+    e.client.post(f"/api/v1/hub-sessions/{hub_id}/memory/scene-end", headers=table(e), json={})
+    e.drain()
+    with Session(e.services.engine) as db:
+        row = db.get(MemoryJournalSession, hub_id)
+        row.created_at = utcnow() - timedelta(seconds=module.STALE_S + 60)
+        db.add(row)
+        db.commit()
+    clock[0] += module.IDLE_S + 1
+    memory = e.services.campaign_memory
+    sweep = lambda: e.client.portal.call(lambda: memory.catch_up(idle_s=0))  # noqa: E731
+    before = hub_reads(e)
+    assert sweep() == []  # journal plus relu
+    assert hub_reads(e) == before + 1  # clôture lue une fois
+    clock[0] += module.HUB_RECHECK_S
+    assert sweep() == [] and hub_reads(e) == before + 1  # puis pas avant STALE_RECHECK_S
+    e.hub.state = "closed"
+    clock[0] += module.STALE_RECHECK_S
+    assert [r["final_done"] for r in sweep()] == [True]
