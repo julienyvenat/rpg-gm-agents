@@ -54,7 +54,8 @@ MAX_READ = 200  # entrées de mémoire relues par passage (le modèle voit les p
 PAGE = 50
 OUTCOMES = ("created", "updated", "unchanged", "protected")
 IDLE_S = 900.0  # transcription en attente depuis 15 min sans nouveau message : relevée par le rattrapage
-STALE_S = 14 * 86400.0  # séance sans message depuis 14 jours : plus interrogée par le rattrapage (abandonnée)
+STALE_S = 14 * 86400.0  # séance sans message depuis 14 jours : plus relue par le rattrapage (abandonnée)
+STALE_RECHECK_S = 86400.0  # séance abandonnée : sa clôture est encore lue au hub, une fois par jour
 # Séance calme (sans message ni annonce depuis IDLE_S) : sa clôture n'est relue au hub qu'une fois par HUB_RECHECK_S, le
 # balayage par défaut. Une séance active l'est à chaque balayage. YVE-516 : la démo balaie toutes les 10 s, et des dizaines
 # de séances restées ouvertes chargeaient le hub d'appels inutiles (ouverture des tables plus lente).
@@ -794,7 +795,8 @@ class CampaignMemoryService:
                        ) -> list[dict[str, Any]]:
         """Rattrapage : séance close (session du MJ IA ou du hub) sans passage de fin de séance, transcription restée en
         attente (IA de mémoire indisponible pendant la partie, lot sous le seuil depuis plus de `idle_s`). Une séance en
-        échec `MAX_FAILURES` fois de suite, ou sans message depuis `STALE_S`, n'est plus relancée."""
+        échec `MAX_FAILURES` fois de suite n'est plus relancée ; sans message depuis `STALE_S`, seule sa clôture est encore lue
+        (une fois par `STALE_RECHECK_S`)."""
         # (séance, curseur, en attente, âge du dernier passage ou message, âge pour l'abandon, MJ IA : âge d'activité)
         candidates: list[tuple[str, CampaignMemoryCursor, bool, float, float, float | None]] = []
         with Session(self.engine) as db:
@@ -822,10 +824,12 @@ class CampaignMemoryService:
             if len(reports) >= limit:
                 break
             subject = self.subject(session_id)
-            if subject is None or not subject.closed and abandon >= STALE_S:
-                continue  # abandonnée : le hub n'est plus interrogé
-            closed = subject.closed or await self.closed_at_hub(subject, activity)
-            stale = waiting and (age >= idle_s or cursor.last_outcome == "failed")
+            if subject is None:
+                continue
+            # Abandonnée : plus de relecture du journal, mais la clôture reste lue (passage final, même après 14 jours).
+            abandoned = abandon >= STALE_S
+            closed = subject.closed or await self.closed_at_hub(subject, activity, abandoned)
+            stale = not abandoned and waiting and (age >= idle_s or cursor.last_outcome == "failed")
             if closed or stale:
                 reports.append(await self.run(session_id, reason="catch_up", final=closed))
         with Session(self.engine) as db:  # préparations d'avance en échec (lot 5)
@@ -839,12 +843,14 @@ class CampaignMemoryService:
                 reports.append(report)
         return reports
 
-    async def closed_at_hub(self, subject: Subject, age: float | None) -> bool:
+    async def closed_at_hub(self, subject: Subject, age: float | None, abandoned: bool = False) -> bool:
         """Clôture lue au hub à chaque balayage pour une séance active (message de moins de IDLE_S pour le MJ IA, annonce
-        de la table dans ce processus pour un MJ humain), au plus une fois par HUB_RECHECK_S pour une séance calme."""
+        de la table dans ce processus pour un MJ humain), au plus une fois par HUB_RECHECK_S pour une séance calme et
+        par STALE_RECHECK_S pour une séance abandonnée."""
         now = time.monotonic()
+        every = STALE_RECHECK_S if abandoned else HUB_RECHECK_S
         active = age < IDLE_S if age is not None else now - self._active.get(subject.id, -IDLE_S - 1) < IDLE_S
-        if not active and now - self._hub_checked.get(subject.id, -HUB_RECHECK_S - 1) < HUB_RECHECK_S:
+        if not active and now - self._hub_checked.get(subject.id, -every - 1) < every:
             return False
         self._hub_checked[subject.id] = now
         return await self.hub_closed(self._ctx(subject), subject.hub_id)

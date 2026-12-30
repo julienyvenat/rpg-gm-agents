@@ -17,8 +17,8 @@ La mémoire vit dans le hub (MJ seul, lot 0). Ce service la **remplit** sans act
   le groupe a dépassés sans y aller → `place_missed`.
 - Échec du modèle ou du hub : le curseur ne bouge pas ; la boucle `GM_AGENTS_MEMORY_SWEEP_S` rattrape plus tard, et
   traite aussi les séances closes côté hub. Elle abandonne une séance après 5 échecs de suite (un nouveau tour relance)
-  et n'interroge plus une séance sans message depuis 14 jours (MJ humain : 14 jours après l'annonce de la séance par
-  la table). La clôture d'une séance active (message, ou annonce de la table, de moins de 15 min) est lue au hub à
+  et ne relit plus une séance sans message depuis 14 jours (MJ humain : 14 jours après la dernière annonce de la séance
+  par la table) ; sa clôture est encore lue au hub une fois par jour, pour son passage final. La clôture d'une séance active (message, ou annonce de la table, de moins de 15 min) est lue au hub à
   chaque passage de la boucle ; celle d'une séance calme, au plus toutes les 2 min (la boucle par défaut).
 - Une entrée mise à jour garde sa séance et sa scène d'origine (MC-2).
 - `GET /api/v1/sessions/{id}/memory` : état du relevé, MJ seul (jamais le contenu de la mémoire).
