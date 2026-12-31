@@ -552,8 +552,17 @@ def test_requests_left_aside_never_hide_the_rest_of_the_queue(monkeypatch):
         raise KeyError("boom")
 
     monkeypatch.setattr(module, "draw_treasure", draw)
+    offsets, handle = [], codex.handle
+
+    def recorded(tool, args, token):
+        if tool == "get_preparation_queue":
+            offsets.append(args.get("offset", 0))
+        return handle(tool, args, token)
+
+    codex.backend = CallableBackend(recorded)
     service = PreparationService(services(ReactiveFakeProvider(), codex))
     first = asyncio.run(service.run(limit=2))
     assert [(r["owner_id"], r["outcome"]) for r in first["results"]] == [(U, "failed"), ("scene/dock", "failed")]
     seen = [r["owner_id"] for _ in range(3) for r in asyncio.run(service.run(limit=2))["results"]]
     assert seen == ["scene/s0", "scene/s1", "scene/s2"]  # s0 et s1, puis s2 : jamais l'univers ni scene/dock
+    assert offsets[:3] == [0, 0, 2]  # la page des demandes laissées de côté est passée, la suivante est lue
