@@ -64,7 +64,7 @@ Fill ONLY the parts listed in <requested>; leave the others null or empty.
 - loot: for each requested source (an encounter id or the location id), what the characters can find there: a title
   and how to find it (discovery), in {lang_name}; a few items fitting the creatures, the place and the world (name and
   one short description each, quantity; unknown=true for a mysterious or magic item whose nature is not obvious), and
-  coins by currency (cp, sp, ep, gp, pp). Keep it modest and consistent with a fair game; for a place with nothing
+  coins, one entry per currency (currency code: cp, sp, ep, gp, pp; amount). Keep it modest and consistent with a fair game; for a place with nothing
   worth taking, give no item and no coin. Never reveal in the discovery anything players should not learn yet.
 - sensitive_themes: only when <requested> lists theme ids: the ids, among those listed, of the sensitive themes that this
   scenario or scene clearly features (shown or central to the plot, not merely conceivable); an empty list when none.
@@ -89,12 +89,18 @@ class LootItemProposal(BaseModel):
     unknown: bool = False
 
 
+class CoinAmount(BaseModel):
+    currency: str = Field(max_length=8)
+    amount: int
+
+
 class LootProposal(BaseModel):
     source: str = Field(max_length=200)  # encounter/<slug> ou location/<slug>, repris de <requested>
     title: str | None = Field(default=None, max_length=200)
     discovery: str | None = Field(default=None, max_length=1000)
     items: list[LootItemProposal] = Field(default_factory=list, max_length=20)
-    coins: dict[str, int] = Field(default_factory=dict, max_length=5)
+    # Liste et non `dict[str, int]` : un objet à clés libres est refusé en sortie structurée stricte (OpenAI, OpenRouter).
+    coins: list[CoinAmount] = Field(default_factory=list, max_length=5)
 
 
 class ScenePreparation(BaseModel):
@@ -310,8 +316,11 @@ def loot_data(proposal: LootProposal | None, lang: str) -> dict[str, Any] | None
             if _clean(item.description):
                 value["description"] = {lang: _clean(item.description)}
             items.append(value)
-    data = {"title": {lang: title}, "items": items,
-            "coins": {k: v for k, v in proposal.coins.items() if CURRENCY.match(k) and isinstance(v, int) and 0 <= v <= 1_000_000}}
+    coins: dict[str, int] = {}
+    for coin in proposal.coins:
+        if CURRENCY.match(coin.currency) and 0 <= coin.amount <= 1_000_000:
+            coins[coin.currency] = min(coins.get(coin.currency, 0) + coin.amount, 1_000_000)
+    data = {"title": {lang: title}, "items": items, "coins": coins}
     if _clean(proposal.discovery):
         data["discovery"] = {lang: _clean(proposal.discovery)}
     return data

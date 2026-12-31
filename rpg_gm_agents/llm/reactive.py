@@ -483,7 +483,7 @@ def scene_preparation(request: LLMRequest) -> dict[str, Any]:
         out["loot"].append({"source": source, "title": f"Butin : {_label(found.get('name')) or where}",
                             "discovery": "En fouillant", "items": [{"name": "Dague ébréchée", "quantity": 1},
                                                                     {"name": "Fiole trouble", "unknown": True}],
-                            "coins": {"gp": creatures or 1}})
+                            "coins": [{"currency": "gp", "amount": creatures or 1}]})
     # Garde-fous (GF-5) : un thème est proposé quand son identifiant figure dans le texte du scénario ou de la scène.
     told = json.dumps([blocks.get("scenario"), scene], ensure_ascii=False).lower()
     out["sensitive_themes"] = [theme for theme in wanted.get("sensitive_themes") or [] if isinstance(theme, str)

@@ -10,6 +10,7 @@ alors déclenchée sans aucune action du créateur. Jamais pendant un tour de je
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from typing import Any
 
@@ -27,22 +28,30 @@ from rpg_gm_agents.random_tables import draw_treasure
 
 MAX_OWNERS_PER_RUN = 50
 SONGS_PER_RUN = 5  # chansons écrites par passage (lot 5), après les scènes
+UNEXPECTED = "unexpected_error"
 
 
 class PreparationService:
     def __init__(self, services) -> None:
         self.s = services
+        # Demandes en erreur inattendue hors de l'étape du modèle, par révision : laissées de côté par les passages
+        # suivants (aucune dépense répétée) jusqu'à une nouvelle révision, c'est-à-dire une modification du créateur.
+        self._broken: dict[tuple[str, str], Any] = {}
+        self._revisions: dict[tuple[str, str], Any] = {}
 
     def _ctx(self, run_id: str, lang: str) -> CallContext:
         return CallContext(view="gm", session_id=f"prepare-{run_id}", turn_id=run_id, lang=lang)
 
     async def queue(self, ctx: CallContext, limit: int) -> list[tuple[str, str]]:
-        res = await self.s.registry.call(ENGINE, "get_preparation_queue", {"limit": limit}, ctx)
+        ask = min(MAX_OWNERS_PER_RUN, limit + len(self._broken))
+        res = await self.s.registry.call(ENGINE, "get_preparation_queue", {"limit": ask}, ctx)
         if not res.ok:
             raise GMError("The codex preparation queue is not available", reason=f"queue_{res.error_code}"[:60])
         items = (res.data or {}).get("items", []) if isinstance(res.data, dict) else []
-        return [(item["universe_id"], item["owner_id"]) for item in items
-                if isinstance(item, dict) and item.get("universe_id") and item.get("owner_id")]
+        self._revisions = {(item["universe_id"], item["owner_id"]): item.get("revision") for item in items
+                           if isinstance(item, dict) and item.get("universe_id") and item.get("owner_id")}
+        self._broken = {key: rev for key, rev in self._broken.items() if self._revisions.get(key) == rev}
+        return [key for key in self._revisions if key not in self._broken][:limit]
 
     async def prepare_owner(self, ctx: CallContext, universe_id: str, owner_id: str, budget, *, model: str,
                             max_tokens: int, priority: str = "normal") -> dict[str, Any]:
@@ -57,17 +66,25 @@ class PreparationService:
             prepared = await prepare_material(self.s.llm, material, budget, lang=ctx.lang, max_tokens=max_tokens)
         except BudgetExceeded:
             raise
-        except GMError as exc:
-            # Échec du modèle ou du fournisseur : les parties touchées passent « à revoir » (en gardant leur dernier
-            # contenu) et la demande reste en file pour le prochain passage.
+        except Exception as exc:
+            # Échec du modèle ou du fournisseur (GMError) : les parties touchées passent « à revoir » (en gardant leur
+            # dernier contenu) et la demande reste en file pour le prochain passage. Erreur inattendue (un bogue) : même
+            # chose, mais la demande est acquittée : la scène ne repart vers le modèle qu'à sa prochaine modification ou
+            # regénération, jamais à chaque passage.
+            unexpected = not isinstance(exc, GMError)
+            if isinstance(exc, GMError):
+                result["error"] = exc.reason or exc.code
+            else:
+                log_event("preparer.owner", logging.ERROR, reason=UNEXPECTED, error_type=type(exc).__name__,
+                          session_id=ctx.session_id)
+                result["error"] = UNEXPECTED
             existing = material.get("elements") or []
             todo, retire = touched(plan(material, ctx.lang), existing)
             maps = [part for part in todo if part.name.startswith("battlemap:")]  # écrites par le code, sans le modèle
             prepared = {"todo": todo, "retire": [], "elements": [
                 error_element(part, key, "generation_failed", existing) for part in todo if part not in maps
                 for key in part.todo] + battlemap_elements(material, maps, existing, ctx.lang)}
-            result["error"] = exc.reason or exc.code
-            acknowledge = 0
+            acknowledge = revision if unexpected else 0
         if not result.get("error"):
             # Tables aléatoires, lot 2 (TA-7) : un objet du butin tiré par rpg-rules au niveau des créatures de la scène.
             treasure = await draw_treasure(self.s.registry, ctx, material, prepared["elements"], ctx.lang)
@@ -269,6 +286,12 @@ class PreparationService:
                 break
             except GMError as exc:
                 result = {"universe_id": universe_id, "owner_id": owner_id, "outcome": "failed", "error": exc.reason or exc.code}
+            except Exception as exc:  # un bogue sur une demande n'arrête pas le passage : les suivantes sont traitées
+                log_event("preparer.owner", logging.ERROR, reason=UNEXPECTED, error_type=type(exc).__name__,
+                          session_id=ctx.session_id)
+                result = {"universe_id": universe_id, "owner_id": owner_id, "outcome": "failed", "error": UNEXPECTED}
+                if not owners:
+                    self._broken[(universe_id, owner_id)] = self._revisions.get((universe_id, owner_id))
             results.append(result)
             log_event("preparer.owner", reason=result["outcome"], session_id=ctx.session_id)
         songs: list[dict[str, Any]] = []
@@ -334,6 +357,9 @@ class PreparationService:
                 report = await self.run(lang=lang, limit=limit)
             except GMError as exc:
                 report = {"results": [], "counts": {}, "error": exc.reason or exc.code}
+            except Exception as exc:  # le service continu ne s'arrête jamais sur un bogue : pause, puis passage suivant
+                log_event("preparer.owner", logging.ERROR, reason=UNEXPECTED, error_type=type(exc).__name__)
+                report = {"results": [], "counts": {}, "error": UNEXPECTED}
             done += 1
             if on_report is not None:
                 on_report(report)

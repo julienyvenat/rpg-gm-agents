@@ -431,3 +431,94 @@ def test_the_fake_preparer_proposes_a_tone():
     codex = FakeCodex()
     run(services(ReactiveFakeProvider(), codex))
     assert codex.scene_elements()[("music", "main")]["data"]["ambiance"] == "mystere"
+
+
+def test_the_loot_coins_reach_the_codex_through_a_strict_provider():
+    """YVE-533 : avec OpenRouter ou OpenAI (sortie structurée stricte), le schéma de la préparation est accepté et les
+    pièces proposées arrivent au codex, par devise, au même contrat qu'avant (`{"gp": 3, "sp": 12}`)."""
+    import httpx
+    from rpg_gm_agents.llm.openai_compat import OpenAICompatProvider
+    codex, bodies = FakeCodex(), []
+    codex.entities["encounter/ambush"] = entity("encounter/ambush", "Embuscade", "Des pillards cachés sous le quai.",
+                                                scene_id="scene/dock", position=0)
+
+    def openrouter(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        output = {"waiting_texts": ["La brume s'épaissit."]}
+        if "<scene>" in body["messages"][-1]["content"]:
+            output = {"narration": "Le quai.", "loot": [
+                {"source": "encounter/ambush", "title": "Bourse des pillards", "items": [],
+                 "coins": [{"currency": "gp", "amount": 3}, {"currency": "sp", "amount": 12}]},
+                {"source": "location/dock", "title": "Caisse oubliée", "items": [{"name": "Corde", "quantity": 1}],
+                 "coins": [{"currency": "credits", "amount": 40}, {"currency": "GP!", "amount": 5},
+                           {"currency": "cp", "amount": -1}]}]}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(output)}}],
+                                         "usage": {"prompt_tokens": 10, "completion_tokens": 10}})
+
+    provider = OpenAICompatProvider("openrouter", "k", client=httpx.AsyncClient(transport=httpx.MockTransport(openrouter)))
+    from rpg_gm_agents.config import Price
+    report = run(services(provider, codex, prices={"fake": Price(1.0, 1.0)}))
+    assert report["counts"] == {"prepared": 2}, report
+    schema = next(b for b in bodies if "<scene>" in b["messages"][-1]["content"])["response_format"]["json_schema"]
+    assert schema["strict"] is True
+    scene = codex.scene_elements()
+    assert scene[("loot", "encounter/ambush")]["data"]["coins"] == {"gp": 3, "sp": 12}
+    # Devise d'un autre système de règles gardée telle quelle ; code invalide ou montant négatif écartés, comme avant.
+    assert scene[("loot", "location/dock")]["data"]["coins"] == {"credits": 40}
+
+
+class ExplodingProvider(ReactiveFakeProvider):
+    """Bogue inattendu (ni GMError ni BudgetExceeded) sur la préparation de la scène ; l'univers passe."""
+
+    async def complete(self, request):
+        if "<scene>" in request.messages[-1].content:
+            self.requests.append(request)
+            raise ValueError("unexpected bug")
+        return await super().complete(request)
+
+
+def test_watch_goes_on_after_an_unexpected_error_on_a_scene_without_asking_the_model_again():
+    """YVE-533 : une erreur inattendue sur une scène ne coupe plus le service : elle est journalisée, les autres demandes
+    sont traitées, la scène passe « à revoir » et ne repart pas vers le modèle à chaque passage (pas de dépense répétée) ;
+    le créateur la relance en la modifiant."""
+    codex, provider, reports = FakeCodex(), ExplodingProvider(), []
+    svc = services(provider, codex)
+    done = asyncio.run(PreparationService(svc).watch(limit=10, interval=0, passes=3, on_report=reports.append))
+    assert done == 3
+    outcomes = {r["owner_id"]: r for r in reports[0]["results"]}
+    assert outcomes[U]["outcome"] == "prepared"
+    assert outcomes["scene/dock"]["outcome"] == "failed" and outcomes["scene/dock"]["error"] == "unexpected_error"
+    scene_calls = [r for r in provider.requests if "<scene>" in r.messages[-1].content]
+    assert len(scene_calls) == 1 and reports[1]["results"] == reports[2]["results"] == [] and codex.pending() == []
+    assert codex.scene_elements()[("narration", "main")]["status"] == "error"
+    codex.edit("scene/dock", body="La brume se lève.")  # modifiée par le créateur : la scène repart vers le modèle
+    run(svc)
+    assert len([r for r in provider.requests if "<scene>" in r.messages[-1].content]) == 2
+
+
+def test_an_unexpected_error_outside_the_model_does_not_stop_the_pass(monkeypatch):
+    """YVE-533 : une exception ailleurs dans le traitement d'une demande (codex, médias, tirage) : la demande est marquée
+    en échec, les suivantes sont traitées dans le même passage."""
+    import rpg_gm_agents.preparation_service as module
+    codex = FakeCodex()
+    real = module.draw_treasure
+
+    async def draw(registry, ctx, material, elements, lang):
+        if material.get("scene") is not None:
+            raise KeyError("boom")
+        return await real(registry, ctx, material, elements, lang)
+
+    monkeypatch.setattr(module, "draw_treasure", draw)
+    provider, reports = ReactiveFakeProvider(), []
+    service = PreparationService(services(provider, codex))
+    asyncio.run(service.watch(limit=10, interval=0, passes=3, on_report=reports.append))
+    outcomes = {r["owner_id"]: r["outcome"] for r in reports[0]["results"]}
+    assert outcomes == {U: "prepared", "scene/dock": "failed"}
+    assert next(r for r in reports[0]["results"] if r["owner_id"] == "scene/dock")["error"] == "unexpected_error"
+    # La demande reste en file, mais les passages suivants la laissent de côté : aucun nouvel appel au modèle.
+    scene_calls = lambda: len([r for r in provider.requests if "<scene>" in r.messages[-1].content])  # noqa: E731
+    assert codex.pending() == ["scene/dock"] and reports[1]["results"] == reports[2]["results"] == [] and scene_calls() == 1
+    codex.edit("scene/dock", body="La brume se lève.")  # nouvelle révision : la scène est retentée
+    monkeypatch.setattr(module, "draw_treasure", real)
+    assert asyncio.run(service.run())["counts"] == {"prepared": 1} and scene_calls() == 2 and codex.pending() == []
