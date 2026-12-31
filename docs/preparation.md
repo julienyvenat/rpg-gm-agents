@@ -10,7 +10,12 @@ CDC « Préparation du scénario en amont » v1.0, lot 1 (PS-1 à PS-3, PS-7). C
 Le codex met en file, sans action du créateur, toute scène enregistrée au Studio, les scènes d'un PNJ ou d'un lieu
 modifié, et le stock d'un univers créé ou modifié. `rpg-gm-agents prepare --watch` vide cette file en continu
 (pause `--interval`, 30 s par défaut, quand elle est vide) : c'est la préparation automatique. Sans `--watch`, un seul
-passage ; `--scene universe/x:scene/y` prépare une scène précise. Jamais pendant un tour de jeu. Langue des textes :
+passage ; `--scene universe/x:scene/y` prépare une scène précise. Une erreur inattendue (un bogue, pas une panne du
+modèle) sur une demande n'arrête jamais le passage ni `--watch` : elle est journalisée (`preparer.owner`, raison
+`unexpected_error`), les demandes suivantes sont traitées, et la demande n'est pas renvoyée au modèle à chaque passage :
+survenue pendant l'étape du modèle, ses parties passent « à revoir » et la demande est acquittée ; si elle reste en file
+(ailleurs, ou un média encore en cours), le service la laisse de côté jusqu'à sa prochaine révision (une modification
+du créateur) et lit la page suivante de la file. Jamais pendant un tour de jeu. Langue des textes :
 `--lang`, sinon `GM_AGENTS_PREPARER_LANG` (`fr` par défaut), la même pour la file et pour la préparation d'avance de la
 mémoire de campagne (lot 5, voir `campaign-memory.md`).
 
@@ -25,7 +30,8 @@ Narration, répliques, textes d'attente et butin sont `ready`.
 
 **Butin** (CDC Butin, lot 2 : BU-8) : pour chaque rencontre de la scène (lue dans `encounters` du matériau) et pour son
 lieu, le modèle propose un titre, comment le trouver, quelques objets nommés (un objet mystérieux est marqué inconnu) et
-des pièces. Aucun poids ni prix n'est inventé : le créateur donne une référence du SRD dans le Studio, et le moteur de
+des pièces (une liste `{currency, amount}` dans la sortie du modèle, acceptée en sortie structurée stricte d'OpenAI et
+d'OpenRouter ; enregistrée au codex par devise, `{"gp": 3}`, comme avant). Aucun poids ni prix n'est inventé : le créateur donne une référence du SRD dans le Studio, et le moteur de
 règles fournit alors poids et prix. Un lieu sans butin a un butin vide. Chaque butin ne dépend que de sa rencontre (ou
 du lieu), de la scène et du monde : modifier une rencontre ne redemande que son butin ; un butin corrigé n'est jamais
 réécrit. Image et musique restent `in_progress` jusqu'à leur fichier de
