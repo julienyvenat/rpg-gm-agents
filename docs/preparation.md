@@ -12,10 +12,10 @@ modifié, et le stock d'un univers créé ou modifié. `rpg-gm-agents prepare --
 (pause `--interval`, 30 s par défaut, quand elle est vide) : c'est la préparation automatique. Sans `--watch`, un seul
 passage ; `--scene universe/x:scene/y` prépare une scène précise. Une erreur inattendue (un bogue, pas une panne du
 modèle) sur une demande n'arrête jamais le passage ni `--watch` : elle est journalisée (`preparer.owner`, raison
-`unexpected_error`), les demandes suivantes sont traitées, et la demande n'est pas renvoyée au modèle à chaque passage.
-Survenue pendant l'étape du modèle, ses parties passent « à revoir » et la demande est acquittée ; ailleurs, elle reste
-en file mais le service la laisse de côté jusqu'à sa prochaine révision (une modification du créateur). Jamais pendant
-un tour de jeu. Langue des textes :
+`unexpected_error`), les demandes suivantes sont traitées, et la demande n'est pas renvoyée au modèle à chaque passage :
+survenue pendant l'étape du modèle, ses parties passent « à revoir » et la demande est acquittée ; si elle reste en file
+(ailleurs, ou un média encore en cours), le service la laisse de côté jusqu'à sa prochaine révision (une modification
+du créateur) et lit la page suivante de la file. Jamais pendant un tour de jeu. Langue des textes :
 `--lang`, sinon `GM_AGENTS_PREPARER_LANG` (`fr` par défaut), la même pour la file et pour la préparation d'avance de la
 mémoire de campagne (lot 5, voir `campaign-memory.md`).
 

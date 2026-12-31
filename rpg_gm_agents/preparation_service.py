@@ -34,8 +34,8 @@ UNEXPECTED = "unexpected_error"
 class PreparationService:
     def __init__(self, services) -> None:
         self.s = services
-        # Demandes en erreur inattendue hors de l'étape du modèle, par révision : laissées de côté par les passages
-        # suivants (aucune dépense répétée) jusqu'à une nouvelle révision, c'est-à-dire une modification du créateur.
+        # Demandes en erreur inattendue, par révision : laissées de côté par les passages suivants (aucune dépense
+        # répétée) jusqu'à une nouvelle révision, c'est-à-dire une modification du créateur.
         self._broken: dict[tuple[str, str], Any] = {}
         self._revisions: dict[tuple[str, str], Any] = {}
 
@@ -43,15 +43,34 @@ class PreparationService:
         return CallContext(view="gm", session_id=f"prepare-{run_id}", turn_id=run_id, lang=lang)
 
     async def queue(self, ctx: CallContext, limit: int) -> list[tuple[str, str]]:
-        ask = min(MAX_OWNERS_PER_RUN, limit + len(self._broken))
-        res = await self.s.registry.call(ENGINE, "get_preparation_queue", {"limit": ask}, ctx)
-        if not res.ok:
-            raise GMError("The codex preparation queue is not available", reason=f"queue_{res.error_code}"[:60])
-        items = (res.data or {}).get("items", []) if isinstance(res.data, dict) else []
-        self._revisions = {(item["universe_id"], item["owner_id"]): item.get("revision") for item in items
-                           if isinstance(item, dict) and item.get("universe_id") and item.get("owner_id")}
-        self._broken = {key: rev for key, rev in self._broken.items() if self._revisions.get(key) == rev}
-        return [key for key in self._revisions if key not in self._broken][:limit]
+        """Les `limit` premières demandes de la file, sans celles laissées de côté après une erreur inattendue (page
+        suivante si besoin : des demandes en échec en tête de file ne bloquent jamais les autres)."""
+        todo: list[tuple[str, str]] = []
+        seen: dict[tuple[str, str], Any] = {}
+        offset, ended = 0, False
+        while len(todo) < limit:
+            res = await self.s.registry.call(ENGINE, "get_preparation_queue", {"limit": limit, "offset": offset}, ctx)
+            if not res.ok:
+                raise GMError("The codex preparation queue is not available", reason=f"queue_{res.error_code}"[:60])
+            items = (res.data or {}).get("items", []) if isinstance(res.data, dict) else []
+            before = len(seen)
+            for item in items:
+                if isinstance(item, dict) and item.get("universe_id") and item.get("owner_id"):
+                    key = (item["universe_id"], item["owner_id"])
+                    seen[key] = item.get("revision")
+                    if key not in todo and (key not in self._broken or self._broken[key] != seen[key]):
+                        todo.append(key)
+            offset += len(items)
+            if len(items) < limit:
+                ended = True
+                break
+            if len(seen) == before:  # page déjà vue : jamais de boucle sans fin sur une file qui n'avance pas
+                break
+        # Une demande laissée de côté est retentée dès qu'elle change de révision (modification du créateur).
+        self._broken = {key: rev for key, rev in self._broken.items()
+                        if (key in seen and seen[key] == rev) or (key not in seen and not ended)}
+        self._revisions = seen
+        return todo[:limit]
 
     async def prepare_owner(self, ctx: CallContext, universe_id: str, owner_id: str, budget, *, model: str,
                             max_tokens: int, priority: str = "normal") -> dict[str, Any]:
@@ -290,8 +309,10 @@ class PreparationService:
                 log_event("preparer.owner", logging.ERROR, reason=UNEXPECTED, error_type=type(exc).__name__,
                           session_id=ctx.session_id)
                 result = {"universe_id": universe_id, "owner_id": owner_id, "outcome": "failed", "error": UNEXPECTED}
-                if not owners:
-                    self._broken[(universe_id, owner_id)] = self._revisions.get((universe_id, owner_id))
+            if result.get("error") == UNEXPECTED and not owners:
+                # Laissée de côté par les passages suivants, même si la demande reste en file (média en cours, bogue
+                # après l'étape du modèle) : aucune dépense répétée.
+                self._broken[(universe_id, owner_id)] = self._revisions.get((universe_id, owner_id))
             results.append(result)
             log_event("preparer.owner", reason=result["outcome"], session_id=ctx.session_id)
         songs: list[dict[str, Any]] = []

@@ -152,7 +152,8 @@ class FakeCodex:
     def handle(self, tool, args, token):
         if tool == "get_preparation_queue":
             items = [{"universe_id": U, "owner_id": owner, "revision": self.requests[(U, owner)][0]} for owner in self.pending()]
-            return {"items": items[:args.get("limit", 20)], "total": len(items)}
+            offset = args.get("offset", 0)
+            return {"items": items[offset:offset + args.get("limit", 20)], "total": len(items)}
         if tool == "get_preparation_material":
             assert args["universe_id"] == U
             return self.material(args["owner_id"])
@@ -522,3 +523,37 @@ def test_an_unexpected_error_outside_the_model_does_not_stop_the_pass(monkeypatc
     codex.edit("scene/dock", body="La brume se lève.")  # nouvelle révision : la scène est retentée
     monkeypatch.setattr(module, "draw_treasure", real)
     assert asyncio.run(service.run())["counts"] == {"prepared": 1} and scene_calls() == 2 and codex.pending() == []
+
+
+def test_an_unexpected_error_with_a_media_still_running_is_not_sent_to_the_model_again(monkeypatch):
+    """YVE-533 (relecture) : média encore en cours (la demande reste en file) et bogue dans l'étape du modèle : la scène
+    n'est pas renvoyée au modèle à chaque passage."""
+    codex, provider = FakeCodex(), ExplodingProvider()
+    service = PreparationService(services(provider, codex, preparer_media=True))
+
+    async def media(ctx, universe_id, material, prepared, *, priority="normal"):
+        return prepared["elements"], True  # un média tourne encore
+
+    monkeypatch.setattr(service, "attach_media", media)
+    asyncio.run(service.watch(limit=10, interval=0, passes=4))
+    assert len([r for r in provider.requests if "<scene>" in r.messages[-1].content]) == 1
+
+
+def test_requests_left_aside_never_hide_the_rest_of_the_queue(monkeypatch):
+    """YVE-533 (relecture) : des demandes laissées de côté en tête de file ne masquent pas les suivantes (page suivante)."""
+    import rpg_gm_agents.preparation_service as module
+    codex = FakeCodex()
+    for index in range(3):
+        codex.entities[f"scene/s{index}"] = entity(f"scene/s{index}", "S", "x", act_id="act/arrival",
+                                                   location_id="location/dock")
+        codex.save(f"scene/s{index}")
+
+    async def draw(registry, ctx, material, elements, lang):
+        raise KeyError("boom")
+
+    monkeypatch.setattr(module, "draw_treasure", draw)
+    service = PreparationService(services(ReactiveFakeProvider(), codex))
+    first = asyncio.run(service.run(limit=2))
+    assert [(r["owner_id"], r["outcome"]) for r in first["results"]] == [(U, "failed"), ("scene/dock", "failed")]
+    seen = [r["owner_id"] for _ in range(3) for r in asyncio.run(service.run(limit=2))["results"]]
+    assert seen == ["scene/s0", "scene/s1", "scene/s2"]  # s0 et s1, puis s2 : jamais l'univers ni scene/dock

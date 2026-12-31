@@ -90,7 +90,7 @@ class LootItemProposal(BaseModel):
 
 
 class CoinAmount(BaseModel):
-    currency: str = Field(max_length=8)
+    currency: str  # code filtré par CURRENCY à l'enregistrement : une devise invalide est écartée, sans échec
     amount: int
 
 
