@@ -64,8 +64,10 @@ def build_room() -> None:
     box("door:porte@open", 2.9, 1, 3.1, 2, 3.0, "bois")
     wall("wall:sud-e", 4, 1, 7, 1)
     wall("wall:est-s", 7, 1, 7, 3)
-    wall("door:secrete@wall", 7, 3, 7, 4)
-    wall("door:secrete@closed", 7, 3, 7, 4, "bois", secret=True, dc=15)
+    secret_wall = wall("door:secrete@wall", 7, 3, 7, 4)
+    secret_closed = wall("door:secrete@closed", 7, 3, 7, 4, "bois", secret=True, dc=15)
+    # États de la porte secrète rangés ensemble : l'aspect de mur reste sur l'image de base (DC-18).
+    secret_wall.parent, secret_wall.matrix_parent_inverse = secret_closed, secret_closed.matrix_world.inverted()
     box("door:secrete@open", 6, 2.9, 7, 3.1, 3.0, "bois")
     wall("wall:est-n", 7, 4, 7, 5)
     box("elev:estrade", 1.1, 3.6, 2.5, 4.9, 0.6, "estrade")

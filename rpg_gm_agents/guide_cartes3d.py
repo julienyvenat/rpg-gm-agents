@@ -61,7 +61,8 @@ sans nom suit son parent : un coffre de plusieurs pièces se range sous un seul 
 
 `<id>` et `<état>` : minuscules, chiffres et tirets, 40 caractères au plus ; `<id>` unique par liste (murs, fenêtres et
 portes ensemble).
-Attention aux copies de Blender (`wall:a.001`) : renommez-les.
+Attention aux copies de Blender (`wall:a.001`, `door:d1@wall.001`) : renommez-les, une porte secrète mal nommée
+laisserait voir son passage.
 
 ## 4. Caméra, éclairage, ambiances
 Le kit ajoute sa caméra (vue du dessus, orthographique, calée sur la grille), son soleil et son ciel, et coupe les autres
@@ -160,7 +161,8 @@ inside a chest) keeps its own role. An object with an unknown prefix is never re
 | `gm:<id>` | trap, treasure, enemy: GM-only layer, never on the base image | — |
 
 `<id>` and `<state>`: lower-case letters, digits and hyphens, at most 40 characters; `<id>` unique per list (walls,
-windows and doors together). Watch out for Blender copies (`wall:a.001`): rename them.
+windows and doors together). Watch out for Blender copies (`wall:a.001`, `door:d1@wall.001`): rename them, a badly named secret door would show
+its passage.
 
 ## 4. Camera, lighting, ambiances
 The kit adds its camera (top-down, orthographic, fitted to the grid), its sun and its sky, and turns the other lights

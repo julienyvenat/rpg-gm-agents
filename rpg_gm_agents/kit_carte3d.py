@@ -152,6 +152,27 @@ def _number(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _flag(value: Any) -> bool | None:
+    """Booléen lu dans une propriété personnalisée (vrai, faux, 0 ou 1) ; None pour un texte comme "false"."""
+    if isinstance(value, bool):
+        return value
+    return bool(value) if isinstance(value, (int, float)) and value in (0, 1) else None
+
+
+def visible(chain: Sequence[str], names: set[str] | None, hidden: set[str]) -> bool:
+    """Un objet est-il rendu ? `chain` : son nom puis ceux de ses parents. names=None : image de base, tout sauf `hidden` ;
+    sinon calque, seulement `names`. Le plus proche objet nommé (« : ») de la chaîne décide : un enfant nommé garde son
+    rôle (aspect de mur d'une porte secrète rangé sous sa porte fermée, trésor MJ rangé dans un coffre)."""
+    for name in chain:
+        if names is not None and name in names:
+            return True
+        if name in hidden:
+            return False
+        if ":" in name:
+            return names is None
+    return names is None
+
+
 def _hex(color: Sequence[float] | None) -> str | None:
     if color is None:
         return None
@@ -273,8 +294,7 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
                 walls.append(wall)
                 segments.append((prefix, ident, a, b))
         elif prefix == "light":
-            element = f"light:{ident}"
-            base_hidden.append(ob["name"])
+            element = f"light:{ident}"  # lumière de Blender ou objet vide : rien à rendre, le décor rangé dessous reste
             if fresh("lights", ident, element):
                 p = ob["props"]
                 bright, dim = _number(p.get("bright", DEFAULT_BRIGHT)), _number(p.get("dim", DEFAULT_DIM))
@@ -334,14 +354,18 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
         merged: dict[str, Any] = {}
         for st in ("wall", "open", "closed"):  # l'état « fermée » l'emporte
             merged |= states.get(st, {}).get("props", {})
-        secret = bool(merged.get("secret")) or "wall" in states  # l'état « mur » n'existe que pour une porte secrète
+        flags = {k: _flag(merged[k]) for k in ("secret", "locked") if k in merged}
+        for k, v in flags.items():
+            if v is None:
+                control("valeur_invalide", element, field=k)
+        secret = bool(flags.get("secret")) or "wall" in states  # l'état « mur » n'existe que pour une porte secrète
         ref = states.get("closed") or states.get("wall") or next(iter(states.values()))
         a, b = centerline(ref["corners"])
         c = seg_c(element, a, b)
         if c is None:
             continue
         door: dict[str, Any] = {"id": ident, "kind": "door", "c": c,
-                                "door": "locked" if merged.get("locked") else "closed"}
+                                "door": "locked" if flags.get("locked") else "closed"}
         if (h := top(ref)) is not None:
             door["height"] = h
         if secret:
@@ -567,21 +591,18 @@ class Stage:
         self.sun.rotation_euler = (math.radians(90 - elevation), 0.0, math.radians(-135))
 
     def show(self, names: set[str] | None, hidden: set[str]) -> None:
-        """names=None : toute la scène sauf `hidden` ; sinon seulement ces objets (calque), sans ceux de `hidden`.
-        Un enfant suit son plus proche parent nommé : un élément MJ rangé sous un coffre reste hors du calque du coffre."""
-        def shown(ob: Any) -> bool:
+        """Rend les objets choisis par `visible` (image de base, ou calque des objets `names`)."""
+        def chain(ob: Any) -> list[str]:
+            out = []
             while ob is not None:
-                if names is not None and ob.name in names:
-                    return True
-                if ob.name in hidden:
-                    return False
+                out.append(ob.name)
                 ob = ob.parent
-            return names is None
+            return out
 
         for ob in self.bpy.context.scene.objects:
             if ob.type in ("LIGHT", "CAMERA"):
                 continue
-            ob.hide_render = not shown(ob)
+            ob.hide_render = not visible(chain(ob), names, hidden)
 
     def render(self, path: str, fmt: str, transparent: bool, border: Sequence[float] | None = None) -> None:
         scene = self.bpy.context.scene

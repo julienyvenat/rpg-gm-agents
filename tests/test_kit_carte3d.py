@@ -179,7 +179,7 @@ def test_base_image_hides_doors_props_and_gm_elements_but_keeps_the_secret_door_
     data = kit.build(room(), GRID)
     hidden = set(data["base_hidden"])
     assert {"door:porte@closed", "door:porte@open", "door:secrete@closed", "door:secrete@open",
-            "prop:coffre@closed", "prop:coffre@open", "gm:piege", "gm:tresor", "light:torche"} == hidden
+            "prop:coffre@closed", "prop:coffre@open", "gm:piege", "gm:tresor"} == hidden
     layers = {(lay["element"], lay["state"]): lay for lay in data["layers"]}
     assert set(layers) == {("door:porte", "closed"), ("door:porte", "open"), ("door:secrete", "closed"),
                            ("door:secrete", "open"), ("prop:coffre", "closed"), ("prop:coffre", "open"),
@@ -296,6 +296,37 @@ def test_layers_out_of_map_duplicate_states_tiny_zones_and_unknown_prefixes():
     assert all(lay["bbox"][0] < lay["bbox"][2] and lay["bbox"][1] < lay["bbox"][3] for lay in data["layers"])
     assert "mj:tresor" in data["base_hidden"]  # préfixe mal tapé : caché par prudence
     assert codex_problems(data) == []
+
+
+def test_render_visibility_stops_at_the_nearest_named_object():
+    data = kit.build(room(), GRID)
+    hidden = set(data["base_hidden"])
+
+    def base(*chain):  # objet, puis ses parents
+        return kit.visible(list(chain), None, hidden)
+
+    # DC-18 : l'aspect de mur d'une porte secrète, rangé sous son état fermé (caché), reste sur l'image de base.
+    assert base("door:secrete@wall", "door:secrete@closed")
+    assert not base("door:secrete@closed") and not base("poignee", "door:porte@closed")
+    # DC-19 : un élément MJ reste caché, même rangé sous du décor ; sous un coffre, hors du calque du coffre.
+    assert not base("gm:piege", "dalles") and base("dalles")
+    assert not kit.visible(["gm:tresor", "prop:coffre@open"], {"prop:coffre@open"}, hidden)
+    assert kit.visible(["couvercle", "prop:coffre@open"], {"prop:coffre@open"}, hidden)
+    assert kit.visible(["gm:tresor", "prop:coffre@open"], {"gm:tresor"}, hidden)
+    assert not kit.visible(["dalles"], {"gm:tresor"}, hidden)
+    # Le décor rangé sous une lumière de jeu (support de torche) reste sur la base.
+    assert base("support", "light:torche")
+
+
+def test_door_flags_must_be_booleans():
+    obs = [ob for ob in room() if not ob["name"].startswith("door:porte")]
+    obs += [wall("door:porte@closed", 3, 1, 4, 1, locked="false", secret="non"), box("door:porte@open", 2.9, 1, 3.1, 2)]
+    data = kit.build(obs, GRID)
+    porte = next(w for w in data["walls"] if w["id"] == "porte")
+    assert porte["door"] == "closed" and "secret" not in porte
+    assert ("valeur_invalide", "door:porte") in codes(data)
+    ok = kit.build([wall("door:d@closed", 1, 1, 2, 1, locked=1), wall("door:d@open", 1, 1, 2, 1)], GRID)
+    assert ok["walls"][0]["door"] == "locked"
 
 
 def test_printed_report_lists_the_same_controls_as_the_manifest():
