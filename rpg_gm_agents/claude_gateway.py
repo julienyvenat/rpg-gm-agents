@@ -41,7 +41,7 @@ from starlette.responses import JSONResponse
 
 from rpg_gm_agents.claude_creator import (CREATOR_BY_NAME, CREATOR_TOOLS, INSTRUCTIONS as CREATOR_INSTRUCTIONS, PROMPT,
                                           CreatorError, CreatorProfile, HubCodexTokens, tool_result)
-from rpg_gm_agents import claude_consignes
+from rpg_gm_agents import claude_consignes, guide_cartes3d
 from rpg_gm_agents.claude_play import HANDLERS as PLAY, PlayContext, PlayRefused, ClaudeTable, refusal_payload
 from rpg_gm_agents.errors import ConfigError, GMError, UpstreamUnavailable
 from rpg_gm_agents.logging_utils import bind, log_event
@@ -584,8 +584,8 @@ class ClaudeGateway:
             if self._creator(ctx) is None:
                 raise CreatorError({"code": "not_found"})
             text = await self.creator.read(ctx.request.state.claude_token, uri, rid)
-            return types.ReadResourceResult(contents=[types.TextResourceContents(uri=uri, mime_type="text/markdown",
-                                                                                 text=text)])
+            mime = "text/x-python" if uri == guide_cartes3d.KIT_URI else "text/markdown"
+            return types.ReadResourceResult(contents=[types.TextResourceContents(uri=uri, mime_type=mime, text=text)])
         except (CreatorError, GMError) as exc:
             code = exc.error["code"] if isinstance(exc, CreatorError) else exc.code
             raise MCPError(-32002 if code == "not_found" else -32603, code) from None
