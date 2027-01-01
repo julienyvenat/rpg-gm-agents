@@ -51,6 +51,13 @@ action du créateur (PS-2, PS-4) ; code : `rpg_gm_agents/agents/prepared_media.p
 | `music` | son de banque (`generate_sound`) : source, licence et attribution gardées, `origin: sound_bank` | `GM_AGENTS_PREPARER_SOUND_PROVIDER` (`default`) |
 | `waiting_text` | aucune (texte en v1) | |
 
+**Carte 2D de secours** (Cartes 3D, lot 3 : DC-16) : avec `GM_AGENTS_PREPARER_MEDIA=on`, une scène qui a un lieu et au moins
+une rencontre, dont le lieu n'est placé sur aucune carte (`location_map` du matériau vide), reçoit une carte 2D de secours :
+dès que l'image `encounter/<slug>` (la carte de combat ci-dessus, aucune image de plus n'est demandée) est prête, l'agent
+appelle `store_fallback_map` du codex (scope `codex:prepare`). Le codex ne remplace jamais rien (`skipped` : lieu déjà
+sur une carte, id pris) ; une panne est journalisée et ne bloque pas la scène. Un paquet 3D de même id remplace ensuite
+cette carte. Sans `GM_AGENTS_PREPARER_MEDIA`, pas de carte de secours.
+
 ### Musique générée sur mesure (CDC « Musique générée en local », lot 3)
 
 La musique générée **complète** la bibliothèque libre sans la remplacer (MG-1). Contrat : `docs/music.md` du codex. La
