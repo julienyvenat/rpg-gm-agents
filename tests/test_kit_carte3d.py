@@ -318,12 +318,37 @@ def test_render_visibility_stops_at_the_nearest_named_object():
     assert base("support", "light:torche")
 
 
+def test_secrets_survive_odd_nesting_and_refused_doors():
+    goblin = [box("prop:gobelin@debout", 5, 4, 5.5, 4.5), box("prop:gobelin@mort", 5, 4, 5.5, 4.5)]
+    for ob in goblin:
+        ob["parents"] = ["gm:embuscade"]  # ennemi à états rangé sous un élément MJ
+    dup = wall("wall:secrete", 1, 2, 1, 3)  # même id que la porte secrète : la porte est refusée (id_double)
+    obs = room()
+    obs.insert(1, dup)
+    data = kit.build(obs + goblin + [box("gm:embuscade", 5, 4, 5.5, 4.5)], GRID)
+    assert {lay["visibility"] for lay in data["layers"] if lay["element"] == "prop:gobelin"} == {"gm"}
+    assert ("id_double", "door:secrete") in codes(data)
+    # L'aspect de mur reste sur l'image de base : un mur le double dans les données, sinon la vue passerait à travers.
+    kept = [w for w in data["walls"] if w["kind"] == "wall" and w["c"] == [0.875, 0.5, 0.875, 0.333333]]
+    assert len(kept) == 1 and kept[0]["id"] != "secrete"
+    assert codex_problems(data) == []
+
+
+def test_secret_flag_written_as_text_stays_secret():
+    obs = [ob for ob in room() if not ob["name"].startswith("door:secrete")]
+    obs += [wall("door:s@closed", 7, 3, 7, 4, secret="true"), box("door:s@open", 6, 2.9, 7, 3.1)]
+    data = kit.build(obs, GRID)
+    s = next(w for w in data["walls"] if w["id"] == "s")
+    assert s.get("secret") is True
+    assert ("valeur_invalide", "door:s") in codes(data) and ("porte_secrete_sans_mur", "door:s") in codes(data)
+
+
 def test_door_flags_must_be_booleans():
     obs = [ob for ob in room() if not ob["name"].startswith("door:porte")]
     obs += [wall("door:porte@closed", 3, 1, 4, 1, locked="false", secret="non"), box("door:porte@open", 2.9, 1, 3.1, 2)]
     data = kit.build(obs, GRID)
     porte = next(w for w in data["walls"] if w["id"] == "porte")
-    assert porte["door"] == "closed" and "secret" not in porte
+    assert porte["door"] == "closed" and porte["secret"] is True  # drapeau illisible : secret par prudence
     assert ("valeur_invalide", "door:porte") in codes(data)
     ok = kit.build([wall("door:d@closed", 1, 1, 2, 1, locked=1), wall("door:d@open", 1, 1, 2, 1)], GRID)
     assert ok["walls"][0]["door"] == "locked"

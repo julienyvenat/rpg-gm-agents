@@ -192,7 +192,7 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
 
     Un objet : {"name", "corners" (8 coins du monde), "verts" (sommets x, y du monde), "props" (propriétés
     personnalisées), "color" (couleur d'une lumière Blender ou None), "location" (x, y, z), "top_area" (aire vue du
-    dessus des faces tournées vers le haut, ou None)}. Rien de ce que rpg-codex refuserait n'en sort : l'élément est
+    dessus des faces tournées vers le haut, ou None), "parents" (noms des parents, du plus proche au plus lointain)}. Rien de ce que rpg-codex refuserait n'en sort : l'élément est
     retiré et signalé.
     Retourne {"walls", "lights", "elevation_zones", "difficult_terrain", "layers", "base_hidden", "controls"}.
     """
@@ -350,6 +350,17 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
         element = f"door:{ident}"
         base_hidden += [ob["name"] for st, ob in states.items() if st != "wall"]
         if not fresh("walls", ident, element):
+            if "wall" in states:  # porte refusée : son aspect de mur reste sur la base, un mur le double pour la vue
+                a, b = centerline(states["wall"]["corners"])
+                c = seg_c(element, a, b)
+                n = 1
+                while f"mur-secret-{n}" in seen["walls"]:
+                    n += 1
+                if c is not None:
+                    seen["walls"].add(f"mur-secret-{n}")
+                    walls.append({"id": f"mur-secret-{n}", "kind": "wall", "c": c} | (
+                        {"height": h} if (h := top(states["wall"])) is not None else {}))
+                    segments.append(("wall", f"mur-secret-{n}", a, b))
             continue
         merged: dict[str, Any] = {}
         for st in ("wall", "open", "closed"):  # l'état « fermée » l'emporte
@@ -358,7 +369,8 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
         for k, v in flags.items():
             if v is None:
                 control("valeur_invalide", element, field=k)
-        secret = bool(flags.get("secret")) or "wall" in states  # l'état « mur » n'existe que pour une porte secrète
+        # L'état « mur » n'existe que pour une porte secrète ; un drapeau secret mal écrit compte comme secret.
+        secret = "wall" in states or "secret" in flags and flags["secret"] is not False
         ref = states.get("closed") or states.get("wall") or next(iter(states.values()))
         a, b = centerline(ref["corners"])
         c = seg_c(element, a, b)
@@ -397,7 +409,8 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
         initial = next((str(ob["props"]["state"]) for ob in states.values() if ob["props"].get("state") in states),
                        sorted(states)[0])
         for st, ob in sorted(states.items()):
-            add_layer(element, "prop", ident, st, ob, initial=st == initial)
+            under_gm = any(name.startswith("gm:") for name in ob.get("parents", ()))  # ennemi à états rangé sous gm:
+            add_layer(element, "prop", ident, st, ob, initial=st == initial, visibility="gm" if under_gm else "all")
 
     if not walls:
         control("aucun_mur")
@@ -537,7 +550,11 @@ def collect(bpy: Any) -> list[dict[str, Any]]:
             normal = mw.to_3x3().inverted_safe().transposed()
             top_area = sum(polygon_area([(mw @ ob.data.vertices[i].co)[:2] for i in poly.vertices])
                            for poly in ob.data.polygons if (normal @ poly.normal).z > 0.1)
-        out.append({"name": ob.name, "corners": corners, "verts": verts, "props": props, "color": color,
+        parents, up = [], ob.parent
+        while up is not None:
+            parents.append(up.name)
+            up = up.parent
+        out.append({"name": ob.name, "parents": parents, "corners": corners, "verts": verts, "props": props, "color": color,
                     "location": tuple(mw.translation), "top_area": top_area})
     return out
 

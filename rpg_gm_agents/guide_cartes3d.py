@@ -45,7 +45,8 @@ les cartes restent en 2D (images générées, imports, murs détectés ou dessin
 ## 3. Nommer les objets
 Le kit ne lit que les noms. Tout objet sans « : » dans son nom est du décor fixe, rendu sur l'image de base. Un enfant
 sans nom suit son parent : un coffre de plusieurs pièces se range sous un seul objet nommé. Un enfant nommé (un trésor
-`gm:` rangé dans un coffre) garde son propre rôle. Un objet au préfixe inconnu n'est jamais rendu sur l'image de base.
+`gm:` rangé dans un coffre) garde son propre rôle. Un objet au préfixe inconnu n'est jamais rendu sur l'image de base. « Ranger » veut dire la parenté de Blender
+(Parent), pas une contrainte *Child Of*. Un élément `prop:` rangé sous un `gm:` (ennemi à états) est réservé au MJ.
 
 | Nom | Sens | Propriétés personnalisées |
 |---|---|---|
@@ -80,6 +81,8 @@ lumières au rendu : n'en ajoutez pas pour éclairer la carte. Il rend une image
 - Une porte secrète ou une pièce cachée a un état `@wall` **rendu comme un mur ordinaire** : c'est lui qui est sur
   l'image de base. Sa version découverte (`@closed`, `@open`) est un calque envoyé aux joueurs après la découverte.
 - Pièges, trésors et ennemis sont des objets `gm:` : jamais dans le décor fixe.
+- Seule la porte est cachée : l'intérieur d'une pièce cachée reste sur l'image de base, c'est le brouillard de la
+  table qui le masque aux joueurs.
 - Le fichier de la scène n'est remis qu'au MJ et au créateur.
 
 ## 7. Rendu de contrôle, à chaque étape
@@ -146,7 +149,8 @@ drawn walls): nothing changes.
 ## 3. Naming objects
 The kit only reads names. Any object without ":" in its name is fixed scenery, rendered on the base image. An unnamed
 child follows its parent: a chest made of several parts goes under one named object. A named child (a `gm:` treasure
-inside a chest) keeps its own role. An object with an unknown prefix is never rendered on the base image.
+inside a chest) keeps its own role. An object with an unknown prefix is never rendered on the base image. "Under" means Blender parenting (Parent), not
+a *Child Of* constraint. A `prop:` element under a `gm:` one (enemy with states) is GM-only.
 
 | Name | Meaning | Custom properties |
 |---|---|---|
@@ -180,6 +184,8 @@ off for rendering: do not add lights to light the map. It renders one full image
 - A secret door or hidden room has a `@wall` state **rendered as a plain wall**: that is what the base image shows.
   Its discovered version (`@closed`, `@open`) is a layer sent to players after discovery.
 - Traps, treasure and enemies are `gm:` objects: never part of the fixed scenery.
+- Only the door is hidden: the inside of a hidden room stays on the base image, the table's fog hides it from
+  players.
 - The scene file is only given to the GM and the creator.
 
 ## 7. Control render, at each step
