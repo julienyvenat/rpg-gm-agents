@@ -423,9 +423,9 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 # Éclairage fixe du kit (DC-6) : soleil haut venu du nord-ouest (ombres courtes vers le bas à droite), ciel d'ambiance.
 LIGHTING: dict[str, dict[str, Any]] = {
-    "jour": {"sun": (3.0, (1.0, 0.98, 0.94), 72), "sky": ((0.60, 0.65, 0.72), 0.6)},
-    "crepuscule": {"sun": (1.8, (1.0, 0.62, 0.38), 45), "sky": ((0.45, 0.36, 0.46), 0.35)},
-    "nuit": {"sun": (0.6, (0.55, 0.65, 1.0), 65), "sky": ((0.10, 0.12, 0.22), 0.3)},
+    "jour": {"sun": (3.0, (1.0, 0.98, 0.94), 75), "sky": ((0.60, 0.65, 0.72), 0.6)},
+    "crepuscule": {"sun": (1.8, (1.0, 0.62, 0.38), 62), "sky": ((0.45, 0.36, 0.46), 0.35)},
+    "nuit": {"sun": (0.6, (0.55, 0.65, 1.0), 70), "sky": ((0.10, 0.12, 0.22), 0.3)},
     "souterrain": {"sun": None, "sky": ((0.36, 0.31, 0.26), 0.3)},
 }
 OVERLAY = {"wall": (0.9, 0.1, 0.1), "window": (0.2, 0.5, 1.0), "door": (0.1, 0.8, 0.2), "secret": (0.9, 0.2, 0.9)}
