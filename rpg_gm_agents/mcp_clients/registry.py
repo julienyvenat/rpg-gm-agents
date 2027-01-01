@@ -578,6 +578,13 @@ CATALOG: tuple[ToolDef, ...] = (
     ToolDef("delete_map", "codex", "codex:write", "Delete a map and its placements.",
             _obj({"map_id": _S, "expected_revision": _REV, **_CONV}, ["map_id", "expected_revision"]), (CREATOR,),
             _CREATOR_INJECT, user_token=True),
+    # CDC « Décors et cartes de combat en 3D », lot 1 (YVE-557) : adresse d'envoi à usage unique du zip de la carte, que le
+    # membre envoie lui-même au codex (jamais par cette passerelle, bornée à 256 Kio par requête), puis son résultat.
+    ToolDef("request_map_3d_upload", "codex", "codex:write", "One-time upload address for a 3D map package.",
+            _obj({"options": _OBJ, "lang": _LANG, **_CONV}), (CREATOR,), _CREATOR_INJECT, user_token=True),
+    ToolDef("get_map_3d_upload", "codex", "codex:read", "Result of a 3D map package upload.",
+            _obj({"upload_id": {"type": "string", "pattern": "^[0-9a-f]{24}$"}}, ["upload_id"]), (CREATOR,),
+            _CREATOR_INJECT, user_token=True),
     # Lots 3 à 5 : bilan et manques calculés par le codex (le même que dans le Studio), liste de tâches, modifications
     # en attente (avant / après) et annulation des écritures d'une conversation.
     ToolDef("get_universe_dashboard", "codex", "codex:read", "Universe dashboard: estimated play time, complexity, level, gaps.",

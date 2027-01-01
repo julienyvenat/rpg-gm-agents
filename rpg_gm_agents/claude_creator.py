@@ -40,6 +40,10 @@ CONV = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$",
 TEXT = {"type": "object", "description": "Texte localisé {\"fr\": …, \"en\": …} (null pour une langue absente)."}
 _S = {"type": "string", "minLength": 1, "maxLength": 200}
 _REV = {"type": "integer", "minimum": 1, "description": "Révision lue juste avant (version par élément)."}
+UPLOAD_ID = {"type": "string", "pattern": "^[0-9a-f]{24}$", "description": "upload_id rendu par creator_import_map_3d."}
+# Adresse d'envoi d'une carte 3D rendue par le codex : rien d'autre que son origine et le secret d'usage unique, pour qu'une
+# réponse inattendue ne devienne jamais une commande à lancer chez le membre.
+SEND_URL = re.compile(r"https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/api/v1/map-uploads/[A-Za-z0-9_-]{43}\Z")
 MAX_TOKEN_BYTES = 32768
 MAX_CACHE = 1024
 TOKEN_MARGIN_S = 30  # un jeton du codex n'est plus servi s'il expire dans moins de 30 s
@@ -133,7 +137,18 @@ CREATOR_TOOLS: tuple[CreatorTool, ...] = (
                 "construction (échelle, nommage des murs, portes, lumières et éléments, principes de carte, rendu de "
                 "contrôle, format du paquet) et kit d'export (script Blender à enregistrer tel quel, avec sa version et "
                 "son sha256). Sans Blender, les cartes restent en 2D.", {}, universe=False),
-    CreatorTool("creator_list_universes", WHO + " Lister les univers où le membre crée : les siens (role creator) et ceux "
+    CreatorTool("creator_import_map_3d", WHO + " Envoyer à l'univers le paquet d'une carte 3D exporté par le kit, sans "
+                "jamais le lire ni le passer en base64 : rend upload_url (valable une fois, 10 min) et command, la commande "
+                "curl à lancer dans le dossier du zip (<slug>.zip : le nom du fichier du paquet) ; la réponse de curl est "
+                "la carte ou le refus. options : expected_revision pour remplacer une carte existante, visibility (gm par "
+                "défaut), level, places. Lire ensuite le résultat avec creator_get_map_3d_import (upload_id).",
+                {"options": {"type": "object"}, "conversation_id": CONV}, (), "request_map_3d_upload", lang=True),
+    CreatorTool("creator_get_map_3d_import", WHO + " Résultat d'un envoi de carte 3D (upload_id de "
+                "creator_import_map_3d) : state waiting (rien reçu), receiving, expired (demander une nouvelle adresse), "
+                "done (map, avec le rapport de contrôle dans map.scene3d.report) ou refused (error : code, dont "
+                "map_package_invalid, et chaque manque dans details, à corriger dans Blender avant de réexporter).",
+                {"upload_id": UPLOAD_ID}, ("upload_id",), "get_map_3d_upload"),
+    CreatorTool("creator_list_universes", WHO +" Lister les univers où le membre crée : les siens (role creator) et ceux "
                 "dont il est co-créateur invité (role co_creator). Aucun autre univers n'est accessible en écriture.",
                 {}, (), "list_my_universes", universe=False, lang=True),
     CreatorTool("creator_list_rule_systems", WHO + " Lister les systèmes de règles disponibles sur la plateforme "
@@ -264,6 +279,16 @@ class CreatorError(Exception):
         self.error = error
 
 
+def send_command(upload: dict[str, Any]) -> dict[str, Any]:
+    """Adresse d'envoi du codex (YVE-557) et commande curl qui y envoie le zip : le paquet va du poste du membre au codex
+    sans passer par l'IA ni par cette passerelle. Une adresse d'une autre forme est refusée, jamais recopiée."""
+    url = upload.get("upload_url")
+    if not isinstance(url, str) or not SEND_URL.match(url):
+        raise CreatorError({"code": "upstream_error"})
+    return upload | {"command": "curl --fail-with-body -X PUT -H 'Content-Type: application/zip' "
+                                f"--data-binary @<slug>.zip {url}"}
+
+
 class CreatorProfile:
     def __init__(self, registry, codex_tokens):
         self.registry, self.codex_tokens = registry, codex_tokens
@@ -324,6 +349,8 @@ class CreatorProfile:
             arguments["lang"] = lang
         data = await self._call(claude_token, tool.registry_tool, universe_id if tool.universe else None,
                                 arguments, lang, rid)
+        if tool.name == "creator_import_map_3d":
+            data = send_command(data)
         payload = json.loads(compact_result(ToolResult(True, data)))
         return tool_result(payload if isinstance(payload, dict) else {"result": payload})
 
