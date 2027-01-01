@@ -7,7 +7,9 @@
   le codex n'y autorise que le créateur de l'univers et ses co-créateurs invités (UC-4), et rien hors de l'univers ;
 - les erreurs d'écriture gardent leurs `details` (chemin, problème) pour que l'IA corrige et réessaie ;
 - le guide de création (lot 2, `creator_guide`) est servi comme ressource MCP et par `creator_get_guide`, avec
-  l'avancement de l'univers calculé sans IA.
+  l'avancement de l'univers calculé sans IA ;
+- le guide de construction des cartes 3D et le kit d'export Blender (CDC « Décors et cartes de combat en 3D », lot 0,
+  `guide_cartes3d`) sont servis comme ressources MCP et par `creator_get_map_3d_kit`.
 """
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ from typing import Any, Callable, Mapping
 import httpx
 from mcp import types
 
-from rpg_gm_agents import creator_guide
+from rpg_gm_agents import creator_guide, guide_cartes3d
 from rpg_gm_agents.errors import Unauthorized, UpstreamUnavailable
 from rpg_gm_agents.mcp_clients.backend import ToolResult
 from rpg_gm_agents.mcp_clients.registry import CREATOR, CallContext, compact_result
@@ -127,6 +129,10 @@ CREATOR_TOOLS: tuple[CreatorTool, ...] = (
                 "et étape suivante, calculés par la plateforme. focus : une étape à traiter en premier. À lire avant de créer.",
                 {"universe_id": UNIVERSE_ID, "focus": {"type": "string", "enum": [s.id for s in creator_guide.STEPS]}},
                 universe=False),
+    CreatorTool("creator_get_map_3d_kit", WHO + " Cartes de combat en 3D, pour un créateur qui a Blender : guide de "
+                "construction (échelle, nommage des murs, portes, lumières et éléments, principes de carte, rendu de "
+                "contrôle, format du paquet) et kit d'export (script Blender à enregistrer tel quel, avec sa version et "
+                "son sha256). Sans Blender, les cartes restent en 2D.", {}, universe=False),
     CreatorTool("creator_list_universes", WHO + " Lister les univers où le membre crée : les siens (role creator) et ceux "
                 "dont il est co-créateur invité (role co_creator). Aucun autre univers n'est accessible en écriture.",
                 {}, (), "list_my_universes", universe=False, lang=True),
@@ -304,6 +310,11 @@ class CreatorProfile:
         if lang not in ("fr", "en") or (tool.universe or universe_id is not None) and (
                 not isinstance(universe_id, str) or not UNIVERSE.match(universe_id)):
             raise CreatorError({"code": "validation_error"})
+        if tool.name == "creator_get_map_3d_kit":
+            if arguments or universe_id is not None:
+                raise CreatorError({"code": "validation_error"})
+            return tool_result({"guide": guide_cartes3d.render(lang),
+                                "kit": guide_cartes3d.kit_info() | {"script": guide_cartes3d.kit_source()}})
         if tool.registry_tool is None:  # creator_get_guide
             focus = arguments.pop("focus", None)
             if arguments or focus is not None and focus not in creator_guide.BY_ID:
@@ -324,7 +335,15 @@ class CreatorProfile:
                                uri=f"{creator_guide.GUIDE_URI}/{lang}", mime_type="text/markdown",
                                description="Guide de création d'univers, étape par étape (le même pour tous)."
                                if lang == "fr" else "Step-by-step universe creation guide (the same for everyone).")
-                for lang in creator_guide.LANGS]
+                for lang in creator_guide.LANGS] + [
+            types.Resource(name=f"guide-cartes-3d-{lang}", title=guide_cartes3d.TITLE[lang],
+                           uri=f"{guide_cartes3d.GUIDE_URI}/{lang}", mime_type="text/markdown",
+                           description="Construire une carte de combat en 3D avec Blender et l'exporter avec le kit."
+                           if lang == "fr" else "Build a 3D battle map with Blender and export it with the kit.")
+            for lang in guide_cartes3d.LANGS] + [
+            types.Resource(name="kit-cartes-3d", title="Kit d'export des cartes 3D (Blender)",
+                           uri=guide_cartes3d.KIT_URI, mime_type="text/x-python",
+                           description=f"Script Blender {guide_cartes3d.KIT_FILENAME}, à enregistrer tel quel.")]
 
     @staticmethod
     def templates() -> list[types.ResourceTemplate]:
@@ -334,6 +353,9 @@ class CreatorProfile:
                                        description="Le guide avec l'avancement de cet univers et l'étape suivante.")]
 
     async def read(self, claude_token: str, uri: str, rid: str) -> str:
+        static = guide_cartes3d.read(uri)
+        if static is not None:
+            return static[0]
         rest = uri.removeprefix(creator_guide.GUIDE_URI + "/") if uri.startswith(creator_guide.GUIDE_URI + "/") else None
         parts = rest.split("/") if rest else []
         if len(parts) == 1 and parts[0] in creator_guide.LANGS:

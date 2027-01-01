@@ -36,7 +36,7 @@ MAX_ROUNDS = 16  # appels de modèle par message du créateur ; au-delà, l'IA s
 DEADLINE_S = 240.0  # sous les 300 s d'attente du codex : le créateur voit toujours ce qui a été écrit
 READS = ("creator_get_", "creator_list_")
 # Sans liste des univers : l'assistant travaille dans l'univers ouvert dans le Studio, et nulle part ailleurs.
-TOOLS = tuple(t for t in CREATOR_TOOLS if t.name != "creator_list_universes")
+TOOLS = tuple(t for t in CREATOR_TOOLS if t.name not in ("creator_list_universes", "creator_get_map_3d_kit"))  # pas de Blender dans le Studio
 
 
 class ChatMessage(BaseModel):

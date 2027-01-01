@@ -8,7 +8,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from rpg_gm_agents import creator_guide
+import hashlib
+from pathlib import Path
+
+from rpg_gm_agents import creator_guide, guide_cartes3d, kit_carte3d
 from rpg_gm_agents.api.app import create_app
 from rpg_gm_agents.claude_creator import CREATOR_TOOLS, HubCodexTokens, StaticCodexTokens
 from rpg_gm_agents.claude_gateway import ClaudeGateway, StaticIntrospector
@@ -170,7 +173,9 @@ def test_creator_profile_lists_its_tools_guide_resources_and_prompt_only_when_op
                                             edition_id="dnd5e-srd-5.2.1")
     assert failed and body["error"]["code"] == "not_found" and not codex.calls and not tokens.calls
     resources = Rpc(client, CELIA).post("resources/list").json()["result"]["resources"]
-    assert {r["uri"] for r in resources} == {creator_guide.GUIDE_URI + "/fr", creator_guide.GUIDE_URI + "/en"}
+    assert {r["uri"] for r in resources} == {creator_guide.GUIDE_URI + "/fr", creator_guide.GUIDE_URI + "/en",
+                                             guide_cartes3d.GUIDE_URI + "/fr", guide_cartes3d.GUIDE_URI + "/en",
+                                             guide_cartes3d.KIT_URI}
     templates = Rpc(client, CELIA).post("resources/templates/list").json()["result"]["resourceTemplates"]
     assert templates[0]["uriTemplate"] == creator_guide.GUIDE_URI + "/{lang}/universe/{slug}"
     assert Rpc(client, CLOSED).post("resources/list").json()["result"]["resources"] == []
@@ -185,6 +190,36 @@ def test_creator_profile_lists_its_tools_guide_resources_and_prompt_only_when_op
     assert [p["name"] for p in prompts] == ["creer-un-univers"]
     prompt = Rpc(client, CELIA).post("prompts/get", {"name": "creer-un-univers", "arguments": {}}).json()["result"]
     assert "creator_get_guide" in prompt["messages"][0]["content"]["text"]
+
+
+def test_map_3d_guide_and_kit_are_served_to_creators_only(setup):
+    """CDC « Décors et cartes de combat en 3D », lot 0 (DC-8, DC-9) : guide FR et EN, kit servi tel quel."""
+    client, codex, tokens, table, _ = setup
+    kit_file = Path(kit_carte3d.__file__).read_text(encoding="utf-8")
+    celia = Rpc(client, CELIA)
+    kit = celia.post("resources/read", {"uri": guide_cartes3d.KIT_URI}).json()["result"]["contents"][0]
+    assert kit["mimeType"] == "text/x-python" and kit["text"] == kit_file
+    for lang, words in (("fr", ("Nommer les objets", "door:<id>@wall", "Principes de carte", "Rendu de contrôle",
+                                "--distance", "zones.default_cell_feet", "carte.json")),
+                        ("en", ("Naming objects", "door:<id>@wall", "Map principles", "Control render",
+                                "--distance", "zones.default_cell_feet", "carte.json"))):
+        guide = celia.post("resources/read", {"uri": f"{guide_cartes3d.GUIDE_URI}/{lang}"}).json()["result"]["contents"][0]
+        assert guide["mimeType"] == "text/markdown"
+        assert all(w in guide["text"] for w in words) and guide_cartes3d.KIT_URI in guide["text"]
+        assert "{" not in guide["text"]  # aucun champ de modèle oublié
+    body = ok(celia.call("creator_get_map_3d_kit", lang="en"))
+    assert body["guide"].startswith("# 3D map building guide")
+    assert body["kit"] == {"uri": guide_cartes3d.KIT_URI, "filename": "export_carte3d.py",
+                           "version": kit_carte3d.KIT_VERSION, "script": kit_file,
+                           "sha256": hashlib.sha256(kit_file.encode()).hexdigest()}
+    assert not codex.calls and not tokens.calls  # rien d'amont : contenu statique
+    failed, err = celia.call("creator_get_map_3d_kit", universe_id="universe/x")
+    assert failed and err["error"]["code"] == "validation_error"
+    # Profil fermé : ni ressource ni outil.
+    closed = Rpc(client, CLOSED).post("resources/read", {"uri": guide_cartes3d.KIT_URI}).json()
+    assert "error" in closed
+    failed, err = Rpc(client, CLOSED).call("creator_get_map_3d_kit")
+    assert failed and err["error"]["code"] == "not_found"
 
 
 def test_guided_creation_end_to_end_with_a_test_mcp_client(setup):

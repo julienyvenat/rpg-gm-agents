@@ -36,6 +36,7 @@ unique `/claude/mcp` (`claude_gateway.py`). Ce profil n'ajoute aucune variable d
 | `creator_get_universe_tasks`, `creator_launch_universe_tasks` | liste de tâches de l'univers (lot 4) |
 | `creator_request_random_tables` | proposition des tables aléatoires de l'univers par l'architecte (CDC Tables aléatoires, lot 1) : tâche `random_tables` |
 | `creator_list_pending_changes`, `creator_list_conversation_writes`, `creator_undo_conversation_writes` | avant / après en attente du créateur, annulation des écritures d'une conversation (lot 5) |
+| `creator_get_map_3d_kit` | guide de construction des cartes 3D et kit d'export Blender (CDC Décors et cartes de combat en 3D, lot 0) ; absent de l'IA du Studio |
 
 - Les écritures vont **directement** dans le codex, sans confirmation. Ce sont les outils du lot 0
   du codex : mêmes validations que le Studio, un élément par appel, `expected_revision`, et la
@@ -97,12 +98,39 @@ unique `/claude/mcp` (`claude_gateway.py`). Ce profil n'ajoute aucune variable d
 - **Erreurs.** Clé ou modèle refusés par le fournisseur : 422 `member_key_rejected`. Fournisseur
   saturé (quota, crédit) : 503 `llm_rate_limited` ; en panne : 503. Codex injoignable : 503.
 
+## Cartes 3D : guide de construction et kit d'export
+
+CDC « Décors et cartes de combat en 3D », lot 0 (DC-8 à DC-13). Code : `rpg_gm_agents/guide_cartes3d.py`
+(guide FR et EN) et `rpg_gm_agents/kit_carte3d.py` (le kit, servi tel quel). Contrat du paquet produit par le kit :
+rpg-platform `docs/paquet-carte-3d.md`.
+
+- **Ressources.** `rpg://guide/cartes-3d/fr` et `/en` (markdown) ; `rpg://kit/cartes-3d/export_carte3d.py`
+  (`text/x-python`), le fichier du dépôt à l'octet près. L'outil `creator_get_map_3d_kit` rend le guide et le kit,
+  avec sa version et son sha256, pour les clients qui ne lisent pas les ressources. Contenu statique : aucun appel au
+  codex ni au hub.
+- **Le kit** tourne dans le Blender du créateur (Blender 5.3 vérifié, module `bpy` accepté) : rendu Cycles, caméra
+  orthographique du dessus calée sur la grille, soleil et ciel fixes par ambiance (jour, crépuscule, nuit,
+  souterrain), lumières du créateur coupées. Il lit les noms des objets (`wall:`, `window:`, `door:<id>@<état>`,
+  `light:`, `elev:`, `difficult:`, `prop:<id>@<état>`, `gm:`) et écrit `carte.json`, les ambiances, un calque par état
+  d'élément mobile et par ambiance, la scène `.blend` et le rendu de contrôle. La distance d'une case vient du module
+  de règles (`--distance`, `--unite`). Aucun secret, aucun accès réseau.
+- **Secrets (DC-18, DC-19).** L'image de base ne montre ni porte, ni élément mobile, ni élément `gm:` ; une porte
+  secrète y figure par son état `@wall`, rendu comme un mur. Le rendu de contrôle montre tout : il est réservé au MJ.
+- **Contrôles (DC-13, DC-14)** signalés dans `carte.json` et affichés, sans bloquer : `mur_ouvert`,
+  `porte_non_alignee`, `etat_manquant`, `porte_secrete_sans_mur`, `hors_carte`, `zone_non_convexe`, noms et données
+  invalides, `droits_non_declares`. Un élément que rpg-codex refuserait est retiré de `carte.json` et signalé.
+
 ## Tests
 
 - `tests/test_claude_creator.py` : profils, guide et ressources, création guidée par un client MCP
   de test, droits, révocation, cache des jetons.
 - `tests/test_studio_assistant.py` : IA intégrée au Studio (clé du membre, même guide et mêmes
   outils, univers et conversation imposés, droits, jetons refusés, erreurs de clé sans la clé).
+- `tests/test_kit_carte3d.py` : kit sans Blender (noms, géométrie, échelle du module, contrôles, manifeste) ; essai
+  sur une salle simple construite par script dans Blender (`tests/kit_carte3d_salle.py`), joué quand
+  `RPG_BLENDER_PYTHON` désigne un Python avec le module `bpy` (absent de la CI) : murs, portes et lumières égaux à la
+  scène, paquet confronté au modèle de rpg-codex et au contrat, sha256 des fichiers, porte secrète rendue comme le mur,
+  ni piège ni coffre sur l'image de base.
 - `tests/test_creator_real.py` : même parcours contre les vrais hub, codex et rules (voir
   [integration.md](integration.md)). Couvre la création guidée, l'écriture refusée hors des
   univers du membre, le co-créateur invité puis retiré, et le jeton révoqué.
