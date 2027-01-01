@@ -70,6 +70,8 @@ def main(argv: list[str] | None = None) -> int:
         except GMError as exc:  # configuration invalide : message net, code de sortie 2, pas de traceback
             print(f"rpg-gm-agents: {exc.message} ({exc.reason})", file=sys.stderr)
             return 2
+        from rpg_gm_agents.services import recover_interrupted
+        recover_interrupted(app.state.services)  # seul le service principal reprend ses tours et générations interrompus
         from rpg_gm_agents.logging_utils import LOG_CONFIG
         # journal applicatif JSON : pas de log d'accès brut, journaux uvicorn au même format (messages fixes)
         uvicorn.run(app, host=args.host, port=args.port, log_config=LOG_CONFIG, access_log=False)
