@@ -1,5 +1,7 @@
 """CDC « Décors et cartes de combat en 3D », lot 3 (DC-16) : une scène à rencontre dont le lieu n'est sur aucune carte
 reçoit une carte 2D de secours, écrite par la préparation avec l'image de combat de la rencontre (codex et media simulés)."""
+from dataclasses import replace
+
 from rpg_gm_agents.mcp_clients.backend import ToolResult
 
 from .test_preparer import U, FakeCodex, entity
@@ -83,3 +85,28 @@ def test_a_refused_call_does_not_block_the_scene():
     codex = Refusing()
     play(codex)
     assert len(codex.calls) == 1 and "scene/dock" not in codex.pending()
+
+
+def test_an_image_of_an_encounter_removed_from_the_scene_is_not_used():
+    class Stale(MapCodex):
+        def material(self, owner_id):
+            result = super().material(owner_id)
+            if owner_id != U:  # image prête d'une rencontre retirée de la scène ; celle de la rencontre présente n'est pas prête
+                result["elements"] = [*result["elements"], {"kind": "image", "key": "encounter/removed", "status": "ready",
+                                                            "media": {"assets": ["media:asset/removed"]}}]
+            return result
+    codex = Stale()
+    svc, _ = services(codex, FakeMedia())
+    run(svc, owners=[(U, "scene/dock")])
+    assert codex.calls == []
+
+
+def test_without_preparation_media_no_fallback_map_is_requested():
+    codex = MapCodex()
+    media = FakeMedia()
+    svc, _ = services(codex, media)
+    run(svc, owners=[(U, "scene/dock")])
+    media.finish()
+    svc.settings = replace(svc.settings, preparer_media=False)
+    run(svc, owners=[(U, "scene/dock")])
+    assert codex.calls == []

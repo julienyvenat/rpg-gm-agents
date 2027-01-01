@@ -145,7 +145,8 @@ class PreparationService:
             return
         merged = {(e["kind"], e["key"]): e for e in material.get("elements") or []}
         merged.update({(e["kind"], e["key"]): e for e in elements})
-        image = next((e for (kind, key), e in sorted(merged.items()) if kind == "image" and key.startswith("encounter/")
+        present = {e["id"] for e in material["encounters"]}  # l'image d'une rencontre retirée de la scène ne sert pas
+        image = next((e for (kind, key), e in sorted(merged.items()) if kind == "image" and key in present
                       and e.get("status") == "ready" and (e.get("media") or {}).get("assets")), None)
         if image is None:
             return
