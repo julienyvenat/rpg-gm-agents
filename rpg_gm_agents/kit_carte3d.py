@@ -223,6 +223,18 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
         z = round(min(max(c[2] for c in ob["corners"]), 1000.0), 3)
         return z if z > 0 else None
 
+    def add_layer(element: str, kind: str, ident: str, state: str | None, ob: dict[str, Any], *, visibility: str = "all",
+                  secret: bool = False, initial: bool = True) -> None:
+        """Calque d'un état ; retiré (signalé) si son emprise dans la carte est vide : Blender ne saurait pas le rendre."""
+        inside(element, ob["corners"])
+        bbox = _bbox(grid, ob["corners"])
+        if bbox[0] >= bbox[2] or bbox[1] >= bbox[3]:
+            if not any(x["code"] == "hors_carte" and x["element"] == element for x in controls):
+                control("valeur_invalide", element, field="bbox")
+            return
+        layers.append({"element": element, "kind": kind, "id": ident, "state": state, "visibility": visibility,
+                       "secret": secret, "initial": initial, "object": ob["name"], "bbox": bbox})
+
     def at(p: Point) -> list[float]:  # position en cases, origine en haut à gauche comme l'image
         return [round(p[0] / grid.cell_m, 2), round((grid.height_m - p[1]) / grid.cell_m, 2)]
 
@@ -233,6 +245,12 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
         prefix, ident, state = parsed
         if prefix not in PREFIXES:
             control("nom_inconnu", ob["name"])
+            base_hidden.append(ob["name"])  # préfixe mal tapé (« mj: ») : peut-être un secret, jamais sur la base
+            continue
+        if prefix in ("door", "prop") and (state or ("closed" if prefix == "door" else "default")) in (
+                doors if prefix == "door" else props).get(ident, {}):
+            control("id_double", ob["name"])  # `door:d1` est déjà `door:d1@closed`, `prop:x` est `prop:x@default`
+            base_hidden.append(ob["name"])
             continue
         if prefix == "door":
             doors.setdefault(ident, {})[state or "closed"] = ob
@@ -277,9 +295,7 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
             if prefix == "gm":
                 base_hidden.append(ob["name"])
                 if fresh("gm", ident, element):
-                    layers.append({"element": element, "kind": "gm", "id": ident, "state": None, "visibility": "gm",
-                                   "secret": False, "initial": True, "object": ob["name"],
-                                   "bbox": _bbox(grid, ob["corners"])})
+                    add_layer(element, "gm", ident, None, ob, visibility="gm")
                 continue
             group = "elevation" if prefix == "elev" else "difficult"
             if not fresh(group, ident, element):
@@ -289,12 +305,16 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
             if len(contour) < 3 or len(contour) > 100:
                 control("zone_invalide", element, points=len(contour))
                 continue
-            # Le kit prend l'enveloppe convexe : une zone en L doit être coupée en zones convexes.
-            if ob.get("top_area") is not None and polygon_area(contour) - ob["top_area"] > 0.05 * polygon_area(contour):
+            # Le kit prend l'enveloppe convexe : une zone en L doit être coupée en zones convexes. Sans faces (courbe,
+            # arêtes seules), la forme ne se vérifie pas : zone refusée.
+            if ob.get("top_area") is None:
+                control("zone_invalide", element, faces=0)
+                continue
+            if polygon_area(contour) - ob["top_area"] > 0.05 * polygon_area(contour):
                 control("zone_non_convexe", element)
                 continue
             c = [clamp(v) for p in contour for v in grid.frac(*p)]
-            if polygon_area(list(zip(c[::2], c[1::2]))) <= 0:
+            if polygon_area(list(zip(c[::2], c[1::2]))) < 1e-6:  # seuil de rpg-codex
                 control("zone_invalide", element, points=len(contour))
                 continue
             if prefix == "elev":
@@ -344,9 +364,7 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
             control("etat_inconnu", element, states=unknown)
         for st in ("closed", "open"):
             if st in states:
-                layers.append({"element": element, "kind": "door", "id": ident, "state": st, "visibility": "all",
-                               "secret": secret, "initial": st == "closed", "object": states[st]["name"],
-                               "bbox": _bbox(grid, states[st]["corners"])})
+                add_layer(element, "door", ident, st, states[st], secret=secret, initial=st == "closed")
 
     for ident, states in sorted(props.items()):
         element = f"prop:{ident}"
@@ -355,9 +373,7 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
         initial = next((str(ob["props"]["state"]) for ob in states.values() if ob["props"].get("state") in states),
                        sorted(states)[0])
         for st, ob in sorted(states.items()):
-            layers.append({"element": element, "kind": "prop", "id": ident, "state": st, "visibility": "all",
-                           "secret": False, "initial": st == initial, "object": ob["name"],
-                           "bbox": _bbox(grid, ob["corners"])})
+            add_layer(element, "prop", ident, st, ob, initial=st == initial)
 
     if not walls:
         control("aucun_mur")
@@ -551,18 +567,21 @@ class Stage:
         self.sun.rotation_euler = (math.radians(90 - elevation), 0.0, math.radians(-135))
 
     def show(self, names: set[str] | None, hidden: set[str]) -> None:
-        """names=None : toute la scène sauf `hidden` ; sinon seulement ces objets (calque). Un enfant suit son parent."""
-        def under(ob: Any, group: set[str]) -> bool:
+        """names=None : toute la scène sauf `hidden` ; sinon seulement ces objets (calque), sans ceux de `hidden`.
+        Un enfant suit son plus proche parent nommé : un élément MJ rangé sous un coffre reste hors du calque du coffre."""
+        def shown(ob: Any) -> bool:
             while ob is not None:
-                if ob.name in group:
+                if names is not None and ob.name in names:
                     return True
+                if ob.name in hidden:
+                    return False
                 ob = ob.parent
-            return False
+            return names is None
 
         for ob in self.bpy.context.scene.objects:
             if ob.type in ("LIGHT", "CAMERA"):
                 continue
-            ob.hide_render = not under(ob, names) if names is not None else under(ob, hidden)
+            ob.hide_render = not shown(ob)
 
     def render(self, path: str, fmt: str, transparent: bool, border: Sequence[float] | None = None) -> None:
         scene = self.bpy.context.scene
@@ -634,7 +653,7 @@ def export(bpy: Any, args: argparse.Namespace) -> int:
     os.makedirs(out, exist_ok=True)
     data = build(collect(bpy), grid)
     hidden = set(data["base_hidden"])
-    if not args.controle:  # seulement ce que le kit écrit : jamais d'autre fichier du dossier
+    if not args.controle:  # ambiances/ et calques/ appartiennent au kit (guide) ; rien d'autre n'est effacé
         for old in ("ambiances", "calques"):
             shutil.rmtree(os.path.join(out, old), ignore_errors=True)
         try:
@@ -659,7 +678,7 @@ def export(bpy: Any, args: argparse.Namespace) -> int:
                 stage.show(None, hidden)  # DC-18, DC-19 : ni porte, ni élément mobile, ni élément MJ sur la base
                 stage.render(os.path.join(out, "ambiances", f"{amb}.webp"), "WEBP", False)
                 for layer in data["layers"]:
-                    stage.show({layer["object"]}, set())
+                    stage.show({layer["object"]}, hidden)
                     stage.render(os.path.join(out, layer_file(amb, layer)), "PNG", True, layer["bbox"])
     finally:
         stage.close()

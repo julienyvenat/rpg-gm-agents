@@ -72,6 +72,9 @@ def build_room() -> None:
     box("prop:coffre@closed", 5.2, 1.6, 5.8, 2.1, 0.6, "or", state="closed")
     box("prop:coffre@open", 5.2, 1.6, 5.8, 2.4, 0.3, "or")
     box("gm:piege", 4.1, 3.1, 4.9, 3.9, 0.05, "piege")
+    # Trésor réservé au MJ, rangé sous le coffre ouvert : il ne doit pas sortir dans le calque du coffre (DC-19).
+    tresor, coffre = box("gm:tresor", 5.35, 1.8, 5.65, 2.1, 0.45, "piege", z0=0.35), bpy.data.objects["prop:coffre@open"]
+    tresor.parent, tresor.matrix_parent_inverse = coffre, coffre.matrix_world.inverted()  # reste en place
     bpy.ops.mesh.primitive_cylinder_add(radius=0.35, depth=3, location=(3 * CELL, 3 * CELL, 1.5))
     bpy.context.active_object.name = "pilier"
     bpy.context.active_object.data.materials.append(material("mur"))
@@ -144,7 +147,10 @@ def main() -> None:
     finally:
         stage.close()
     base, ref = load(os.path.join(out, "ambiances/jour.webp")), load(reference)
-    result["base_vs_reference"] = float(np.abs(base[..., :3] - ref[..., :3]).mean())
+    result["base_vs_reference"] = float(np.abs(base[..., :3] - ref[..., :3]).max())
+    coffre = load(os.path.join(out, "calques/jour/prop.coffre.open.png"))
+    redness = coffre[..., 0] - np.maximum(coffre[..., 1], coffre[..., 2])  # l'or du coffre : 0,25 ; le rouge : 0,6
+    result["rouge_calque_coffre"] = int(((coffre[..., 3] > 0.5) & (redness > 0.4)).sum())
     with open(os.path.join(out, "analyse.json"), "w", encoding="utf-8") as f:
         json.dump(result, f)
 

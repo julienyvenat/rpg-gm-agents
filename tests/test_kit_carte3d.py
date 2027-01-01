@@ -27,7 +27,7 @@ def box(name: str, x0: float, y0: float, x1: float, y1: float, z: float = 3.0, *
     xa, xb, ya, yb = x0 * CELL, x1 * CELL, y0 * CELL, y1 * CELL
     corners = [(xa, ya, 0), (xa, ya, z), (xa, yb, z), (xa, yb, 0), (xb, ya, 0), (xb, ya, z), (xb, yb, z), (xb, yb, 0)]
     return {"name": name, "corners": corners, "verts": [(c[0], c[1]) for c in corners], "props": props, "color": None,
-            "location": ((xa + xb) / 2, (ya + yb) / 2, z / 2)}
+            "location": ((xa + xb) / 2, (ya + yb) / 2, z / 2), "top_area": (xb - xa) * (yb - ya)}
 
 
 def wall(name: str, x0: float, y0: float, x1: float, y1: float, **props) -> dict:
@@ -46,7 +46,7 @@ def room(**skip: bool) -> list[dict]:
         box("door:secrete@open", 6, 2.9, 7, 3.1), wall("wall:est-n", 7, 4, 7, 5),
         box("elev:estrade", 1.1, 3.6, 2.5, 4.9, 0.6),
         box("prop:coffre@closed", 5.2, 1.6, 5.8, 2.1, 0.6, state="closed"), box("prop:coffre@open", 5.2, 1.6, 5.8, 2.4),
-        box("gm:piege", 4.1, 3.1, 4.9, 3.9, 0.05),
+        box("gm:piege", 4.1, 3.1, 4.9, 3.9, 0.05), box("gm:tresor", 5.35, 1.8, 5.65, 2.1, 0.45),
         {"name": "light:torche", "corners": [(3, 3, 2)] * 8, "verts": [], "props": {"bright": 4, "dim": 8},
          "color": (1.0, 0.8, 0.4), "location": (2 * CELL, 2 * CELL, 2.0)},
     ]
@@ -90,7 +90,7 @@ def codex_problems(doc: dict) -> list[str]:
             bad.append(f"lumière {lt}")
     for key in ("elevation_zones", "difficult_terrain"):
         for z in doc[key]:
-            if not 6 <= len(z["c"]) <= 200 or len(z["c"]) % 2 or not all(map(frac, z["c"])) or area(z["c"]) <= 0:
+            if not 6 <= len(z["c"]) <= 200 or len(z["c"]) % 2 or not all(map(frac, z["c"])) or area(z["c"]) < 1e-6:
                 bad.append(f"{key} {z['id']} : c")
             if key == "elevation_zones" and not 0 < z["height"] <= 1000:
                 bad.append(f"zone {z['id']} : hauteur")
@@ -179,15 +179,17 @@ def test_base_image_hides_doors_props_and_gm_elements_but_keeps_the_secret_door_
     data = kit.build(room(), GRID)
     hidden = set(data["base_hidden"])
     assert {"door:porte@closed", "door:porte@open", "door:secrete@closed", "door:secrete@open",
-            "prop:coffre@closed", "prop:coffre@open", "gm:piege", "light:torche"} == hidden
+            "prop:coffre@closed", "prop:coffre@open", "gm:piege", "gm:tresor", "light:torche"} == hidden
     layers = {(lay["element"], lay["state"]): lay for lay in data["layers"]}
     assert set(layers) == {("door:porte", "closed"), ("door:porte", "open"), ("door:secrete", "closed"),
                            ("door:secrete", "open"), ("prop:coffre", "closed"), ("prop:coffre", "open"),
-                           ("gm:piege", None)}
+                           ("gm:piege", None), ("gm:tresor", None)}
     assert layers[("gm:piege", None)]["visibility"] == "gm"
-    assert all(lay["visibility"] == "all" for k, lay in layers.items() if k[0] != "gm:piege")
+    assert layers[("gm:tresor", None)]["visibility"] == "gm"
+    assert all(lay["visibility"] == "all" for k, lay in layers.items() if not k[0].startswith("gm:"))
     assert layers[("door:secrete", "closed")]["secret"] and not layers[("door:porte", "closed")]["secret"]
-    assert [k for k, lay in layers.items() if lay["initial"]] == [("gm:piege", None), ("door:porte", "closed"),
+    assert [k for k, lay in layers.items() if lay["initial"]] == [("gm:piege", None), ("gm:tresor", None),
+                                                                 ("door:porte", "closed"),
                                                                  ("door:secrete", "closed"), ("prop:coffre", "closed")]
     assert layers[("prop:coffre", "closed")]["bbox"] == [0.65, 0.65, 0.725, 0.733333]
 
@@ -279,6 +281,23 @@ def test_positions_in_controls_are_cells_from_the_top_left_like_the_image():
     assert {"code": "mur_ouvert", "element": "door:secrete", "detail": {"at": [7, 2]}} in data["controls"]
 
 
+def test_layers_out_of_map_duplicate_states_tiny_zones_and_unknown_prefixes():
+    obs = room() + [box("gm:dehors", 9, 7, 10, 8), box("prop:boite", 6, 4, 6.5, 4.5), box("prop:boite@default", 6, 4, 6.5, 4.5),
+                    box("door:porte@closed", 3, 0.9, 4, 1.1), box("difficult:fine", 3, 3, 3.004, 3.004, 0.1),
+                    box("mj:tresor", 2, 2, 2.5, 2.5), box("difficult:creuse", 2, 2, 3, 3, 0.1)]
+    obs[-1]["top_area"] = None  # objet sans faces : le contour ne se vérifie pas
+    data = kit.build(obs, GRID)
+    found = codes(data)
+    for expected in [("hors_carte", "gm:dehors"), ("id_double", "door:porte@closed"), ("zone_invalide", "difficult:fine"),
+                     ("nom_inconnu", "mj:tresor"), ("zone_invalide", "difficult:creuse")]:
+        assert expected in found, (expected, found)
+    assert ("id_double", "prop:boite@default") in found  # prop:boite est déjà l'état « default »
+    assert "gm:dehors" not in {lay["element"] for lay in data["layers"]}
+    assert all(lay["bbox"][0] < lay["bbox"][2] and lay["bbox"][1] < lay["bbox"][3] for lay in data["layers"])
+    assert "mj:tresor" in data["base_hidden"]  # préfixe mal tapé : caché par prudence
+    assert codex_problems(data) == []
+
+
 def test_printed_report_lists_the_same_controls_as_the_manifest():
     data = kit.build(room(), GRID)
     assert kit.all_controls(data, rights=False) == [{"code": "droits_non_declares", "element": None}]
@@ -318,14 +337,16 @@ def test_simple_room_exported_by_blender(tmp_path):
     assert doc["elevation_zones"] == expected["elevation_zones"]
     files = [doc["scene"], doc["control_render"], *doc["ambiances"]] + [
         f for lay in doc["layers"] for f in lay["files"].values()]
-    assert len(files) == 2 + 3 + 3 * 7
+    assert len(files) == 2 + 3 + 3 * 8
     for f in files:
         assert hashlib.sha256((out / f["file"]).read_bytes()).hexdigest() == f["sha256"]
     with zipfile.ZipFile(f"{out}.zip") as z:
         assert sorted(z.namelist()) == sorted(["carte.json", *(f["file"] for f in files)])
     seen = json.loads((out / "analyse.json").read_text(encoding="utf-8"))
     # DC-18, DC-19 : l'image de base est celle de la scène sans portes, éléments mobiles ni éléments MJ.
-    assert seen["base_vs_reference"] < 0.001, seen["base_vs_reference"]  # 0,0 en pratique ; le piège seul : 0,007
+    assert seen["base_vs_reference"] < 0.02, seen["base_vs_reference"]  # écart maximal d'un pixel : 0,0 en pratique
+    # DC-19 : le trésor MJ rangé sous le coffre ouvert n'est pas dans le calque du coffre, visible de tous.
+    assert seen["rouge_calque_coffre"] == 0, seen["rouge_calque_coffre"]
     for amb in ("jour", "crepuscule", "nuit"):
         m = seen[amb]
         assert m["shape"] == [240, 320]
