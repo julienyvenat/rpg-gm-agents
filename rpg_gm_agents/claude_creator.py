@@ -148,7 +148,7 @@ CREATOR_TOOLS: tuple[CreatorTool, ...] = (
                 "done (map, avec le rapport de contrôle dans map.scene3d.report) ou refused (error : code, dont "
                 "map_package_invalid, et chaque manque dans details, à corriger dans Blender avant de réexporter).",
                 {"upload_id": UPLOAD_ID}, ("upload_id",), "get_map_3d_upload"),
-    CreatorTool("creator_list_universes", WHO +" Lister les univers où le membre crée : les siens (role creator) et ceux "
+    CreatorTool("creator_list_universes", WHO + " Lister les univers où le membre crée : les siens (role creator) et ceux "
                 "dont il est co-créateur invité (role co_creator). Aucun autre univers n'est accessible en écriture.",
                 {}, (), "list_my_universes", universe=False, lang=True),
     CreatorTool("creator_list_rule_systems", WHO + " Lister les systèmes de règles disponibles sur la plateforme "
