@@ -126,6 +126,7 @@ def test_base_image_hides_doors_props_and_gm_elements_but_keeps_the_secret_door_
 def test_open_wall_is_reported_without_blocking():
     data = kit.build(room(est_n=True), GRID)
     assert ("mur_ouvert", "door:secrete") in codes(data)
+    assert {"code": "mur_ouvert", "element": "door:secrete", "detail": {"at": [7, 4]}} in data["controls"]  # en cases
     assert any(w["id"] == "secrete" for w in data["walls"])  # l'export continue
 
 

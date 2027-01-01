@@ -101,7 +101,7 @@ Contrôles signalés, sans bloquer l'export :
 
 | Code | Sens |
 |---|---|
-| `mur_ouvert` | une extrémité de mur, porte ou fenêtre ne touche rien (ni autre mur, ni bord de la carte) |
+| `mur_ouvert` | une extrémité de mur, porte ou fenêtre ne touche rien (ni autre mur, ni bord de la carte) ; `at` en cases |
 | `porte_non_alignee` | une porte ne va pas d'un nœud de la grille à un autre |
 | `etat_manquant`, `etat_inconnu` | porte sans `@closed` ou `@open`, ou état inconnu |
 | `porte_secrete_sans_mur` | porte secrète sans son état `@wall` : l'image de base montrerait le passage |
@@ -196,7 +196,7 @@ Checks reported, without blocking the export:
 
 | Code | Meaning |
 |---|---|
-| `mur_ouvert` | an end of a wall, door or window touches nothing (no other wall, no map edge) |
+| `mur_ouvert` | an end of a wall, door or window touches nothing (no other wall, no map edge); `at` in cells |
 | `porte_non_alignee` | a door does not go from one grid node to another |
 | `etat_manquant`, `etat_inconnu` | door without `@closed` or `@open`, or unknown state |
 | `porte_secrete_sans_mur` | secret door without its `@wall` state: the base image would show the passage |

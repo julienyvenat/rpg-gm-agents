@@ -320,7 +320,7 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
             border = min(p[0], p[1], grid.width_m - p[0], grid.height_m - p[1]) <= eps
             if not border and not any(point_segment(p, c, d) <= eps for k2, i2, c, d in segments
                                       if (k2, i2) != (kind, ident)):
-                control("mur_ouvert", f"{kind}:{ident}", at=[round(p[0], 3), round(p[1], 3)])
+                control("mur_ouvert", f"{kind}:{ident}", at=[round(p[0] / grid.cell_m, 2), round(p[1] / grid.cell_m, 2)])
         if kind == "door":
             for p in (a, b):
                 gx, gy = p[0] / grid.cell_m, p[1] / grid.cell_m
