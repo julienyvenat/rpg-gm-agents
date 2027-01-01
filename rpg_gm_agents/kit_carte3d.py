@@ -137,6 +137,21 @@ def point_segment(p: Point, a: Point, b: Point) -> float:
     return math.dist(p, (a[0] + t * dx, a[1] + t * dy))
 
 
+def polygon_area(pts: Sequence[Sequence[float]]) -> float:
+    return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, list(pts[1:]) + list(pts[:1])))) / 2
+
+
+def _number(value: Any) -> float | None:
+    """Nombre lu dans une propriété personnalisée ; None si ce n'en est pas un (texte, booléen, tableau)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _hex(color: Sequence[float] | None) -> str | None:
     if color is None:
         return None
@@ -155,7 +170,9 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
     """Objets de la scène (relevés par `collect`, ou écrits à la main dans les tests) → données de la carte.
 
     Un objet : {"name", "corners" (8 coins du monde), "verts" (sommets x, y du monde), "props" (propriétés
-    personnalisées), "color" (couleur d'une lumière Blender ou None), "location" (x, y, z)}.
+    personnalisées), "color" (couleur d'une lumière Blender ou None), "location" (x, y, z), "top_area" (aire vue du
+    dessus des faces tournées vers le haut, ou None)}. Rien de ce que rpg-codex refuserait n'en sort : l'élément est
+    retiré et signalé.
     Retourne {"walls", "lights", "elevation_zones", "difficult_terrain", "layers", "base_hidden", "controls"}.
     """
     controls: list[dict[str, Any]] = []
@@ -191,13 +208,23 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
     def clamp(v: float) -> float:
         return min(1.0, max(0.0, v))
 
-    def seg_c(a: Point, b: Point) -> list[float]:
+    def seg_c(element: str, a: Point, b: Point) -> list[float] | None:
+        """Segment en fractions, ramené dans la carte ; None (signalé) s'il n'a plus de longueur : rpg-codex le refuse."""
+        inside(element, (a, b))
         (x0, y0), (x1, y1) = grid.frac(*a), grid.frac(*b)
-        return [clamp(x0), clamp(y0), clamp(x1), clamp(y1)]
+        c = [clamp(x0), clamp(y0), clamp(x1), clamp(y1)]
+        if (c[0], c[1]) == (c[2], c[3]):
+            if not any(x["code"] == "hors_carte" and x["element"] == element for x in controls):
+                control("valeur_invalide", element, field="c")
+            return None
+        return c
 
     def top(ob: dict[str, Any]) -> float | None:
-        z = max(c[2] for c in ob["corners"])
-        return round(min(z, 1000.0), 3) if z > 0 else None
+        z = round(min(max(c[2] for c in ob["corners"]), 1000.0), 3)
+        return z if z > 0 else None
+
+    def at(p: Point) -> list[float]:  # position en cases, origine en haut à gauche comme l'image
+        return [round(p[0] / grid.cell_m, 2), round((grid.height_m - p[1]) / grid.cell_m, 2)]
 
     for ob in objects:
         parsed = parse_name(ob["name"])
@@ -210,13 +237,19 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
         if prefix == "door":
             doors.setdefault(ident, {})[state or "closed"] = ob
         elif prefix == "prop":
-            props.setdefault(ident, {})[state or "default"] = ob
+            base_hidden.append(ob["name"])  # jamais sur l'image de base, même mal nommé
+            if ID.match(state or "default"):
+                props.setdefault(ident, {})[state or "default"] = ob
+            else:
+                control("etat_invalide", f"prop:{ident}", state=state)
         elif prefix in ("wall", "window"):
             element = f"{prefix}:{ident}"
             if fresh("walls", ident, element):
                 a, b = centerline(ob["corners"])
-                inside(element, (a, b))
-                wall: dict[str, Any] = {"id": ident, "kind": prefix, "c": seg_c(a, b)}
+                c = seg_c(element, a, b)
+                if c is None:
+                    continue
+                wall: dict[str, Any] = {"id": ident, "kind": prefix, "c": c}
                 if (h := top(ob)) is not None:
                     wall["height"] = h
                 walls.append(wall)
@@ -226,16 +259,19 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
             base_hidden.append(ob["name"])
             if fresh("lights", ident, element):
                 p = ob["props"]
-                bright, dim = float(p.get("bright", DEFAULT_BRIGHT)), float(p.get("dim", DEFAULT_DIM))
-                if not 0 <= bright <= dim or dim <= 0 or grid.feet(dim) > 1000:
-                    control("lumiere_invalide", element, bright=bright, dim=dim)
+                bright, dim = _number(p.get("bright", DEFAULT_BRIGHT)), _number(p.get("dim", DEFAULT_DIM))
+                color = p.get("color") or _hex(ob.get("color"))
+                on = p.get("on", True)
+                if bright is None or dim is None or not 0 <= bright <= dim or dim <= 0 or grid.feet(dim) > 1000 or \
+                        color is not None and not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)) \
+                        or not (isinstance(on, bool) or on in (0, 1)):
+                    control("lumiere_invalide", element)
                     continue
                 x, y = ob["location"][0], ob["location"][1]
                 inside(element, [(x, y)])
                 fx, fy = grid.frac(x, y)
                 lights.append({"id": ident, "x": clamp(fx), "y": clamp(fy), "bright": grid.feet(bright),
-                               "dim": grid.feet(dim), "color": p.get("color") or _hex(ob.get("color")),
-                               "on": bool(p.get("on", True))})
+                               "dim": grid.feet(dim), "color": color.lower() if color else None, "on": bool(on)})
         else:  # elev, difficult, gm
             element = f"{prefix}:{ident}"
             if prefix == "gm":
@@ -253,7 +289,14 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
             if len(contour) < 3 or len(contour) > 100:
                 control("zone_invalide", element, points=len(contour))
                 continue
+            # Le kit prend l'enveloppe convexe : une zone en L doit être coupée en zones convexes.
+            if ob.get("top_area") is not None and polygon_area(contour) - ob["top_area"] > 0.05 * polygon_area(contour):
+                control("zone_non_convexe", element)
+                continue
             c = [clamp(v) for p in contour for v in grid.frac(*p)]
+            if polygon_area(list(zip(c[::2], c[1::2]))) <= 0:
+                control("zone_invalide", element, points=len(contour))
+                continue
             if prefix == "elev":
                 h = top(ob)
                 if h is None:
@@ -274,15 +317,21 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
         secret = bool(merged.get("secret")) or "wall" in states  # l'état « mur » n'existe que pour une porte secrète
         ref = states.get("closed") or states.get("wall") or next(iter(states.values()))
         a, b = centerline(ref["corners"])
-        inside(element, (a, b))
-        door: dict[str, Any] = {"id": ident, "kind": "door", "c": seg_c(a, b),
+        c = seg_c(element, a, b)
+        if c is None:
+            continue
+        door: dict[str, Any] = {"id": ident, "kind": "door", "c": c,
                                 "door": "locked" if merged.get("locked") else "closed"}
         if (h := top(ref)) is not None:
             door["height"] = h
         if secret:
             door |= {"secret": True, "discovered": False}
         if merged.get("dc") is not None:
-            door["dc"] = max(1, min(40, int(merged["dc"])))
+            dc = _number(merged["dc"])
+            if dc is None or dc != int(dc) or not 1 <= dc <= 40:
+                control("valeur_invalide", element, field="dc")
+            else:
+                door["dc"] = int(dc)
         walls.append(door)
         segments.append(("door", ident, a, b))
         for st in ("closed", "open"):
@@ -301,7 +350,6 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
 
     for ident, states in sorted(props.items()):
         element = f"prop:{ident}"
-        base_hidden += [ob["name"] for ob in states.values()]
         if not fresh("prop", ident, element):
             continue
         initial = next((str(ob["props"]["state"]) for ob in states.values() if ob["props"].get("state") in states),
@@ -320,12 +368,12 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
             border = min(p[0], p[1], grid.width_m - p[0], grid.height_m - p[1]) <= eps
             if not border and not any(point_segment(p, c, d) <= eps for k2, i2, c, d in segments
                                       if (k2, i2) != (kind, ident)):
-                control("mur_ouvert", f"{kind}:{ident}", at=[round(p[0] / grid.cell_m, 2), round(p[1] / grid.cell_m, 2)])
+                control("mur_ouvert", f"{kind}:{ident}", at=at(p))
         if kind == "door":
             for p in (a, b):
                 gx, gy = p[0] / grid.cell_m, p[1] / grid.cell_m
                 if abs(gx - round(gx)) > TOL or abs(gy - round(gy)) > TOL:
-                    control("porte_non_alignee", f"door:{ident}", at=[round(gx, 2), round(gy, 2)])
+                    control("porte_non_alignee", f"door:{ident}", at=at(p))
                     break
     for name, items, cap in (("walls", walls, MAX_WALLS), ("lights", lights, MAX_LIGHTS),
                              ("elevation_zones", elevation, MAX_ZONES), ("difficult_terrain", difficult, MAX_ZONES)):
@@ -337,8 +385,9 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
 
 
 def layer_file(ambiance: str, layer: dict[str, Any]) -> str:
-    state = f"-{layer['state']}" if layer["state"] else ""
-    return f"calques/{ambiance}/{layer['kind']}-{layer['id']}{state}.png"
+    """`calques/<ambiance>/<type>.<id>[.<état>].png` : le point n'entre ni dans un id ni dans un état, pas de collision."""
+    state = f".{layer['state']}" if layer["state"] else ""
+    return f"calques/{ambiance}/{layer['kind']}.{layer['id']}{state}.png"
 
 
 def all_controls(data: dict[str, Any], rights: bool) -> list[dict[str, Any]]:
@@ -443,8 +492,13 @@ def collect(bpy: Any) -> list[dict[str, Any]]:
         props = {k: (v if isinstance(v, (int, float, str, bool)) else str(v)) for k, v in ob.items()
                  if not k.startswith("_")}
         color = tuple(ob.data.color) if ob.type == "LIGHT" else None
+        top_area = None
+        if ob.type == "MESH" and ob.data.polygons:  # aire vue du dessus, pour repérer une zone concave
+            normal = mw.to_3x3().inverted_safe().transposed()
+            top_area = sum(polygon_area([(mw @ ob.data.vertices[i].co)[:2] for i in poly.vertices])
+                           for poly in ob.data.polygons if (normal @ poly.normal).z > 0.1)
         out.append({"name": ob.name, "corners": corners, "verts": verts, "props": props, "color": color,
-                    "location": tuple(mw.translation)})
+                    "location": tuple(mw.translation), "top_area": top_area})
     return out
 
 

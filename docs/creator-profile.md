@@ -117,8 +117,8 @@ rpg-platform `docs/paquet-carte-3d.md`.
 - **Secrets (DC-18, DC-19).** L'image de base ne montre ni porte, ni élément mobile, ni élément `gm:` ; une porte
   secrète y figure par son état `@wall`, rendu comme un mur. Le rendu de contrôle montre tout : il est réservé au MJ.
 - **Contrôles (DC-13, DC-14)** signalés dans `carte.json` et affichés, sans bloquer : `mur_ouvert`,
-  `porte_non_alignee`, `etat_manquant`, `porte_secrete_sans_mur`, `hors_carte`, noms et données invalides,
-  `droits_non_declares`.
+  `porte_non_alignee`, `etat_manquant`, `porte_secrete_sans_mur`, `hors_carte`, `zone_non_convexe`, noms et données
+  invalides, `droits_non_declares`. Un élément que rpg-codex refuserait est retiré de `carte.json` et signalé.
 
 ## Tests
 
@@ -129,7 +129,8 @@ rpg-platform `docs/paquet-carte-3d.md`.
 - `tests/test_kit_carte3d.py` : kit sans Blender (noms, géométrie, échelle du module, contrôles, manifeste) ; essai
   sur une salle simple construite par script dans Blender (`tests/kit_carte3d_salle.py`), joué quand
   `RPG_BLENDER_PYTHON` désigne un Python avec le module `bpy` (absent de la CI) : murs, portes et lumières égaux à la
-  scène, sha256 des fichiers, porte secrète rendue comme le mur, ni piège ni coffre sur l'image de base.
+  scène, paquet confronté au modèle de rpg-codex et au contrat, sha256 des fichiers, porte secrète rendue comme le mur,
+  ni piège ni coffre sur l'image de base.
 - `tests/test_creator_real.py` : même parcours contre les vrais hub, codex et rules (voir
   [integration.md](integration.md)). Couvre la création guidée, l'écriture refusée hors des
   univers du membre, le co-créateur invité puis retiré, et le jeton révoqué.

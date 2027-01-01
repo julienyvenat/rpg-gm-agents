@@ -128,8 +128,25 @@ def main() -> None:
     kit.main(["kit", "--", "--id", "map/salle-essai", "--nom-fr", "Salle d'essai", "--nom-en", "Test room",
               "--grille", "8x6", "--distance", "5", "--unite", "ft", "--px", "40", "--echantillons", "8",
               "--sortie", out, "--droits", "--zip"])
+    result = analyse(out)
+    # Image de référence : la même scène dont on a supprimé portes, éléments mobiles et éléments MJ (la porte secrète
+    # garde son aspect de mur), rendue avec la même caméra et le même éclairage que le kit.
+    for ob in list(bpy.context.scene.objects):
+        if ob.name.startswith(("door:", "prop:", "gm:")) and not ob.name.endswith("@wall"):
+            bpy.data.objects.remove(ob, do_unlink=True)
+    grid = kit.parse_grid("8x6", 5, "ft", 40)
+    stage = kit.Stage(bpy, grid, 8)
+    reference = out + "-reference-jour.webp"
+    try:
+        stage.ambiance("jour")
+        stage.show(None, set())
+        stage.render(reference, "WEBP", False)
+    finally:
+        stage.close()
+    base, ref = load(os.path.join(out, "ambiances/jour.webp")), load(reference)
+    result["base_vs_reference"] = float(np.abs(base[..., :3] - ref[..., :3]).mean())
     with open(os.path.join(out, "analyse.json"), "w", encoding="utf-8") as f:
-        json.dump(analyse(out), f)
+        json.dump(result, f)
 
 
 if __name__ == "__main__":

@@ -53,12 +53,13 @@ suit son parent : un coffre de plusieurs pièces se range sous un seul objet nom
 | `door:<id>@closed`, `door:<id>@open` | porte, un objet par état ; `@closed` donne la position | sur `@closed` : `locked` (booléen), `dc` (1 à 40) |
 | `door:<id>@wall` | porte secrète : son aspect de mur ordinaire, **même matériau que le mur voisin** | sur `@closed` : `secret` = vrai, `dc` |
 | `light:<id>` | lumière de jeu (torche, braséro) : calculée en direct par la table, jamais rendue | `bright`, `dim` en cases (4 et 8 par défaut), `on` |
-| `elev:<id>` | zone en hauteur (estrade, toit) : contour vu du dessus, altitude = haut de l'objet | — |
-| `difficult:<id>` | terrain difficile : contour vu du dessus | — |
+| `elev:<id>` | zone en hauteur (estrade, toit), **convexe** : coupez une zone en L en plusieurs ; altitude = haut de l'objet | — |
+| `difficult:<id>` | terrain difficile, **convexe** comme les zones en hauteur | — |
 | `prop:<id>@<état>` | élément mobile (coffre, rocher, mur destructible), un objet par état | `state` : état initial |
 | `gm:<id>` | piège, trésor, ennemi : calque réservé au MJ, jamais sur l'image de base | — |
 
-`<id>` : minuscules, chiffres et tirets, 40 caractères au plus, unique par liste (murs, fenêtres et portes ensemble).
+`<id>` et `<état>` : minuscules, chiffres et tirets, 40 caractères au plus ; `<id>` unique par liste (murs, fenêtres et
+portes ensemble).
 Attention aux copies de Blender (`wall:a.001`) : renommez-les.
 
 ## 4. Caméra, éclairage, ambiances
@@ -84,7 +85,7 @@ lumières au rendu : n'en ajoutez pas pour éclairer la carte. Il rend une image
 blender -b scene.blend --python {kit_filename} -- --id map/<slug> --grille <L>x<H> --distance 5 --unite ft \\
     --sortie ./controle --controle
 ```
-Regardez `controle.png` : la grille, les murs (rouge), les fenêtres (bleu), les portes (vert), les portes secrètes
+`at` donne une position en cases, depuis le coin en haut à gauche de l'image. Regardez `controle.png` : la grille, les murs (rouge), les fenêtres (bleu), les portes (vert), les portes secrètes
 (violet) et les lumières (croix jaunes) sont tracés sur la scène, éléments MJ compris. Lisez aussi les contrôles
 affichés, corrigez, recommencez.
 
@@ -101,18 +102,19 @@ Contrôles signalés, sans bloquer l'export :
 
 | Code | Sens |
 |---|---|
-| `mur_ouvert` | une extrémité de mur, porte ou fenêtre ne touche rien (ni autre mur, ni bord de la carte) ; `at` en cases |
+| `mur_ouvert` | une extrémité de mur, porte ou fenêtre ne touche rien (ni autre mur, ni bord de la carte) |
 | `porte_non_alignee` | une porte ne va pas d'un nœud de la grille à un autre |
-| `etat_manquant`, `etat_inconnu` | porte sans `@closed` ou `@open`, ou état inconnu |
+| `etat_manquant`, `etat_inconnu`, `etat_invalide` | porte sans `@closed` ou `@open`, état inconnu ou mal nommé |
 | `porte_secrete_sans_mur` | porte secrète sans son état `@wall` : l'image de base montrerait le passage |
-| `hors_carte` | élément hors de la grille |
+| `hors_carte` | élément hors de la grille (un mur entièrement dehors est retiré) |
 | `id_invalide`, `id_double`, `nom_inconnu` | nom à corriger |
-| `lumiere_invalide`, `zone_invalide`, `aucun_mur`, `trop_d_elements` | données à corriger |
+| `zone_non_convexe` | zone en hauteur ou terrain difficile concave : retirée, à couper en zones convexes |
+| `lumiere_invalide`, `valeur_invalide`, `zone_invalide`, `aucun_mur`, `trop_d_elements` | propriété ou donnée à corriger (l'élément ou la valeur est retiré) |
 | `droits_non_declares`, `textures_non_emballees` | déclaration ou textures manquantes |
 
 ## 9. Le paquet
 Le dossier `<slug>` (et `<slug>.zip`) contient `carte.json`, `ambiances/<ambiance>.webp`,
-`calques/<ambiance>/<type>-<id>[-<état>].png`, `scene.blend` (textures emballées) et `controle.png`. `carte.json`
+`calques/<ambiance>/<type>.<id>[.<état>].png`, `scene.blend` (textures emballées) et `controle.png`. `carte.json`
 donne la grille, les murs, portes, fenêtres, lumières et hauteurs dans le modèle des cartes de la plateforme, la
 place de chaque calque, le sha256 de chaque fichier et les contrôles. L'envoi du paquet à la plateforme arrive avec la
 réception des cartes 3D ; d'ici là, gardez-le.
@@ -149,13 +151,13 @@ follows its parent: a chest made of several parts goes under one named object.
 | `door:<id>@closed`, `door:<id>@open` | door, one object per state; `@closed` gives the position | on `@closed`: `locked` (boolean), `dc` (1 to 40) |
 | `door:<id>@wall` | secret door: its plain wall look, **same material as the wall next to it** | on `@closed`: `secret` = true, `dc` |
 | `light:<id>` | game light (torch, brazier): computed live by the table, never rendered | `bright`, `dim` in cells (4 and 8 by default), `on` |
-| `elev:<id>` | raised area (dais, roof): outline seen from above, altitude = top of the object | — |
-| `difficult:<id>` | difficult terrain: outline seen from above | — |
+| `elev:<id>` | raised area (dais, roof), **convex**: split an L-shaped area into several; altitude = top of the object | — |
+| `difficult:<id>` | difficult terrain, **convex** like raised areas | — |
 | `prop:<id>@<state>` | movable element (chest, boulder, destructible wall), one object per state | `state`: initial state |
 | `gm:<id>` | trap, treasure, enemy: GM-only layer, never on the base image | — |
 
-`<id>`: lower-case letters, digits and hyphens, at most 40 characters, unique per list (walls, windows and doors
-together). Watch out for Blender copies (`wall:a.001`): rename them.
+`<id>` and `<state>`: lower-case letters, digits and hyphens, at most 40 characters; `<id>` unique per list (walls,
+windows and doors together). Watch out for Blender copies (`wall:a.001`): rename them.
 
 ## 4. Camera, lighting, ambiances
 The kit adds its camera (top-down, orthographic, fitted to the grid), its sun and its sky, and turns the other lights
@@ -180,7 +182,7 @@ off for rendering: do not add lights to light the map. It renders one full image
 blender -b scene.blend --python {kit_filename} -- --id map/<slug> --grille <W>x<H> --distance 5 --unite ft \\
     --sortie ./control --controle
 ```
-Look at `controle.png`: the grid, walls (red), windows (blue), doors (green), secret doors (purple) and lights (yellow
+`at` gives a position in cells, from the top-left corner of the image. Look at `controle.png`: the grid, walls (red), windows (blue), doors (green), secret doors (purple) and lights (yellow
 crosses) are drawn over the scene, GM elements included. Also read the checks it prints, fix, start again.
 
 ## 8. Export
@@ -196,18 +198,19 @@ Checks reported, without blocking the export:
 
 | Code | Meaning |
 |---|---|
-| `mur_ouvert` | an end of a wall, door or window touches nothing (no other wall, no map edge); `at` in cells |
+| `mur_ouvert` | an end of a wall, door or window touches nothing (no other wall, no map edge) |
 | `porte_non_alignee` | a door does not go from one grid node to another |
-| `etat_manquant`, `etat_inconnu` | door without `@closed` or `@open`, or unknown state |
+| `etat_manquant`, `etat_inconnu`, `etat_invalide` | door without `@closed` or `@open`, unknown or badly named state |
 | `porte_secrete_sans_mur` | secret door without its `@wall` state: the base image would show the passage |
-| `hors_carte` | element outside the grid |
+| `hors_carte` | element outside the grid (a wall entirely outside is removed) |
 | `id_invalide`, `id_double`, `nom_inconnu` | name to fix |
-| `lumiere_invalide`, `zone_invalide`, `aucun_mur`, `trop_d_elements` | data to fix |
+| `zone_non_convexe` | concave raised area or difficult terrain: removed, split it into convex areas |
+| `lumiere_invalide`, `valeur_invalide`, `zone_invalide`, `aucun_mur`, `trop_d_elements` | property or data to fix (the element or value is removed) |
 | `droits_non_declares`, `textures_non_emballees` | missing declaration or textures |
 
 ## 9. The package
 The `<slug>` folder (and `<slug>.zip`) holds `carte.json`, `ambiances/<ambiance>.webp`,
-`calques/<ambiance>/<type>-<id>[-<state>].png`, `scene.blend` (textures packed) and `controle.png`. `carte.json` gives
+`calques/<ambiance>/<type>.<id>[.<state>].png`, `scene.blend` (textures packed) and `controle.png`. `carte.json` gives
 the grid, walls, doors, windows, lights and heights in the platform's map model, where each layer goes, the sha256 of
 each file and the checks. Sending the package to the platform comes with 3D map reception; until then, keep it.
 """}

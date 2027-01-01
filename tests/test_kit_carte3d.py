@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import zipfile
@@ -50,6 +51,74 @@ def room(**skip: bool) -> list[dict]:
          "color": (1.0, 0.8, 0.4), "location": (2 * CELL, 2 * CELL, 2.0)},
     ]
     return [ob for ob in obs if not skip.get(ob["name"].split(":", 1)[-1].replace("-", "_").replace("@", "_"))]
+
+
+ELEMENT_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+FILE = re.compile(r"^(ambiances/[a-z]+\.webp|calques/[a-z]+/[a-z]+\.[a-z0-9-]+(\.[a-z0-9-]+)?\.png|scene\.blend|controle\.png)$")
+
+
+def area(c: list[float]) -> float:
+    pts = list(zip(c[::2], c[1::2]))
+    return abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1]))) / 2
+
+
+def codex_problems(doc: dict) -> list[str]:
+    """Ce que rpg-codex (modèle des murs, `domain/maps.py`) et le contrat du paquet refuseraient dans `carte.json`."""
+    bad: list[str] = []
+
+    def frac(v) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1
+
+    for key in ("walls", "lights", "elevation_zones", "difficult_terrain"):
+        ids = [e.get("id") for e in doc[key]]
+        bad += [f"{key}: id {i!r}" for i in ids if not isinstance(i, str) or not ELEMENT_ID.match(i)]
+        bad += [f"{key}: ids en double" for _ in [1] if len(set(ids)) != len(ids)]
+    for w in doc["walls"]:
+        c = w["c"]
+        if len(c) != 4 or not all(map(frac, c)) or (c[0], c[1]) == (c[2], c[3]):
+            bad.append(f"mur {w['id']} : c {c}")
+        if w["kind"] not in ("wall", "window", "door") or w["kind"] == "door" and w.get("door") not in (
+                "open", "closed", "locked"):
+            bad.append(f"mur {w['id']} : type")
+        if "height" in w and not 0 < w["height"] <= 1000:
+            bad.append(f"mur {w['id']} : hauteur {w['height']}")
+        if "dc" in w and (not isinstance(w["dc"], int) or not 1 <= w["dc"] <= 40):
+            bad.append(f"mur {w['id']} : dc")
+    for lt in doc["lights"]:
+        if not (frac(lt["x"]) and frac(lt["y"]) and 0 <= lt["bright"] <= lt["dim"] <= 1000 and lt["dim"] > 0
+                and isinstance(lt["on"], bool) and (lt["color"] is None or re.fullmatch(r"#[0-9a-f]{6}", lt["color"]))):
+            bad.append(f"lumière {lt}")
+    for key in ("elevation_zones", "difficult_terrain"):
+        for z in doc[key]:
+            if not 6 <= len(z["c"]) <= 200 or len(z["c"]) % 2 or not all(map(frac, z["c"])) or area(z["c"]) <= 0:
+                bad.append(f"{key} {z['id']} : c")
+            if key == "elevation_zones" and not 0 < z["height"] <= 1000:
+                bad.append(f"zone {z['id']} : hauteur")
+    if "layers" in doc and doc["layers"] and "files" in doc["layers"][0]:
+        paths = [f["file"] for lay in doc["layers"] for f in lay["files"].values()]
+        paths += [a["file"] for a in doc["ambiances"]] + [doc["scene"]["file"], doc["control_render"]["file"]]
+        bad += [f"fichier {p}" for p in paths if not FILE.match(p) or ".." in p]
+        bad += ["fichiers en double" for _ in [1] if len(set(paths)) != len(paths)]
+    return bad
+
+
+def trapped() -> list[dict]:
+    """Une scène qui tente de casser le kit : noms, valeurs et formes que rpg-codex refuserait."""
+    def light(name, **props):
+        return {"name": name, "corners": [(3, 3, 2)] * 8, "verts": [], "props": props, "color": None,
+                "location": (3.0, 3.0, 2.0)}
+    l_shape = box("elev:mezzanine", 1, 1, 3, 3, 1.0)
+    l_shape["verts"] = [(1.5, 1.5), (4.5, 1.5), (4.5, 3.0), (3.0, 3.0), (3.0, 4.5), (1.5, 4.5)]
+    l_shape["top_area"] = 2.25 * 3  # aire réelle du L (trois carrés de 1,5 m), moins que son enveloppe
+    return room() + [
+        box("prop:a-b@c", 5, 4, 5.5, 4.5), box("prop:a@b-c", 5.5, 4, 6, 4.5),
+        box("prop:x@a/../../../../evil", 2, 2, 2.5, 2.5),
+        light("light:maj", color="#FFCC66"), light("light:rouge", color="rouge"), light("light:eteinte", on="false"),
+        light("light:mots", bright="x"),
+        wall("door:dure@closed", 1, 2, 1, 3, dc="facile"), box("door:dure@open", 1, 2, 1.2, 3),
+        wall("wall:dehors", 9, 7, 10, 7), box("wall:plat", 1, 1, 2, 1.2, 0.0004),
+        l_shape,
+    ]
 
 
 def codes(data: dict) -> list[tuple[str, str | None]]:
@@ -126,7 +195,6 @@ def test_base_image_hides_doors_props_and_gm_elements_but_keeps_the_secret_door_
 def test_open_wall_is_reported_without_blocking():
     data = kit.build(room(est_n=True), GRID)
     assert ("mur_ouvert", "door:secrete") in codes(data)
-    assert {"code": "mur_ouvert", "element": "door:secrete", "detail": {"at": [7, 4]}} in data["controls"]  # en cases
     assert any(w["id"] == "secrete" for w in data["walls"])  # l'export continue
 
 
@@ -175,9 +243,40 @@ def test_manifest_lists_every_file_with_its_sha256():
     assert [a["file"] for a in doc["ambiances"]] == ["ambiances/jour.webp", "ambiances/nuit.webp"]
     assert doc["scene"]["visibility"] == "gm" and doc["control_render"]["visibility"] == "gm"
     piege = next(lay for lay in doc["layers"] if lay["element"] == "gm:piege")
-    assert piege["files"]["nuit"]["file"] == "calques/nuit/gm-piege.png" and "object" not in piege
+    assert piege["files"]["nuit"]["file"] == "calques/nuit/gm.piege.png" and "object" not in piege
+    assert codex_problems(doc) == []
     assert doc["controls"] == [{"code": "droits_non_declares", "element": None}]
     assert json.loads(json.dumps(doc)) == doc
+
+
+def test_room_data_is_accepted_by_the_codex_model():
+    assert codex_problems(kit.build(room(), GRID)) == []
+
+
+def test_trapped_scene_is_reported_and_never_yields_data_the_codex_refuses():
+    data = kit.build(trapped(), GRID)
+    assert codex_problems(data) == []
+    found = codes(data)
+    for expected in [("etat_invalide", "prop:x"), ("lumiere_invalide", "light:rouge"),
+                     ("lumiere_invalide", "light:eteinte"), ("lumiere_invalide", "light:mots"),
+                     ("valeur_invalide", "door:dure"), ("hors_carte", "wall:dehors"),
+                     ("zone_non_convexe", "elev:mezzanine")]:
+        assert expected in found, (expected, found)
+    lights = {lt["id"]: lt for lt in data["lights"]}
+    assert lights["maj"]["color"] == "#ffcc66" and set(lights) == {"torche", "maj"}
+    walls = {w["id"]: w for w in data["walls"]}
+    assert "dehors" not in walls and "dc" not in walls["dure"] and "height" not in walls["plat"]
+    assert "mezzanine" not in {z["id"] for z in data["elevation_zones"]}
+    assert "prop:x@a/../../../../evil" in data["base_hidden"]  # jamais sur l'image de base, même mal nommé
+    files = {kit.layer_file("jour", lay) for lay in data["layers"]}
+    assert len(files) == len(data["layers"]) and all(".." not in f for f in files)
+    assert kit.layer_file("jour", {"kind": "prop", "id": "a-b", "state": "c"}) != \
+        kit.layer_file("jour", {"kind": "prop", "id": "a", "state": "b-c"})
+
+
+def test_positions_in_controls_are_cells_from_the_top_left_like_the_image():
+    data = kit.build(room(est_n=True), GRID)
+    assert {"code": "mur_ouvert", "element": "door:secrete", "detail": {"at": [7, 2]}} in data["controls"]
 
 
 def test_printed_report_lists_the_same_controls_as_the_manifest():
@@ -214,7 +313,7 @@ def test_simple_room_exported_by_blender(tmp_path):
                    timeout=900, stdout=subprocess.DEVNULL)
     doc = json.loads((out / "carte.json").read_text(encoding="utf-8"))
     expected = kit.build(room(), GRID)
-    assert doc["controls"] == []
+    assert doc["controls"] == [] and codex_problems(doc) == []
     assert doc["walls"] == expected["walls"] and doc["lights"] == expected["lights"]
     assert doc["elevation_zones"] == expected["elevation_zones"]
     files = [doc["scene"], doc["control_render"], *doc["ambiances"]] + [
@@ -225,6 +324,8 @@ def test_simple_room_exported_by_blender(tmp_path):
     with zipfile.ZipFile(f"{out}.zip") as z:
         assert sorted(z.namelist()) == sorted(["carte.json", *(f["file"] for f in files)])
     seen = json.loads((out / "analyse.json").read_text(encoding="utf-8"))
+    # DC-18, DC-19 : l'image de base est celle de la scène sans portes, éléments mobiles ni éléments MJ.
+    assert seen["base_vs_reference"] < 0.001, seen["base_vs_reference"]  # 0,0 en pratique ; le piège seul : 0,007
     for amb in ("jour", "crepuscule", "nuit"):
         m = seen[amb]
         assert m["shape"] == [240, 320]
