@@ -6,6 +6,10 @@ Script unique, servi tel quel par la passerelle MCP au créateur d'univers, que 
         --sortie ./crypte --droits
     python export_carte3d.py --blend scene.blend ...          (module bpy installé par pip)
 
+Scène de région (lot 4, DC-11) : `--region` exporte la carte de région ; `--decoupe --origine X,Y` découpe dans la scène
+de région la zone d'une carte de combat en extérieur et l'enregistre comme une nouvelle scène à détailler, dont l'export
+porte la place de la carte dans la région.
+
 Il lit la scène, fixe la caméra (vue du dessus, orthographique, calée sur la grille) et l'éclairage (le même pour tous,
 DC-6), rend une image par ambiance (DC-4) et un calque par état d'élément mobile (DC-5), tire de la scène les murs,
 portes, fenêtres, lumières et hauteurs dans le modèle de rpg-codex (DC-7), contrôle ce qui se mesure (DC-14) et écrit
@@ -28,7 +32,7 @@ import zipfile
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
-KIT_VERSION = "1.0.0"
+KIT_VERSION = "1.1.0"
 FORMAT = "rpg-carte-3d"
 FORMAT_VERSION = 1
 PREFIXES = ("wall", "window", "door", "light", "elev", "difficult", "prop", "gm")
@@ -40,6 +44,8 @@ MAX_SIDE, MAX_PIXELS = 8192, 40_000_000  # limites d'une image de carte dans rpg
 MAX_WALLS, MAX_LIGHTS, MAX_ZONES = 5000, 500, 500
 TOL = 0.1  # tolérance des contrôles, en fraction de case
 DEFAULT_BRIGHT, DEFAULT_DIM = 4.0, 8.0  # rayons d'une torche, en cases
+SCENE_PROP = "rpg_carte3d"  # propriété de la scène exportée : {"map_id", "level", "size_m"}
+CUT_PROP = "rpg_decoupe"  # propriété d'une scène découpée : {"region", "origin_m", "region_m"}
 
 Point = tuple[float, float]
 
@@ -187,13 +193,13 @@ def _bbox(grid: Grid, corners: Sequence[Sequence[float]]) -> list[float]:
     return [max(0.0, x0), max(0.0, y0), min(1.0, x1), min(1.0, y1)]
 
 
-def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
+def build(objects: Sequence[dict[str, Any]], grid: Grid, *, region: bool = False) -> dict[str, Any]:
     """Objets de la scène (relevés par `collect`, ou écrits à la main dans les tests) → données de la carte.
 
     Un objet : {"name", "corners" (8 coins du monde), "verts" (sommets x, y du monde), "props" (propriétés
     personnalisées), "color" (couleur d'une lumière Blender ou None), "location" (x, y, z), "top_area" (aire vue du
     dessus des faces tournées vers le haut, ou None), "parents" (noms des parents, du plus proche au plus lointain)}. Rien de ce que rpg-codex refuserait n'en sort : l'élément est
-    retiré et signalé.
+    retiré et signalé. Une carte de région (`region`) n'a pas besoin de murs.
     Retourne {"walls", "lights", "elevation_zones", "difficult_terrain", "layers", "base_hidden", "controls"}.
     """
     controls: list[dict[str, Any]] = []
@@ -417,7 +423,7 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
         for st, ob in sorted(states.items()):
             add_layer(element, "prop", ident, st, ob, initial=st == initial, visibility="gm" if under_gm else "all")
 
-    if not walls:
+    if not walls and not region:
         control("aucun_mur")
     # Murs fermés : chaque extrémité touche un autre mur, une porte, une fenêtre ou le bord de la carte.
     eps = TOL * grid.cell_m
@@ -442,6 +448,38 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
             "layers": layers, "base_hidden": sorted(set(base_hidden)), "controls": controls}
 
 
+def cut_bbox(origin: Sequence[float], grid: Grid, region_m: Sequence[float]) -> list[float] | None:
+    """Emprise sur l'image de la région d'une carte découpée à `origin` (mètres, coin sud-ouest dans la scène de région)
+    et de la taille de `grid` : fractions [x0, y0, x1, y1], origine en haut à gauche ; None si elle sort de la région."""
+    (ox, oy), (rw, rh) = origin, region_m
+    if rw <= 0 or rh <= 0:
+        return None
+    eps = 1e-6
+    x0, x1 = ox / rw, (ox + grid.width_m) / rw
+    y0, y1 = (rh - oy - grid.height_m) / rh, (rh - oy) / rh
+    if x0 < -eps or y0 < -eps or x1 > 1 + eps or y1 > 1 + eps:
+        return None
+    return [round(min(1.0, max(0.0, v)), 6) for v in (x0, y0, x1, y1)]
+
+
+def region_link(cut: dict[str, Any] | None, grid: Grid, data: dict[str, Any]) -> dict[str, Any] | None:
+    """Lien d'une scène découpée vers sa région, avec l'emprise de la grille réellement exportée."""
+    if not cut:
+        return None
+    bbox = cut_bbox(cut["origin_m"], grid, cut["region_m"])
+    if bbox is None:
+        data["controls"].append({"code": "decoupe_hors_region", "element": None,
+                                 "detail": {"region": cut["region"], "origin_m": list(cut["origin_m"])}})
+        return None
+    return {"map_id": cut["region"], "bbox": bbox}
+
+
+def outside(corners: Sequence[Sequence[float]], x0: float, y0: float, x1: float, y1: float) -> bool:
+    """Boîte (coins du monde) entièrement hors du rectangle [x0, x1] × [y0, y1], vu du dessus."""
+    xs, ys = [c[0] for c in corners], [c[1] for c in corners]
+    return max(xs) < x0 or min(xs) > x1 or max(ys) < y0 or min(ys) > y1
+
+
 def layer_file(ambiance: str, layer: dict[str, Any]) -> str:
     """`calques/<ambiance>/<type>.<id>[.<état>].png` : le point n'entre ni dans un id ni dans un état, pas de collision."""
     state = f".{layer['state']}" if layer["state"] else ""
@@ -453,7 +491,8 @@ def all_controls(data: dict[str, Any], rights: bool) -> list[dict[str, Any]]:
 
 
 def manifest(*, map_id: str, names: dict[str, str], grid: Grid, ambiances: Sequence[str], data: dict[str, Any],
-             files: dict[str, str], rights: bool, blender: str) -> dict[str, Any]:
+             files: dict[str, str], rights: bool, blender: str, level: str = "place",
+             region: dict[str, Any] | None = None) -> dict[str, Any]:
     """Manifeste `carte.json` ; `files` donne le sha256 de chaque fichier écrit (chemin relatif au paquet)."""
     def ref(path: str) -> dict[str, str]:
         return {"file": path, "sha256": files[path]}
@@ -461,10 +500,10 @@ def manifest(*, map_id: str, names: dict[str, str], grid: Grid, ambiances: Seque
     controls = all_controls(data, rights)
     layers = [{k: layer[k] for k in ("element", "kind", "id", "state", "visibility", "secret", "initial", "bbox")}
               | {"files": {a: ref(layer_file(a, layer)) for a in ambiances}} for layer in data["layers"]]
-    return {
+    doc = {
         "format": FORMAT, "version": FORMAT_VERSION,
         "kit": {"version": KIT_VERSION, "blender": blender},
-        "map": {"id": map_id, "name": names},
+        "map": {"id": map_id, "name": names} | ({"level": level} if level != "place" else {}),
         "grid": {"cells": [grid.cells_x, grid.cells_y], "cell_px": grid.px, "distance_per_cell": grid.distance,
                  "unit": grid.unit, "cell_m": round(grid.cell_m, 4)},
         "image": {"width": grid.cells_x * grid.px, "height": grid.cells_y * grid.px},
@@ -477,6 +516,9 @@ def manifest(*, map_id: str, names: dict[str, str], grid: Grid, ambiances: Seque
         "rights": {"declared": rights},
         "controls": controls,
     }
+    if region is not None:
+        doc["region"] = region
+    return doc
 
 
 def sha256(path: str) -> str:
@@ -497,24 +539,43 @@ def report(controls: Sequence[dict[str, Any]]) -> str:
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     argv = list(argv[argv.index("--") + 1:] if "--" in argv else argv[1:])
     ap = argparse.ArgumentParser(prog="export_carte3d.py", description="Kit d'export des cartes 3D de JDR 4.0")
-    ap.add_argument("--id", required=True, help="identifiant de la carte, map/<slug>")
+    ap.add_argument("--id", help="identifiant de la carte, map/<slug> (sauf avec --decoupe)")
     ap.add_argument("--nom-fr")
     ap.add_argument("--nom-en")
     ap.add_argument("--grille", required=True, help="LARGEURxHAUTEUR en cases, ex. 12x10")
     ap.add_argument("--distance", type=float, required=True, help="distance d'une case (module de règles)")
     ap.add_argument("--unite", choices=("ft", "m"), required=True, help="unité de la distance (module de règles)")
     ap.add_argument("--px", type=int, default=100, help="pixels par case (100 par défaut)")
-    ap.add_argument("--ambiances", default="jour,crepuscule,nuit", help="parmi " + ",".join(AMBIANCES))
+    ap.add_argument("--ambiances", help="parmi " + ",".join(AMBIANCES) + " (jour,crepuscule,nuit par défaut ; jour "
+                    "pour une région)")
     ap.add_argument("--echantillons", type=int, default=32, help="échantillons Cycles (32 par défaut)")
-    ap.add_argument("--sortie", required=True, help="dossier du paquet (ou du rendu de contrôle)")
+    ap.add_argument("--sortie", required=True,
+                    help="dossier du paquet (ou du rendu de contrôle) ; avec --decoupe, fichier .blend de la découpe")
+    ap.add_argument("--region", action="store_true", help="scène de région : carte de région de la Carte du monde")
+    ap.add_argument("--decoupe", action="store_true",
+                    help="découper dans la scène de région (exportée avec --region) la zone de la grille à --origine")
+    ap.add_argument("--origine", help="avec --decoupe : X,Y en mètres du coin sud-ouest de la zone dans la région")
     ap.add_argument("--controle", action="store_true", help="rendu de contrôle seulement, sans paquet")
     ap.add_argument("--droits", action="store_true",
                     help="le créateur déclare que modèles et textures sont à lui ou libres de droits (DC-22)")
     ap.add_argument("--zip", action="store_true", help="écrire aussi <sortie>.zip")
     ap.add_argument("--blend", help="scène à ouvrir (module bpy ; avec blender -b, passer la scène à Blender)")
     args = ap.parse_args(argv)
-    if not MAP_ID.match(args.id):
+    if args.decoupe:
+        if args.region or args.controle:
+            ap.error("--decoupe ne se combine ni avec --region ni avec --controle")
+        m = re.fullmatch(r"\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*", args.origine or "")
+        if not m:
+            ap.error("--origine : X,Y en mètres (ex. 1200,800)")
+        args.origine = (float(m[1]), float(m[2]))
+        if not args.sortie.endswith(".blend"):
+            ap.error("--sortie : fichier .blend de la scène découpée")
+    elif args.origine is not None:
+        ap.error("--origine va avec --decoupe")
+    if not args.decoupe and not (args.id and MAP_ID.match(args.id)):
         ap.error("--id : map/<slug> (minuscules, chiffres, - ou _)")
+    if args.ambiances is None:
+        args.ambiances = "jour" if args.region else "jour,crepuscule,nuit"
     args.ambiances = [a for a in args.ambiances.split(",") if a]
     if not args.ambiances or any(a not in AMBIANCES for a in args.ambiances) or len(set(args.ambiances)) != len(
             args.ambiances):
@@ -694,9 +755,15 @@ def export(bpy: Any, args: argparse.Namespace) -> int:
     grid: Grid = args.grid
     out = os.path.abspath(args.sortie)
     os.makedirs(out, exist_ok=True)
-    data = build(collect(bpy), grid)
+    scene = bpy.context.scene
+    data = build(collect(bpy), grid, region=args.region)
+    cut = None if args.region else _json_prop(scene, CUT_PROP)
+    region = region_link(cut, grid, data)
     hidden = set(data["base_hidden"])
-    if not args.controle:  # ambiances/ et calques/ appartiennent au kit (guide) ; rien d'autre n'est effacé
+    if not args.controle:
+        # La scène conservée dit ce qu'elle est : une découpe ultérieure y lit l'étendue de la région.
+        scene[SCENE_PROP] = json.dumps({"map_id": args.id, "level": "region" if args.region else "place",
+                                        "size_m": [grid.width_m, grid.height_m]})  # ambiances/ et calques/ appartiennent au kit (guide) ; rien d'autre n'est effacé
         for old in ("ambiances", "calques"):
             shutil.rmtree(os.path.join(out, old), ignore_errors=True)
         try:
@@ -734,7 +801,8 @@ def export(bpy: Any, args: argparse.Namespace) -> int:
     files = {path: sha256(os.path.join(out, path)) for path in listed}
     names = {"fr": args.nom_fr or args.id.split("/", 1)[1], "en": args.nom_en or args.nom_fr or args.id.split("/", 1)[1]}
     doc = manifest(map_id=args.id, names=names, grid=grid, ambiances=args.ambiances, data=data, files=files,
-                   rights=args.droits, blender=bpy.app.version_string)
+                   rights=args.droits, blender=bpy.app.version_string, level="region" if args.region else "place",
+                   region=region)
     with open(os.path.join(out, "carte.json"), "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, indent=1)
     if args.zip:
@@ -745,12 +813,64 @@ def export(bpy: Any, args: argparse.Namespace) -> int:
     return 0
 
 
+def _json_prop(scene: Any, key: str) -> dict[str, Any] | None:
+    try:
+        value = json.loads(scene.get(key) or "null")
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def decoupe(bpy: Any, args: argparse.Namespace) -> int:
+    """Découpe (DC-11) : la zone de la grille à `--origine` dans la scène de région devient une nouvelle scène, qui va de
+    (0, 0) à la taille de la grille comme toute carte de combat. Les objets entièrement hors de la zone (à deux cases
+    près) sont retirés, les autres déplacés ; la scène de région n'est pas modifiée sur le disque."""
+    if args.blend:
+        bpy.ops.wm.open_mainfile(filepath=os.path.abspath(args.blend))
+    scene = bpy.context.scene
+    meta = _json_prop(scene, SCENE_PROP)
+    if not meta or meta.get("level") != "region":
+        print("Erreur : ouvrez la scène d'une région exportée avec --region (scene.blend de son paquet).")
+        return 2
+    grid: Grid = args.grid
+    ox, oy = args.origine
+    if cut_bbox((ox, oy), grid, meta["size_m"]) is None:
+        print(f"Erreur : la zone de {grid.width_m:g} × {grid.height_m:g} m à ({ox:g}, {oy:g}) sort de la région "
+              f"({meta['size_m'][0]:g} × {meta['size_m'][1]:g} m).")
+        return 2
+    from mathutils import Vector  # fourni par Blender
+    margin = 2 * grid.cell_m
+    box = (ox - margin, oy - margin, ox + grid.width_m + margin, oy + grid.height_m + margin)
+
+    def away(ob: Any) -> bool:
+        corners = [tuple(ob.matrix_world @ Vector(c)) for c in ob.bound_box]
+        return outside(corners, *box) and all(away(child) for child in ob.children)
+
+    removed = [ob for ob in scene.objects if ob.parent is None and away(ob)]
+    for ob in removed:
+        for child in ob.children_recursive:
+            bpy.data.objects.remove(child, do_unlink=True)
+        bpy.data.objects.remove(ob, do_unlink=True)
+    for ob in scene.objects:
+        if ob.parent is None:
+            ob.location.x -= ox
+            ob.location.y -= oy
+    scene[CUT_PROP] = json.dumps({"region": meta["map_id"], "origin_m": [ox, oy], "region_m": meta["size_m"]})
+    del scene[SCENE_PROP]
+    out = os.path.abspath(args.sortie)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=out, copy=True, compress=True)
+    print(f"Scène découpée : {out} ({len(removed)} objets hors de la zone retirés). Détaillez-la, puis exportez-la "
+          f"avec --grille {grid.cells_x}x{grid.cells_y} --distance {grid.distance:g} --unite {grid.unit}.")
+    return 0
+
+
 def main(argv: Sequence[str]) -> int:
     args = parse_args(argv)
     import bpy  # Blender (blender -b … --python) ou module bpy
     if bpy.app.version < (5, 0, 0):
         print(f"Attention : kit vérifié avec Blender 5.3, version {bpy.app.version_string} non vérifiée.")
-    return export(bpy, args)
+    return decoupe(bpy, args) if args.decoupe else export(bpy, args)
 
 
 if __name__ == "__main__":
