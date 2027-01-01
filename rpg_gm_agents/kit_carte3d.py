@@ -346,21 +346,13 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
             else:
                 difficult.append({"id": ident, "c": c})
 
+    refused: list[tuple[str, dict[str, Any]]] = []
     for ident, states in sorted(doors.items()):
         element = f"door:{ident}"
         base_hidden += [ob["name"] for st, ob in states.items() if st != "wall"]
         if not fresh("walls", ident, element):
             if "wall" in states:  # porte refusée : son aspect de mur reste sur la base, un mur le double pour la vue
-                a, b = centerline(states["wall"]["corners"])
-                c = seg_c(element, a, b)
-                n = 1
-                while f"mur-secret-{n}" in seen["walls"]:
-                    n += 1
-                if c is not None:
-                    seen["walls"].add(f"mur-secret-{n}")
-                    walls.append({"id": f"mur-secret-{n}", "kind": "wall", "c": c} | (
-                        {"height": h} if (h := top(states["wall"])) is not None else {}))
-                    segments.append(("wall", f"mur-secret-{n}", a, b))
+                refused.append((element, states["wall"]))
             continue
         merged: dict[str, Any] = {}
         for st in ("wall", "open", "closed"):  # l'état « fermée » l'emporte
@@ -402,14 +394,27 @@ def build(objects: Sequence[dict[str, Any]], grid: Grid) -> dict[str, Any]:
             if st in states:
                 add_layer(element, "door", ident, st, states[st], secret=secret, initial=st == "closed")
 
+    for element, ob in refused:  # après toutes les portes : un id généré ne prend jamais celui d'une vraie porte
+        a, b = centerline(ob["corners"])
+        c = seg_c(element, a, b)
+        n = 1
+        while f"mur-secret-{n}" in seen["walls"]:
+            n += 1
+        if c is not None:
+            seen["walls"].add(f"mur-secret-{n}")
+            walls.append({"id": f"mur-secret-{n}", "kind": "wall", "c": c} | (
+                {"height": h} if (h := top(ob)) is not None else {}))
+            segments.append(("wall", f"mur-secret-{n}", a, b))
+
     for ident, states in sorted(props.items()):
         element = f"prop:{ident}"
         if not fresh("prop", ident, element):
             continue
         initial = next((str(ob["props"]["state"]) for ob in states.values() if ob["props"].get("state") in states),
                        sorted(states)[0])
+        # Ennemi à états rangé sous gm: : un seul état sous un élément MJ suffit à réserver tout l'élément au MJ.
+        under_gm = any(name.startswith("gm:") for ob in states.values() for name in ob.get("parents", ()))
         for st, ob in sorted(states.items()):
-            under_gm = any(name.startswith("gm:") for name in ob.get("parents", ()))  # ennemi à états rangé sous gm:
             add_layer(element, "prop", ident, st, ob, initial=st == initial, visibility="gm" if under_gm else "all")
 
     if not walls:

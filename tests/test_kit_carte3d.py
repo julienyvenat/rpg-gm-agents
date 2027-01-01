@@ -334,6 +334,18 @@ def test_secrets_survive_odd_nesting_and_refused_doors():
     assert codex_problems(data) == []
 
 
+def test_stand_in_walls_never_take_a_door_id_and_one_gm_state_makes_the_whole_prop_gm():
+    obs = [wall("wall:aa", 1, 2, 1, 3), wall("door:aa@wall", 7, 3, 7, 4),
+           wall("door:mur-secret-1@closed", 3, 1, 4, 1), box("door:mur-secret-1@open", 2.9, 1, 3.1, 2)]
+    data = kit.build(obs, GRID)
+    assert ("id_double", "door:mur-secret-1") not in codes(data)
+    assert [w["id"] for w in data["walls"] if w["kind"] == "door"] == ["mur-secret-1"]
+    assert any(w["id"].startswith("mur-secret-") and w["kind"] == "wall" for w in data["walls"])
+    half = [box("prop:m@a", 5, 4, 5.5, 4.5), box("prop:m@b", 5, 4, 5.5, 4.5)]
+    half[0]["parents"] = ["gm:g"]
+    assert {lay["visibility"] for lay in kit.build(half, GRID)["layers"]} == {"gm"}
+
+
 def test_secret_flag_written_as_text_stays_secret():
     obs = [ob for ob in room() if not ob["name"].startswith("door:secrete")]
     obs += [wall("door:s@closed", 7, 3, 7, 4, secret="true"), box("door:s@open", 6, 2.9, 7, 3.1)]
