@@ -24,6 +24,8 @@ from tests.test_claude_gateway import HEADERS, HUB, PUBLIC, Rpc
 CELIA, CORA, EVE, REVOKED, CLOSED = ("rpgca_" + c * 43 for c in "CKEXZ")
 SUBS = {CELIA: "user/celia", CORA: "user/cora", EVE: "user/eve"}
 CONV = "conv-2026-11-28"
+SECRET = "s3cr3t-0ne-time_" + "a" * 27
+SEND_URL = "https://codex.test/api/v1/map-uploads/" + SECRET
 
 
 def principal(sub, creator=True):
@@ -114,6 +116,18 @@ class FakeCodex:
             return {"kind": "random_tables", "target_id": ident, "status": "queued", "revision": 1}
         if tool == "undo_conversation_writes":
             return {"undone": [e for e, v in u["entities"].items() if v.get("conversation_id") == args["request"]["conversation_id"]]}
+        uploads = u.setdefault("uploads", {})
+        if tool == "request_map_3d_upload":  # YVE-557 : adresse d'envoi à usage unique du zip de la carte 3D
+            upload_id = f"{len(uploads) + 1:024x}"
+            uploads[upload_id] = {"upload_id": upload_id, "universe_id": ident, "state": "waiting", "sub": sub}
+            return {"upload_id": upload_id, "universe_id": ident, "state": "waiting", "expires_at": "2027-01-01T18:00:00Z",
+                    "upload_url": getattr(self, "upload_url", SEND_URL), "method": "PUT",
+                    "content_type": "application/zip", "max_bytes": 50331648}
+        if tool == "get_map_3d_upload":
+            found = uploads.get(args["upload_id"])
+            if found is None or found["sub"] != sub:
+                return self.error("not_found")
+            return {k: v for k, v in found.items() if k != "sub"}
         if tool == "attach_rules_system":
             if args["expected_revision"] != u["revision"]:
                 return self.error("conflict")
@@ -202,7 +216,8 @@ def test_map_3d_guide_and_kit_are_served_to_creators_only(setup):
     for lang, words in (("fr", ("Nommer les objets", "door:<id>@wall", "Principes de carte", "Rendu de contrôle",
                                 "--distance", "zones.default_cell_feet", "carte.json")),
                         ("en", ("Naming objects", "door:<id>@wall", "Map principles", "Control render",
-                                "--distance", "zones.default_cell_feet", "carte.json"))):
+                                "--distance", "zones.default_cell_feet", "carte.json", "creator_import_map_3d",
+                                "creator_get_map_3d_import"))):
         guide = celia.post("resources/read", {"uri": f"{guide_cartes3d.GUIDE_URI}/{lang}"}).json()["result"]["contents"][0]
         assert guide["mimeType"] == "text/markdown"
         assert all(w in guide["text"] for w in words) and guide_cartes3d.KIT_URI in guide["text"]
@@ -220,6 +235,79 @@ def test_map_3d_guide_and_kit_are_served_to_creators_only(setup):
     assert "error" in closed
     failed, err = Rpc(client, CLOSED).call("creator_get_map_3d_kit")
     assert failed and err["error"]["code"] == "not_found"
+
+
+def test_the_creator_gets_a_one_time_address_and_the_command_to_send_the_3d_package(setup):
+    """CDC « Décors et cartes de combat en 3D », lot 1, critère 2 (YVE-557) : le paquet ne passe jamais par l'IA (la
+    passerelle borne ses requêtes à 256 Kio) ; l'outil rend l'adresse du codex et la commande curl qui y envoie le zip."""
+    client, codex, tokens, _, _ = setup
+    celia, U = Rpc(client, CELIA), "universe/brume"
+    ok(celia.call("creator_create_universe", universe_id=U, name=text("Brume"), edition_id="text-only"))
+    assert {"creator_import_map_3d", "creator_get_map_3d_import"} <= celia.tools()
+    upload = ok(celia.call("creator_import_map_3d", universe_id=U, options={"visibility": "players"},
+                           conversation_id=CONV, lang="en"))
+    tool, args, token = codex.calls[-1]
+    assert tool == "request_map_3d_upload" and token == "codex|user/celia|universe/brume"  # jeton du membre, cet univers
+    assert args == {"universe_id": U, "options": {"visibility": "players"}, "conversation_id": CONV, "lang": "en"}
+    assert upload["upload_url"] == SEND_URL and upload["upload_id"] == "1".zfill(24) and upload["state"] == "waiting"
+    assert upload["command"] == ("curl --fail-with-body -X PUT -H 'Content-Type: application/zip' "
+                                 f"--data-binary '@<slug>.zip' {SEND_URL}")
+    # Résultat relu par l'identifiant de l'envoi, au nom du membre.
+    codex.universes[U]["uploads"][upload["upload_id"]].update(
+        state="refused", error={"code": "map_package_invalid", "details": [{"path": "scene.blend", "issue": "missing_file"}]})
+    result = ok(celia.call("creator_get_map_3d_import", universe_id=U, upload_id=upload["upload_id"]))
+    assert codex.calls[-1][:2] == ("get_map_3d_upload", {"universe_id": U, "upload_id": upload["upload_id"]})
+    assert result["state"] == "refused" and result["error"]["details"][0]["path"] == "scene.blend"
+    # Options : un objet, seulement ; un identifiant d'envoi mal formé n'atteint pas le codex.
+    before = len(codex.calls)
+    for bad in ({"upload_id": "../x"}, {"upload_id": "A" * 24}, {"upload_id": "1" * 25}):
+        failed, body = celia.call("creator_get_map_3d_import", universe_id=U, **bad)
+        assert failed and body["error"]["code"] == "validation_error"
+    failed, body = celia.call("creator_import_map_3d", universe_id=U, options="gm")
+    assert failed and body["error"]["code"] == "validation_error"
+    assert len(codex.calls) == before
+
+
+@pytest.mark.parametrize("who, expected", [(CELIA, None), (CORA, None), (EVE, "not_found"), (CLOSED, "not_found")])
+def test_only_the_creator_and_co_creators_get_a_3d_upload_address(setup, who, expected):
+    """Par rôle : créatrice et co-créatrice invitée obtiennent une adresse ; un autre membre, comme un univers inconnu ;
+    un membre sans profil créateur (joueur) ne voit pas l'outil. Contributeur et joueur sont refusés par le codex."""
+    client, codex, _, _, _ = setup
+    U = "universe/brume"
+    ok(Rpc(client, CELIA).call("creator_create_universe", universe_id=U, name=text("Brume"), edition_id="text-only"))
+    codex.universes[U]["co"].add("user/cora")
+    member = Rpc(client, who)
+    assert ("creator_import_map_3d" in member.tools()) == (who != CLOSED)
+    failed, body = member.call("creator_import_map_3d", universe_id=U)
+    if expected is None:
+        assert not failed and body["upload_url"] == SEND_URL
+        failed, body = member.call("creator_get_map_3d_import", universe_id=U, upload_id=body["upload_id"])
+        assert not failed and body["state"] == "waiting"
+    else:
+        assert failed and body["error"]["code"] == expected and "upload_url" not in json.dumps(body)
+
+
+def test_the_3d_upload_address_is_never_logged_and_a_strange_address_is_not_turned_into_a_command(setup, caplog):
+    client, codex, _, _, _ = setup
+    celia, U = Rpc(client, CELIA), "universe/brume"
+    ok(celia.call("creator_create_universe", universe_id=U, name=text("Brume"), edition_id="text-only"))
+    caplog.set_level("DEBUG")
+    upload = ok(celia.call("creator_import_map_3d", universe_id=U, conversation_id=CONV))
+    ok(celia.call("creator_get_map_3d_import", universe_id=U, upload_id=upload["upload_id"]))
+    assert SECRET in upload["command"] and caplog.records
+    assert SECRET not in caplog.text and SECRET not in json.dumps([vars(r) for r in caplog.records], default=str)
+    # Seul le secret d'usage unique figure dans l'adresse : aucun jeton du membre, ni de la passerelle.
+    assert CELIA not in upload["upload_url"] and "codex|" not in json.dumps(upload)
+    for strange in ("https://codex.test/api/v1/map-uploads/x; rm -rf ~", "https://codex.test/api/v1/map-uploads/"
+                    + SECRET + "?token=abc", "file:///etc/passwd", "https://codex.test/other/" + SECRET):
+        codex.upload_url = strange
+        failed, body = celia.call("creator_import_map_3d", universe_id=U)
+        assert failed and body["error"]["code"] == "upstream_error" and strange not in json.dumps(body)
+
+
+def test_the_studio_assistant_has_no_3d_upload_tool():
+    from rpg_gm_agents.studio_assistant import TOOLS
+    assert not {t.name for t in TOOLS} & {"creator_get_map_3d_kit", "creator_import_map_3d", "creator_get_map_3d_import"}
 
 
 def test_guided_creation_end_to_end_with_a_test_mcp_client(setup):

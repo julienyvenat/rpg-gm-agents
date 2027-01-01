@@ -122,8 +122,13 @@ Contrôles signalés, sans bloquer l'export :
 Le dossier `<slug>` (et `<slug>.zip`) contient `carte.json`, `ambiances/<ambiance>.webp`,
 `calques/<ambiance>/<type>.<id>[.<état>].png`, `scene.blend` (textures emballées) et `controle.png`. `carte.json`
 donne la grille, les murs, portes, fenêtres, lumières et hauteurs dans le modèle des cartes de la plateforme, la
-place de chaque calque, le sha256 de chaque fichier et les contrôles. L'envoi du paquet à la plateforme arrive avec la
-réception des cartes 3D ; d'ici là, gardez-le.
+place de chaque calque, le sha256 de chaque fichier et les contrôles.
+
+Pour l'envoyer à l'univers, ne lisez jamais le zip et ne le passez pas en base64 : appelez `creator_import_map_3d`
+(options : `expected_revision` pour remplacer une carte existante, `visibility`), puis lancez sa `command` dans le
+dossier du zip, en remplaçant `<slug>.zip` par le nom du fichier. L'adresse ne sert qu'une fois, dix minutes. La
+réponse de curl est la carte ou le refus ; `creator_get_map_3d_import` relit le résultat et, pour un refus
+`map_package_invalid`, chaque manque à corriger dans Blender avant de réexporter.
 """, "en": """# 3D map building guide
 
 For the AI of a universe creator who has Blender. You build the map in 3D in the creator's Blender, look at a control
@@ -224,7 +229,13 @@ Checks reported, without blocking the export:
 The `<slug>` folder (and `<slug>.zip`) holds `carte.json`, `ambiances/<ambiance>.webp`,
 `calques/<ambiance>/<type>.<id>[.<state>].png`, `scene.blend` (textures packed) and `controle.png`. `carte.json` gives
 the grid, walls, doors, windows, lights and heights in the platform's map model, where each layer goes, the sha256 of
-each file and the checks. Sending the package to the platform comes with 3D map reception; until then, keep it.
+each file and the checks.
+
+To send it to the universe, never read the zip or pass it as base64: call `creator_import_map_3d` (options:
+`expected_revision` to replace an existing map, `visibility`), then run its `command` in the zip's folder, replacing
+`<slug>.zip` with the file name. The address works once, for ten minutes. curl's answer is the map or the refusal;
+`creator_get_map_3d_import` reads the result again and, for a `map_package_invalid` refusal, each gap to fix in
+Blender before exporting again.
 """}
 
 

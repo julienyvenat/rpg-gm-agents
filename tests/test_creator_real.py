@@ -4,6 +4,8 @@ invité autorisé puis retiré ; connexion révoquée refusée.
 
 Seul Claude est remplacé par ce client de test ; la passerelle tourne en processus avec ses vrais clients du hub
 (introspection, jetons du codex par univers) et du codex (MCP HTTP). Ignoré si les services frères manquent."""
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -191,3 +193,54 @@ def test_rules_system_and_map_tools_on_the_real_stack(stack, gateway):
                   conversation_id=CONV))
     refused(celia.call("creator_get_map", universe_id=MU, map_id="map/archipel"))
     assert ok(celia.call("creator_list_maps", universe_id=MU))["items"] == []
+
+
+def test_a_3d_map_package_is_sent_by_the_command_of_creator_import_map_3d_on_the_real_stack(stack, gateway, tmp_path):
+    """CDC « Décors et cartes de combat en 3D », lot 1, critère 2 (YVE-557) : le paquet de référence du lot 0, envoyé au
+    vrai codex par la commande curl que rend la passerelle, sans passer par elle ; résultat relu par la passerelle."""
+    import shutil
+    import subprocess
+    import zipfile
+    from tests.support.real_stack import ROOT
+    package = ROOT / "rpg-codex" / "tests" / "fixtures" / "carte3d-salle.zip"
+    if not package.is_file() or shutil.which("curl") is None:
+        pytest.skip("paquet de référence du codex (lot 1) ou curl absent")
+    TU = "universe/salles"  # la pile est partagée avec les tests précédents : univers distinct
+    stack.hub_cmd(op="member", user="eve")
+    celia, eve = (Rpc(gateway, stack.hub_cmd(op="claude_token", user=u)["token"]) for u in ("admin", "eve"))
+    ok(celia.call("creator_create_universe", universe_id=TU, name=text("Salles"), edition_id=EDITION, conversation_id=CONV))
+
+    def send(upload, path):
+        command = upload["command"].replace("'@<slug>.zip'", "'@" + path.name + "'")
+        return subprocess.run(["sh", "-c", command], cwd=path.parent, capture_output=True, text=True, timeout=60)
+
+    upload = ok(celia.call("creator_import_map_3d", universe_id=TU, options={"visibility": "players"}, conversation_id=CONV))
+    assert upload["upload_url"].startswith(stack.urls["codex"] + "/api/v1/map-uploads/")
+    assert ok(celia.call("creator_get_map_3d_import", universe_id=TU, upload_id=upload["upload_id"]))["state"] == "waiting"
+    shutil.copy(package, tmp_path / "salle.zip")
+    sent = send(upload, tmp_path / "salle.zip")
+    assert sent.returncode == 0, sent.stdout + sent.stderr
+    assert json.loads(sent.stdout)["id"] == "map/salle"
+    done = ok(celia.call("creator_get_map_3d_import", universe_id=TU, upload_id=upload["upload_id"]))
+    assert done["state"] == "done" and done["map"]["way"] == "3d" and done["map"]["visibility"] == "players"
+    assert ok(celia.call("creator_get_map", universe_id=TU, map_id="map/salle"))["revision"] == done["map"]["revision"]
+    provenance = ok(celia.call("creator_get_provenance", universe_id=TU, resource_id="map/salle"))["provenance"]
+    assert provenance["created"]["origin"] == "ai" and provenance["created"]["conversation_id"] == CONV
+    # Adresse servie : un second envoi est refusé.
+    assert send(upload, tmp_path / "salle.zip").returncode != 0
+
+    # Paquet incomplet : refusé avec chaque manque, relu par la passerelle ; la carte d'avant reste.
+    with zipfile.ZipFile(package) as source, zipfile.ZipFile(tmp_path / "incomplet.zip", "w") as broken:
+        for item in source.infolist():
+            if not item.filename.endswith("scene.blend"):
+                broken.writestr(item, source.read(item))
+    again = ok(celia.call("creator_import_map_3d", universe_id=TU, options={"expected_revision": done["map"]["revision"]}))
+    assert send(again, tmp_path / "incomplet.zip").returncode != 0
+    refusal = ok(celia.call("creator_get_map_3d_import", universe_id=TU, upload_id=again["upload_id"]))
+    assert refusal["state"] == "refused" and refusal["error"]["code"] == "map_package_invalid"
+    assert any(d["path"].endswith("scene.blend") for d in refusal["error"]["details"]), refusal
+    assert ok(celia.call("creator_get_map", universe_id=TU, map_id="map/salle"))["version"] == 1
+
+    # Un autre membre : ni adresse, ni lecture du résultat.
+    refused(eve.call("creator_import_map_3d", universe_id=TU))
+    refused(eve.call("creator_get_map_3d_import", universe_id=TU, upload_id=upload["upload_id"]))
