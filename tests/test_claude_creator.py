@@ -251,7 +251,7 @@ def test_the_creator_gets_a_one_time_address_and_the_command_to_send_the_3d_pack
     assert args == {"universe_id": U, "options": {"visibility": "players"}, "conversation_id": CONV, "lang": "en"}
     assert upload["upload_url"] == SEND_URL and upload["upload_id"] == "1".zfill(24) and upload["state"] == "waiting"
     assert upload["command"] == ("curl --fail-with-body -X PUT -H 'Content-Type: application/zip' "
-                                 f"--data-binary @<slug>.zip {SEND_URL}")
+                                 f"--data-binary '@<slug>.zip' {SEND_URL}")
     # Résultat relu par l'identifiant de l'envoi, au nom du membre.
     codex.universes[U]["uploads"][upload["upload_id"]].update(
         state="refused", error={"code": "map_package_invalid", "details": [{"path": "scene.blend", "issue": "missing_file"}]})

@@ -286,7 +286,7 @@ def send_command(upload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(url, str) or not SEND_URL.match(url):
         raise CreatorError({"code": "upstream_error"})
     return upload | {"command": "curl --fail-with-body -X PUT -H 'Content-Type: application/zip' "
-                                f"--data-binary @<slug>.zip {url}"}
+                                f"--data-binary '@<slug>.zip' {url}"}
 
 
 class CreatorProfile:

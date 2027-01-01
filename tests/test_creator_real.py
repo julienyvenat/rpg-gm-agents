@@ -211,7 +211,7 @@ def test_a_3d_map_package_is_sent_by_the_command_of_creator_import_map_3d_on_the
     ok(celia.call("creator_create_universe", universe_id=TU, name=text("Salles"), edition_id=EDITION, conversation_id=CONV))
 
     def send(upload, path):
-        command = upload["command"].replace("@<slug>.zip", "@" + path.name)
+        command = upload["command"].replace("'@<slug>.zip'", "'@" + path.name + "'")
         return subprocess.run(["sh", "-c", command], cwd=path.parent, capture_output=True, text=True, timeout=60)
 
     upload = ok(celia.call("creator_import_map_3d", universe_id=TU, options={"visibility": "players"}, conversation_id=CONV))
