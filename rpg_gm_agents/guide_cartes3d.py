@@ -44,7 +44,8 @@ les cartes restent en 2D (images générées, imports, murs détectés ou dessin
 
 ## 3. Nommer les objets
 Le kit ne lit que les noms. Tout objet sans « : » dans son nom est du décor fixe, rendu sur l'image de base. Un enfant
-suit son parent : un coffre de plusieurs pièces se range sous un seul objet nommé.
+sans nom suit son parent : un coffre de plusieurs pièces se range sous un seul objet nommé. Un enfant nommé (un trésor
+`gm:` rangé dans un coffre) garde son propre rôle. Un objet au préfixe inconnu n'est jamais rendu sur l'image de base.
 
 | Nom | Sens | Propriétés personnalisées |
 |---|---|---|
@@ -53,7 +54,7 @@ suit son parent : un coffre de plusieurs pièces se range sous un seul objet nom
 | `door:<id>@closed`, `door:<id>@open` | porte, un objet par état ; `@closed` donne la position | sur `@closed` : `locked` (booléen), `dc` (1 à 40) |
 | `door:<id>@wall` | porte secrète : son aspect de mur ordinaire, **même matériau que le mur voisin** | sur `@closed` : `secret` = vrai, `dc` |
 | `light:<id>` | lumière de jeu (torche, braséro) : calculée en direct par la table, jamais rendue | `bright`, `dim` en cases (4 et 8 par défaut), `on` |
-| `elev:<id>` | zone en hauteur (estrade, toit), **convexe** : coupez une zone en L en plusieurs ; altitude = haut de l'objet | — |
+| `elev:<id>` | zone en hauteur (estrade, toit) : maillage avec faces, **convexe** (coupez une zone en L en plusieurs) ; altitude = haut de l'objet | — |
 | `difficult:<id>` | terrain difficile, **convexe** comme les zones en hauteur | — |
 | `prop:<id>@<état>` | élément mobile (coffre, rocher, mur destructible), un objet par état | `state` : état initial |
 | `gm:<id>` | piège, trésor, ennemi : calque réservé au MJ, jamais sur l'image de base | — |
@@ -96,7 +97,8 @@ blender -b scene.blend --python {kit_filename} -- --id map/<slug> --nom-fr "<nom
 ```
 Avec le module `bpy` : `python {kit_filename} --blend scene.blend --id …` (mêmes options).
 `--droits` : le créateur déclare que les modèles et textures utilisés sont à lui ou libres de droits ; demandez-le-lui.
-Autres options : `--px` (pixels par case, 100 par défaut), `--echantillons` (32 par défaut), `--ambiances`.
+Autres options : `--px` (pixels par case, 100 par défaut), `--echantillons` (32 par défaut), `--ambiances`. Les dossiers `ambiances/` et `calques/` de la sortie appartiennent au kit : ils sont refaits à chaque
+export.
 
 Contrôles signalés, sans bloquer l'export :
 
@@ -107,7 +109,7 @@ Contrôles signalés, sans bloquer l'export :
 | `etat_manquant`, `etat_inconnu`, `etat_invalide` | porte sans `@closed` ou `@open`, état inconnu ou mal nommé |
 | `porte_secrete_sans_mur` | porte secrète sans son état `@wall` : l'image de base montrerait le passage |
 | `hors_carte` | élément hors de la grille (un mur entièrement dehors est retiré) |
-| `id_invalide`, `id_double`, `nom_inconnu` | nom à corriger |
+| `id_invalide`, `id_double`, `nom_inconnu` | nom à corriger (`door:d1` vaut déjà `door:d1@closed`) |
 | `zone_non_convexe` | zone en hauteur ou terrain difficile concave : retirée, à couper en zones convexes |
 | `lumiere_invalide`, `valeur_invalide`, `zone_invalide`, `aucun_mur`, `trop_d_elements` | propriété ou donnée à corriger (l'élément ou la valeur est retiré) |
 | `droits_non_declares`, `textures_non_emballees` | déclaration ou textures manquantes |
@@ -141,8 +143,9 @@ drawn walls): nothing changes.
 - Put walls on grid lines and doors from one grid node to another.
 
 ## 3. Naming objects
-The kit only reads names. Any object without ":" in its name is fixed scenery, rendered on the base image. A child
-follows its parent: a chest made of several parts goes under one named object.
+The kit only reads names. Any object without ":" in its name is fixed scenery, rendered on the base image. An unnamed
+child follows its parent: a chest made of several parts goes under one named object. A named child (a `gm:` treasure
+inside a chest) keeps its own role. An object with an unknown prefix is never rendered on the base image.
 
 | Name | Meaning | Custom properties |
 |---|---|---|
@@ -151,7 +154,7 @@ follows its parent: a chest made of several parts goes under one named object.
 | `door:<id>@closed`, `door:<id>@open` | door, one object per state; `@closed` gives the position | on `@closed`: `locked` (boolean), `dc` (1 to 40) |
 | `door:<id>@wall` | secret door: its plain wall look, **same material as the wall next to it** | on `@closed`: `secret` = true, `dc` |
 | `light:<id>` | game light (torch, brazier): computed live by the table, never rendered | `bright`, `dim` in cells (4 and 8 by default), `on` |
-| `elev:<id>` | raised area (dais, roof), **convex**: split an L-shaped area into several; altitude = top of the object | — |
+| `elev:<id>` | raised area (dais, roof): mesh with faces, **convex** (split an L-shaped area into several); altitude = top of the object | — |
 | `difficult:<id>` | difficult terrain, **convex** like raised areas | — |
 | `prop:<id>@<state>` | movable element (chest, boulder, destructible wall), one object per state | `state`: initial state |
 | `gm:<id>` | trap, treasure, enemy: GM-only layer, never on the base image | — |
@@ -192,7 +195,8 @@ blender -b scene.blend --python {kit_filename} -- --id map/<slug> --nom-fr "<nom
 ```
 With the `bpy` module: `python {kit_filename} --blend scene.blend --id …` (same options).
 `--droits`: the creator declares that the models and textures used are theirs or royalty-free; ask them.
-Other options: `--px` (pixels per cell, 100 by default), `--echantillons` (samples, 32 by default), `--ambiances`.
+Other options: `--px` (pixels per cell, 100 by default), `--echantillons` (samples, 32 by default), `--ambiances`. The `ambiances/` and `calques/` folders of the output belong to the kit: they are rebuilt at each
+export.
 
 Checks reported, without blocking the export:
 
@@ -203,7 +207,7 @@ Checks reported, without blocking the export:
 | `etat_manquant`, `etat_inconnu`, `etat_invalide` | door without `@closed` or `@open`, unknown or badly named state |
 | `porte_secrete_sans_mur` | secret door without its `@wall` state: the base image would show the passage |
 | `hors_carte` | element outside the grid (a wall entirely outside is removed) |
-| `id_invalide`, `id_double`, `nom_inconnu` | name to fix |
+| `id_invalide`, `id_double`, `nom_inconnu` | name to fix (`door:d1` already means `door:d1@closed`) |
 | `zone_non_convexe` | concave raised area or difficult terrain: removed, split it into convex areas |
 | `lumiere_invalide`, `valeur_invalide`, `zone_invalide`, `aucun_mur`, `trop_d_elements` | property or data to fix (the element or value is removed) |
 | `droits_non_declares`, `textures_non_emballees` | missing declaration or textures |
