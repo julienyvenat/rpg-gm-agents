@@ -158,8 +158,6 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     narrator.recaps = lambda campaign_ref, session_id: getattr(
         campaign_memory.recap_for(campaign_ref, before=session_id), "text", None)  # « Précédemment… » (lot 2)
     narrator.world_news = campaign_memory.world.rumors  # nouvelles du monde partagé (partage d'univers, lot 3)
-    turns.recover_interrupted()  # arrêt brutal précédent : les tours restés `running` deviennent `failed`
-    _recover_jobs(engine)
     services = Services(settings, engine, llm, registry, memory, arbiter, narrator, turns, auth, membership, tokens, budgets,
                         table, campaign_memory=campaign_memory)
     from rpg_gm_agents.campaign_journal import CampaignJournal
@@ -170,6 +168,15 @@ def build_services(*, env: Mapping[str, str] | None = None, settings: Settings |
     campaign_memory.prepare = lambda owners, lang: PreparationService(services).run(
         lang=lang, owners=owners, limit=len(owners))  # scènes probables de la séance suivante (mémoire, lot 5)
     return services
+
+
+def recover_interrupted(services: Services) -> None:
+    """Après un arrêt brutal du service principal : ses tours restés `running` deviennent `failed`, ses générations
+    d'architecte interrompues sont reprises. Seul `serve`, qui joue les tours et les générations, l'appelle : les autres
+    processus sur la même base (`prepare --watch`, `identities --watch`, `translate-rules`, MCP stdio) ne touchent jamais
+    au travail en cours du service principal (YVE-541)."""
+    services.turns.recover_interrupted()
+    _recover_jobs(services.engine)
 
 
 def _recover_jobs(engine) -> None:

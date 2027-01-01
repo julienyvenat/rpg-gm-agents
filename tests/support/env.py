@@ -84,7 +84,7 @@ class Env:
                                       "rpg-media": "T"})
         self.services = build_services(
             settings=self.settings, llm=LLMClient(self.provider, self.settings), backends=backends, tokens=tokens,
-            membership=self.membership, engine=make_engine("sqlite://"), enable_planned=planned,
+            membership=self.membership, engine=svc_kw.pop("engine", None) or make_engine("sqlite://"), enable_planned=planned,
             auth=Authenticator(make_jwks_cache(file=self.jwks_file, development=True), issuer=ISSUER), **svc_kw)
         self.app = create_app(self.services)
         self.client = TestClient(self.app)
