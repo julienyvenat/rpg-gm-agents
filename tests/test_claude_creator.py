@@ -310,6 +310,23 @@ def test_the_studio_assistant_has_no_3d_upload_tool():
     assert not {t.name for t in TOOLS} & {"creator_get_map_3d_kit", "creator_import_map_3d", "creator_get_map_3d_import"}
 
 
+def test_map_3d_guide_explains_region_scenes_cut_maps_and_interiors(setup):
+    """CDC « Décors et cartes de combat en 3D », lot 4 : scène de région, découpe, intérieurs à part (DC-11), principes
+    de carte de région (DC-12), lus dans la ressource servie au créateur."""
+    client, *_ = setup
+    celia = Rpc(client, CELIA)
+    for lang, words in (
+            ("fr", ("un repère visible de loin", "une rivière ou une route qui guide le regard",
+                    "le relief lointain qui se perd\n  dans la brume", "Une scène de région", "--region",
+                    "--decoupe --origine", "avec la même grille", "ont leurs **propres scènes**")),
+            ("en", ("a landmark visible from afar", "a river or a road that guides the eye",
+                    "distant relief fading into the mist", "A region scene", "--region", "--decoupe --origine",
+                    "with the same grid", "have their **own scenes**"))):
+        text = celia.post("resources/read", {"uri": f"{guide_cartes3d.GUIDE_URI}/{lang}"}).json()["result"][
+            "contents"][0]["text"]
+        assert all(w in text for w in words), [w for w in words if w not in text]
+
+
 def test_guided_creation_end_to_end_with_a_test_mcp_client(setup):
     client, codex, tokens, _, _ = setup
     celia = Rpc(client, CELIA)

@@ -1,7 +1,8 @@
 """Kit d'export des cartes 3D (CDC « Décors et cartes de combat en 3D », lot 0, DC-5 à DC-10, DC-13, DC-14, DC-18, DC-19).
 
-Partie sans Blender : noms, géométrie, conversions, contrôles, manifeste. Essai sous Blender sur une salle simple
-(`tests/kit_carte3d_salle.py`) : joué seulement si RPG_BLENDER_PYTHON désigne un Python avec le module bpy.
+Partie sans Blender : noms, géométrie, conversions, contrôles, manifeste, région et découpe (lot 4, DC-11). Essais sous
+Blender sur une salle simple (`tests/kit_carte3d_salle.py`) et sur une région et sa clairière découpée
+(`tests/kit_carte3d_region.py`) : joués seulement si RPG_BLENDER_PYTHON désigne un Python avec le module bpy.
 """
 from __future__ import annotations
 
@@ -384,6 +385,68 @@ def test_arguments():
             kit.parse_args(["x", *[v for kv in base.items() for v in kv]])
 
 
+def test_region_scene_needs_no_wall_and_says_its_level():
+    grid = kit.Grid(20, 15, 100, "m", 40)  # région de 2 km × 1,5 km, cases de 100 m
+    assert kit.build([box("relief", 0, 0, 20, 15, 0.0)], grid, region=True)["controls"] == []
+    assert codes(kit.build([box("relief", 0, 0, 20, 15, 0.0)], grid)) == [("aucun_mur", None)]
+    data = kit.build([], grid, region=True)
+    doc = kit.manifest(map_id="map/vallee", names={"fr": "Vallée", "en": "Valley"}, grid=grid, ambiances=["jour"],
+                       data=data, files={p: "0" * 64 for p in ("scene.blend", "controle.png", "ambiances/jour.webp")},
+                       rights=True, blender="5.3.1", level="region")
+    assert doc["map"]["level"] == "region" and "region" not in doc and doc["controls"] == []
+    assert doc["grid"]["cell_m"] == 100 and doc["image"] == {"width": 800, "height": 600}
+    assert codex_problems(doc) == []
+
+
+def test_cut_bbox_is_the_place_of_the_grid_in_the_region_image():
+    grid = kit.Grid(10, 8, 5, "ft", 50)  # 15 m × 12 m
+    # Région de 300 m × 200 m ; coin sud-ouest de la zone à (150, 40) : x de 150 à 165, y de 40 à 52 (nord en haut).
+    assert kit.cut_bbox((150, 40), grid, (300, 200)) == [0.5, round(148 / 200, 6), 0.55, 0.8]
+    assert kit.cut_bbox((0, 0), grid, (15, 12)) == [0.0, 0.0, 1.0, 1.0]  # la région entière
+    for origin in ((-1, 0), (290, 0), (0, 190)):
+        assert kit.cut_bbox(origin, grid, (300, 200)) is None  # la zone sort de la région
+    # La taille de l'emprise en mètres est celle de la grille de la carte découpée (critère de cohérence du codex).
+    x0, y0, x1, y1 = kit.cut_bbox((150, 40), grid, (300, 200))
+    assert (x1 - x0) * 300 == pytest.approx(grid.width_m) and (y1 - y0) * 200 == pytest.approx(grid.height_m)
+
+
+def test_region_link_uses_the_exported_grid_and_reports_a_cut_out_of_the_region():
+    cut = {"region": "map/vallee", "origin_m": [150, 40], "region_m": [300, 200]}
+    data = kit.build(room(), GRID)
+    assert kit.region_link(cut, GRID, data) == {"map_id": "map/vallee",
+                                                "bbox": kit.cut_bbox((150, 40), GRID, (300, 200))}
+    assert kit.region_link(None, GRID, data) is None and data["controls"] == []
+    big = kit.Grid(200, 200, 5, "ft", 8)  # 300 m × 300 m : plus haute que la région
+    assert kit.region_link(cut, big, data) is None
+    assert codes(data) == [("decoupe_hors_region", None)]
+    doc = kit.manifest(map_id="map/clairiere", names={"fr": "Clairière", "en": "Glade"}, grid=GRID,
+                       ambiances=["jour"], data=kit.build(room(), GRID), rights=True, blender="5.3.1",
+                       files={p: "0" * 64 for p in ["scene.blend", "controle.png", "ambiances/jour.webp"] + [
+                           kit.layer_file("jour", lay) for lay in kit.build(room(), GRID)["layers"]]},
+                       region=kit.region_link(cut, GRID, kit.build(room(), GRID)))
+    assert doc["region"]["map_id"] == "map/vallee" and "level" not in doc["map"] and codex_problems(doc) == []
+
+
+def test_outside_is_seen_from_above():
+    corners = box("arbre", 10, 10, 11, 11)["corners"]  # 15 à 16,5 m
+    assert kit.outside(corners, 0, 0, 14, 14) and kit.outside(corners, 17, 0, 30, 30)
+    assert not kit.outside(corners, 0, 0, 15.5, 15.5) and not kit.outside(corners, 16, 16, 30, 30)
+
+
+def test_region_and_cut_arguments():
+    base = ["x", "--grille", "10x8", "--distance", "5", "--unite", "ft"]
+    args = kit.parse_args([*base, "--id", "map/vallee", "--region", "--sortie", "o"])
+    assert args.region and args.ambiances == ["jour"]
+    args = kit.parse_args([*base, "--decoupe", "--origine", "150, 40.5", "--sortie", "clairiere.blend"])
+    assert args.decoupe and args.origine == (150.0, 40.5) and args.id is None
+    for bad in (["--decoupe", "--sortie", "c.blend"], ["--decoupe", "--origine", "1;2", "--sortie", "c.blend"],
+                ["--decoupe", "--origine", "1,2", "--sortie", "dossier"],
+                ["--decoupe", "--origine", "1,2", "--sortie", "c.blend", "--region"],
+                ["--id", "map/a", "--origine", "1,2", "--sortie", "o"], ["--sortie", "o"]):
+        with pytest.raises(SystemExit):
+            kit.parse_args([*base, *bad])
+
+
 def test_kit_has_no_platform_secret_or_network_access():
     text = Path(kit.__file__).read_text(encoding="utf-8")
     for word in ("import requests", "import httpx", "urllib", "socket", "os.environ", "getenv", "token", "api_key"):
@@ -431,3 +494,27 @@ def test_simple_room_exported_by_blender(tmp_path):
         assert red(m["mean"]["gm:piege@None"]) < red(m["floor"]) + 0.1, (amb, m)
         assert gold(m["mean"]["prop:coffre@closed"]) < gold(m["floor"]) + 0.1, (amb, m)
     assert red(seen["controle_piege"]) > 0.4  # le rendu de contrôle montre tout, piège compris
+
+
+@pytest.mark.skipif(not BLENDER, reason="essai sous Blender : RPG_BLENDER_PYTHON (Python avec le module bpy)")
+def test_region_scene_and_a_glade_cut_in_it_by_blender(tmp_path):
+    """Lot 4 (DC-11) : la scène de région donne la carte de région ; la clairière découpée dedans est à sa place."""
+    subprocess.run([BLENDER, str(Path(__file__).with_name("kit_carte3d_region.py")), str(tmp_path)], check=True,
+                   timeout=900, stdout=subprocess.DEVNULL)
+    region = json.loads((tmp_path / "vallee" / "carte.json").read_text(encoding="utf-8"))
+    assert region["map"]["level"] == "region" and "region" not in region and region["controls"] == []
+    assert [a["name"] for a in region["ambiances"]] == ["jour"] and codex_problems(region) == []
+    glade = json.loads((tmp_path / "clairiere" / "carte.json").read_text(encoding="utf-8"))
+    assert "level" not in glade["map"] and codex_problems(glade) == []
+    # Emprise de la clairière sur l'image de la région : 30 × 24 m à (150, 40) dans une vallée de 300 × 200 m.
+    assert glade["region"] == {"map_id": "map/vallee", "bbox": [0.5, 0.68, 0.6, 0.8]}
+    x0, y0, x1, y1 = glade["region"]["bbox"]
+    assert (x1 - x0) * 300 == pytest.approx(glade["grid"]["cells"][0] * glade["grid"]["cell_m"])
+    assert (y1 - y0) * 200 == pytest.approx(glade["grid"]["cells"][1] * glade["grid"]["cell_m"])
+    assert [w["id"] for w in glade["walls"]] == ["eboulis"]  # détail ajouté après la découpe
+    seen = json.loads((tmp_path / "analyse.json").read_text(encoding="utf-8"))
+    # Seuls les objets de la zone restent dans la scène découpée (ni forêt de l'ouest, ni bourg, ni tour, ni route).
+    assert seen["cut_objects"] == ["bosquet-0", "bosquet-1", "bosquet-2", "bosquet-3", "bosquet-4", "relief", "riviere"]
+    # La clairière rendue par le kit ressemble à son emprise sur l'image de la région, pas à la zone voisine.
+    assert seen["ecart_emprise"] < 0.02 < 0.05 < seen["ecart_voisine"], seen
+    assert seen["bleu_centre"] > 0.2  # la rivière passe au milieu de la clairière, comme sur la région

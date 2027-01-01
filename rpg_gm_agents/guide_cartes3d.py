@@ -117,8 +117,33 @@ Contrôles signalés, sans bloquer l'export :
 | `zone_non_convexe` | zone en hauteur ou terrain difficile concave : retirée, à couper en zones convexes |
 | `lumiere_invalide`, `valeur_invalide`, `zone_invalide`, `aucun_mur`, `trop_d_elements` | propriété ou donnée à corriger (l'élément ou la valeur est retiré) |
 | `droits_non_declares`, `textures_non_emballees` | déclaration ou textures manquantes |
+| `decoupe_hors_region` | la grille exportée d'une carte découpée sort de la région : lien vers la région retiré |
 
-## 9. Le paquet
+## 9. Région et cartes de combat en extérieur
+- **Une scène de région** (relief, rivières, forêts, routes, villes) donne la carte de région de la Carte du monde.
+  Construisez-la comme une carte, avec une grille grossière (cases de 100 m par exemple, `--unite m`), puis exportez-la
+  avec `--region` : une ambiance `jour` suffit, elle n'a pas besoin de murs.
+```
+blender -b region.blend --python {kit_filename} -- --id map/<region> --nom-fr "<nom>" --nom-en "<name>" --region \
+    --grille 40x30 --distance 100 --unite m --sortie ./<region> --droits --zip
+```
+- **Une carte de combat en extérieur** (clairière, gué, col) est découpée dans la scène de région, pour garder la
+  géographie : ouvrez le `scene.blend` du paquet de la région (le kit y a noté l'étendue de la région), choisissez le coin
+  sud-ouest de la zone en mètres et la grille de combat, puis découpez :
+```
+blender -b <region>/scene.blend --python {kit_filename} -- --decoupe --origine 1200,800 \
+    --grille 20x16 --distance 5 --unite ft --sortie ./<lieu>.blend
+```
+  Le kit retire les objets entièrement hors de la zone, ramène la zone à l'origine et enregistre `<lieu>.blend`, sans
+  toucher à la scène de région. Détaillez cette nouvelle scène (arbres, rochers, ruisseau, murs), faites vos rendus de
+  contrôle, puis exportez-la comme une carte de combat, **avec la même grille** : le paquet porte la place de la carte
+  sur la carte de région, que la plateforme vérifie. Envoyez la région avant ses cartes découpées. La découpe déplace
+  les objets sans parent et ce qui leur est rangé (Parent) : un objet tenu par une contrainte *Child Of* ou une
+  instance de collection placée à la main est à vérifier au rendu de contrôle.
+- **Les intérieurs** (donjons, bâtiments, grottes) ont leurs **propres scènes**, jamais découpées dans la région.
+- Principes de la carte de région : au § 5.
+
+## 10. Le paquet
 Le dossier `<slug>` (et `<slug>.zip`) contient `carte.json`, `ambiances/<ambiance>.webp`,
 `calques/<ambiance>/<type>.<id>[.<état>].png`, `scene.blend` (textures emballées) et `controle.png`. `carte.json`
 donne la grille, les murs, portes, fenêtres, lumières et hauteurs dans le modèle des cartes de la plateforme, la
@@ -224,8 +249,33 @@ Checks reported, without blocking the export:
 | `zone_non_convexe` | concave raised area or difficult terrain: removed, split it into convex areas |
 | `lumiere_invalide`, `valeur_invalide`, `zone_invalide`, `aucun_mur`, `trop_d_elements` | property or data to fix (the element or value is removed) |
 | `droits_non_declares`, `textures_non_emballees` | missing declaration or textures |
+| `decoupe_hors_region` | the exported grid of a cut map goes beyond the region: link to the region removed |
 
-## 9. The package
+## 9. Region and outdoor combat maps
+- **A region scene** (relief, rivers, forests, roads, towns) gives the region map of the World map. Build it like a
+  map, with a coarse grid (100 m cells for instance, `--unite m`), then export it with `--region`: one `jour` ambiance
+  is enough, it needs no walls.
+```
+blender -b region.blend --python {kit_filename} -- --id map/<region> --nom-fr "<nom>" --nom-en "<name>" --region \
+    --grille 40x30 --distance 100 --unite m --sortie ./<region> --droits --zip
+```
+- **An outdoor combat map** (glade, ford, pass) is cut out of the region scene, to keep the geography: open the
+  `scene.blend` of the region package (the kit noted the region's extent in it), choose the south-west corner of the
+  area in metres and the combat grid, then cut:
+```
+blender -b <region>/scene.blend --python {kit_filename} -- --decoupe --origine 1200,800 \
+    --grille 20x16 --distance 5 --unite ft --sortie ./<place>.blend
+```
+  The kit removes the objects entirely outside the area, brings the area back to the origin and saves `<place>.blend`,
+  without touching the region scene. Detail this new scene (trees, rocks, stream, walls), make your control renders,
+  then export it as a combat map, **with the same grid**: the package carries where the map lies on the region map,
+  which the platform checks. Send the region before its cut maps. The cut moves objects without a parent and what is
+  parented to them (Parent): check an object held by a *Child Of* constraint or a hand-placed collection instance in
+  the control render.
+- **Interiors** (dungeons, buildings, caves) have their **own scenes**, never cut out of the region.
+- Region map principles: see § 5.
+
+## 10. The package
 The `<slug>` folder (and `<slug>.zip`) holds `carte.json`, `ambiances/<ambiance>.webp`,
 `calques/<ambiance>/<type>.<id>[.<state>].png`, `scene.blend` (textures packed) and `controle.png`. `carte.json` gives
 the grid, walls, doors, windows, lights and heights in the platform's map model, where each layer goes, the sha256 of
