@@ -112,6 +112,7 @@ class PreparationService:
         elements, pending = prepared["elements"], False
         if self.s.settings.preparer_media and material.get("scene") is not None:
             elements, pending = await self.attach_media(ctx, universe_id, material, prepared, priority=priority)
+            await self.store_fallback_map(ctx, universe_id, material, elements)
             if pending:
                 acknowledge = 0  # un média tourne encore : la demande repasse en fin de file, sans nouvel appel au modèle
         submit = {"request_revision": acknowledge, "generator": {"agent": ROLE, "model": model},
@@ -134,6 +135,25 @@ class PreparationService:
                 "retired": report.get("retired", []),
                 "errors": sum(1 for element in elements if element.get("status") == "error"),
                 **({"treasure": result["treasure"]} if result.get("treasure") else {})}
+
+    async def store_fallback_map(self, ctx: CallContext, universe_id: str, material: dict[str, Any],
+                                 elements: list[dict[str, Any]]) -> None:
+        """Carte 2D de secours (DC-16) : une scène à rencontre dont le lieu n'est sur aucune carte reçoit l'image de combat
+        de sa rencontre, dès qu'elle est prête. Le codex ne remplace jamais rien (`skipped`) ; une panne ne bloque pas la scène."""
+        location = material.get("location") or {}
+        if not location.get("id") or not material.get("encounters") or material.get("location_map"):
+            return
+        merged = {(e["kind"], e["key"]): e for e in material.get("elements") or []}
+        merged.update({(e["kind"], e["key"]): e for e in elements})
+        present = {e["id"] for e in material["encounters"]}  # l'image d'une rencontre retirée de la scène ne sert pas
+        image = next((e for (kind, key), e in sorted(merged.items()) if kind == "image" and key in present
+                      and e.get("status") == "ready" and (e.get("media") or {}).get("assets")), None)
+        if image is None:
+            return
+        res = await self.s.registry.call(ENGINE, "store_fallback_map", {
+            "universe_id": universe_id, "location_id": location["id"], "map": {"asset_ref": image["media"]["assets"][0]}}, ctx)
+        if not res.ok:
+            log_event("preparer.fallback_map", logging.WARNING, reason=str(res.error_code)[:60], session_id=ctx.session_id)
 
     async def attach_media(self, ctx: CallContext, universe_id: str, material: dict[str, Any],
                            prepared: dict[str, Any], *, priority: str = "normal") -> tuple[list[dict[str, Any]], bool]:

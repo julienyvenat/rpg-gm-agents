@@ -52,6 +52,7 @@ MESSAGES = {
     "architect.publish_interrupted": "Architect publication interrupted",
     "translator.rule": "Rule translation processed",
     "preparer.owner": "Scene preparation processed",
+    "preparer.fallback_map": "Fallback map could not be stored",
     "preparer.treasure": "Treasure roll of a prepared loot processed",
     "preparer.song": "Song lyrics writing processed",
     "random_table.rolled": "Random table rolled by the AI GM",

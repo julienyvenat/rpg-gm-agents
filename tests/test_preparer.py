@@ -159,6 +159,8 @@ class FakeCodex:
             return self.material(args["owner_id"])
         if tool == "store_prepared_elements":
             return self.store(args["owner_id"], args["submit"])
+        if tool == "store_fallback_map":  # carte 2D de secours (Cartes 3D, lot 3) : voir test_preparer_fallback_map.py
+            return {"status": "stored", "map": {"id": "map/" + args["location_id"].split("/", 1)[1]}}
         if tool == "list_songs_to_write":  # chansons (Musique générée, lot 5) : aucune ici, voir test_songs.py
             return {"items": []}
         raise AssertionError(f"unexpected tool {tool}")

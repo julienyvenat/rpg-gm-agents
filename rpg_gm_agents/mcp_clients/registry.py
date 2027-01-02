@@ -294,6 +294,11 @@ CATALOG: tuple[ToolDef, ...] = (
             "Store prepared elements; elements corrected by hand are never overwritten.",
             _obj({"universe_id": _S, "owner_id": _S, "submit": {"type": "object"}}, ["universe_id", "owner_id", "submit"]),
             (ENGINE,)),
+    # Cartes 3D (lot 3, DC-16) : carte 2D de secours d'un lieu de scène sans carte, écrite par la préparation.
+    ToolDef("store_fallback_map", "codex", "codex:prepare",
+            "Store the 2D fallback map of a scene location that is on no map; never replaces anything.",
+            _obj({"universe_id": _S, "location_id": _S, "map": {"type": "object"}}, ["universe_id", "location_id", "map"]),
+            (ENGINE,)),
     # Identité des PNJ (CDC Identité des PNJ, lot 3) : l'architecte vide la file des tâches de génération et propose des
     # candidats ; il ne confirme jamais (seul le créateur, dans le Studio).
     ToolDef("get_task_queue", "codex", "codex:prepare", "List the generation tasks waiting (portraits, voices, lines, cries).",
