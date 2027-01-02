@@ -129,6 +129,12 @@ class IdentityService:
             if isinstance(planned, dict):  # rien à produire (PNJ muet…)
                 await self.report(ctx, task, revision, "ready", result=planned)
                 return "skipped"
+            if task.get("reason") == "restyle":
+                # Regénération après un changement de style (direction artistique, lot 4) : ses images partent en priorité
+                # « background », après les autres et hors partie sur le PC de calcul (§7).
+                for job in planned.jobs:
+                    if (job.meta.get("tool") or planned.data.get("tool")) == "prepare_image":
+                        job.body = {**job.body, "priority": "background"}
             work = self.work[key] = planned
             await self.report(ctx, task, revision, "in_progress")
         waiting = await self.advance(ctx, work)

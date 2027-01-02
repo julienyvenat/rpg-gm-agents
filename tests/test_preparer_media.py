@@ -440,3 +440,27 @@ def test_a_library_piece_is_used_without_any_request_when_one_fits_before_the_ba
     element = scene(codex)[("music", "main")]
     assert element["media"]["assets"] == [track("to_review")["asset_ref"]] and codex.asked == []
     assert not [b for t, b, _ in media.submitted if t == "generate_sound"]
+
+
+class RestyleCodex(FakeCodex):
+    """File de préparation dont la scène a été relancée par « Tout regénérer » (raison `restyle`, direction artistique
+    lot 4)."""
+    def handle(self, tool, args, token):
+        result = super().handle(tool, args, token)
+        if tool == "get_preparation_queue":
+            result["items"] = [{**item, "reason": "restyle" if item["owner_id"] == "scene/dock" else "saved"}
+                               for item in result["items"]]
+        return result
+
+
+def test_a_scene_relaunched_after_a_style_change_asks_for_a_background_image_only():
+    codex, media = RestyleCodex(), FakeMedia()
+    svc, _ = services(codex, media)
+    run(svc)
+    image = next(body for tool, body, _ in media.submitted if tool == "generate_image")
+    assert image["priority"] == "background" and image["subject_ref"] == "codex:scene/dock"
+    assert all("priority" not in body for tool, body, _ in media.submitted if tool != "generate_image")
+    codex, media = FakeCodex(), FakeMedia()  # demande ordinaire : rien ne change
+    svc, _ = services(codex, media)
+    run(svc)
+    assert all("priority" not in body for _, body, _ in media.submitted)

@@ -531,3 +531,17 @@ def test_a_portrait_job_failed_on_the_daily_quota_waits_without_new_model_calls(
     assert codex.tasks[("npc_portrait", "npc/mara")]["error_code"] == "daily_quota_exhausted"
     assert codex.pending("npc_portrait") == ["npc/mara"]  # en attente, pas perdu
     assert len(provider.requests) == calls
+
+
+def test_a_location_relaunched_after_a_style_change_asks_for_a_background_image():
+    """Direction artistique, lot 4 (§7) : une tâche relancée par « Tout regénérer » (raison `restyle`) envoie son image en
+    priorité « background » : rpg-media la sert après les autres, hors partie ; une tâche ordinaire ne change pas."""
+    codex, media, _, _, service = setup()
+    for slug, name in (("port", "Port-Sel"), ("cove", "Anse")):
+        codex.entities[f"location/{slug}"] = {"id": f"location/{slug}", "type": "location", "name": {"fr": name},
+                                              "body": {"fr": "Un port."}, "data": {}, "tags": [], "revision": 1}
+    codex.request("location_image", "location/port", reason="restyle")
+    codex.request("location_image", "location/cove")
+    run(service)
+    priorities = {body["subject_ref"]: body.get("priority") for _, body in media.submitted}
+    assert priorities == {"codex:location/port": "background", "codex:location/cove": None}

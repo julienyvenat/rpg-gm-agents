@@ -38,6 +38,9 @@ class PreparationService:
         # répétée) jusqu'à une nouvelle révision, c'est-à-dire une modification du créateur.
         self._broken: dict[tuple[str, str], Any] = {}
         self._revisions: dict[tuple[str, str], Any] = {}
+        # Raison de chaque demande lue dans la file : `restyle` (direction artistique, lot 4) fait partir ses images en
+        # priorité « background », après les autres et hors partie (§7).
+        self._reasons: dict[tuple[str, str], Any] = {}
 
     def _ctx(self, run_id: str, lang: str) -> CallContext:
         return CallContext(view="gm", session_id=f"prepare-{run_id}", turn_id=run_id, lang=lang)
@@ -58,6 +61,7 @@ class PreparationService:
                 if isinstance(item, dict) and item.get("universe_id") and item.get("owner_id"):
                     key = (item["universe_id"], item["owner_id"])
                     seen[key] = item.get("revision")
+                    self._reasons[key] = item.get("reason")
                     if key not in todo and (key not in self._broken or self._broken[key] != seen[key]):
                         todo.append(key)
             offset += len(items)
@@ -73,7 +77,7 @@ class PreparationService:
         return todo[:limit]
 
     async def prepare_owner(self, ctx: CallContext, universe_id: str, owner_id: str, budget, *, model: str,
-                            max_tokens: int, priority: str = "normal") -> dict[str, Any]:
+                            max_tokens: int, priority: str = "normal", restyle: bool = False) -> dict[str, Any]:
         result: dict[str, Any] = {"universe_id": universe_id, "owner_id": owner_id}
         read = await self.s.registry.call(ENGINE, "get_preparation_material", {"universe_id": universe_id, "owner_id": owner_id}, ctx)
         if not read.ok:
@@ -111,7 +115,8 @@ class PreparationService:
                 result["treasure"] = treasure
         elements, pending = prepared["elements"], False
         if self.s.settings.preparer_media and material.get("scene") is not None:
-            elements, pending = await self.attach_media(ctx, universe_id, material, prepared, priority=priority)
+            elements, pending = await self.attach_media(ctx, universe_id, material, prepared, priority=priority,
+                                                        restyle=restyle)
             await self.store_fallback_map(ctx, universe_id, material, elements)
             if pending:
                 acknowledge = 0  # un média tourne encore : la demande repasse en fin de file, sans nouvel appel au modèle
@@ -156,7 +161,8 @@ class PreparationService:
             log_event("preparer.fallback_map", logging.WARNING, reason=str(res.error_code)[:60], session_id=ctx.session_id)
 
     async def attach_media(self, ctx: CallContext, universe_id: str, material: dict[str, Any],
-                           prepared: dict[str, Any], *, priority: str = "normal") -> tuple[list[dict[str, Any]], bool]:
+                           prepared: dict[str, Any], *, priority: str = "normal",
+                           restyle: bool = False) -> tuple[list[dict[str, Any]], bool]:
         """Demande ou rattache le média de chaque élément de la scène (lot 2). Rend les éléments à enregistrer (ceux de
         l'étape texte, plus ceux dont le média a avancé) et si un média est encore en cours.
 
@@ -210,8 +216,9 @@ class PreparationService:
             want = digest(tool, body)
             if media.get("input") == want and (media.get("assets") or media.get("error")):
                 continue  # déjà rattaché (ou en échec) pour cette demande exacte
+            step = "background" if restyle and priority == "normal" and tool == "prepare_image" else priority
             updated = await self._media_step(ctx, element_in(element), tool, body, want,
-                                             media.get("job") if media.get("input") == want else None, priority,
+                                             media.get("job") if media.get("input") == want else None, step,
                                              music_body=music_body, carry=carry)
             if updated is not None:
                 out[key] = updated
@@ -240,7 +247,7 @@ class PreparationService:
                     return None if res.error_code in TRANSIENT else self._media_failed(element, want, job_id, res.error_code,
                                                                                        carry)
                 job = res.data or {}
-                if priority != "normal" and job.get("status") == "queued" and job.get("priority") != priority:
+                if priority == "anticipated" and job.get("status") == "queued" and job.get("priority") != priority:
                     # Déjà en file en priorité ordinaire : la même demande, anticipée, le fait passer devant (même job).
                     raised = await reg.call(ENGINE, tool, {"body": {**body, "priority": priority}}, ctx)
                     if raised.ok and isinstance(raised.data, dict) and isinstance(raised.data.get("id"), str):
@@ -320,7 +327,8 @@ class PreparationService:
         for index, (universe_id, owner_id) in enumerate(todo):
             try:
                 result = await self.prepare_owner(ctx, universe_id, owner_id, budget, model=model,
-                                                  max_tokens=min(4000, cfg.preparer_max_tokens // 4), priority=priority)
+                                                  max_tokens=min(4000, cfg.preparer_max_tokens // 4), priority=priority,
+                                                  restyle=not owners and self._reasons.get((universe_id, owner_id)) == "restyle")
             except BudgetExceeded:
                 results.extend({"universe_id": u, "owner_id": o, "outcome": "budget_exceeded"} for u, o in todo[index:])
                 break
