@@ -257,9 +257,20 @@ def test_a_universe_with_two_rules_systems_and_the_refusals_on_the_real_stack(st
                   conversation_id=CONV))
     got = ok(celia.call("creator_get_universe", universe_id=two))
     assert got["edition_id"] == a and set(got["editions"]) == {a, b}
+    # Une campagne du hub choisit la seconde édition (SR-7) ; une édition hors de l'univers est refusée.
+    import httpx
+    def campaign(universe, edition_id):
+        return httpx.post(stack.hub["origin"] + "/api/v1/campaigns", timeout=15, trust_env=False,
+                          headers={"Authorization": "Bearer " + stack.user_token("admin", "hub")},
+                          json={"names": {"fr": "Deux", "en": None}, "universe_ref": "codex:" + universe,
+                                "edition_id": edition_id})
+    created = campaign(two, b)
+    assert created.status_code == 201 and created.json()["edition_id"] == b, created.text
     one = "universe/un-systeme"
     ok(celia.call("creator_create_universe", universe_id=one, name=text("Un"), edition_id=a, conversation_id=CONV))
     assert ok(celia.call("creator_get_universe", universe_id=one))["editions"] == [a]
+    outside = campaign(one, b)  # édition de la plateforme, absente de l'univers à un seul système
+    assert outside.status_code == 422 and outside.json()["error"]["details"] == [{"code": "invalid_reference"}], outside.text
     txt = "universe/texte-seul"
     ok(celia.call("creator_create_universe", universe_id=txt, name=text("Texte"), edition_id="text-only",
                   rules_system="Starfinder", conversation_id=CONV))
