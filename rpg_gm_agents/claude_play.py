@@ -33,7 +33,7 @@ SESSION_CACHE_S = 10.0
 MODES = ("narration", "exploration", "combat")
 READ_TOOLS = frozenset({"claude_find_sessions", "claude_wait_for_event", "claude_current_state", "claude_session_summary",
                         "get_table_state", "list_hidden_rolls", "claude_log_tool", "get_prepared_scenes",
-                        "get_party_vision", "get_pinned_drawings"})
+                        "get_party_vision", "get_pinned_drawings", "list_market_stalls"})
 HINTS = {  # consignes rendues à Claude avec les refus de la table (codes stables)
     "hidden_difficulty_cited": "Ne citez jamais une difficulté (DD, seuil, nombre à battre) : narrez seulement l'issue.",
     "ai_gm_suspended": "L'hôte a suspendu le MJ IA ou repris la main : n'écrivez rien, rappelez gm_wait_for_event.",
@@ -57,6 +57,20 @@ HINTS = {  # consignes rendues à Claude avec les refus de la table (codes stabl
                             "sans ce que disent les raisons (reasons), en donnant ses citations (cites). Encore refusée à "
                             "ce tour, les phrases en cause seront retirées."),
 }
+
+
+def _bare_stall(stall_id: str) -> str:
+    """La table rend `market-stall/<uuid>` mais prend l'UUID seul."""
+    return str(stall_id).removeprefix("market-stall/")
+
+
+def _without_haggle_dc(value: Any) -> Any:
+    """Le compte du membre lit les résultats d'outils : la difficulté du marchandage n'y paraît jamais."""
+    if isinstance(value, dict):
+        return {k: _without_haggle_dc(v) for k, v in value.items() if k != "haggle_dc"}
+    if isinstance(value, list):
+        return [_without_haggle_dc(v) for v in value]
+    return value
 
 
 def _digest(value: Any) -> str:
@@ -369,6 +383,31 @@ class ClaudeTable:
         """DP-11 : les dessins épinglés du groupe (forme, cases, auteur), jamais un éphémère ni un dessin privé du MJ."""
         return await self.call("get_pinned_drawings", {"session_id": await self.session(ctx)})
 
+    async def market_stalls(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        """Butin et commerce (BU-19) : les étals dans la vue du MJ (stock caché montrable), sans la difficulté du
+        marchandage : le compte du membre lit les résultats d'outils et la table résout elle-même le marchandage."""
+        return _without_haggle_dc(await self.call("list_market_stalls", {"session_id": await self.session(ctx)}))
+
+    async def market_open(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        """Le Claude MJ joue le marchand : ouvre l'étal d'un marchand préparé ou improvisé ; l'opération vient du tour et
+        du contenu, un appel rejoué n'ouvre qu'un étal. Le MJ principal seul : le marchand parle à la table."""
+        body: dict[str, Any] = {k: args[k] for k in ("element_id", "merchant", "seed") if args.get(k) is not None}
+        if ("element_id" in body) == ("merchant" in body):
+            raise PlayRefused("validation_error")
+        return _without_haggle_dc(await self.command(ctx, "open_market_stall", body | {"lang": ctx.lang}, versioned=False))
+
+    async def market_answer(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        """Le marchand répond : autre prix, refus, stock caché montré ou repris (une marchandise), ou rachat (un objet)."""
+        body = {k: args[k] for k in ("line_id", "item_id", "price_cp", "refused", "hidden") if args.get(k) is not None}
+        if ("line_id" in body) == ("item_id" in body) or not ({"price_cp", "refused", "hidden"} & body.keys()):
+            raise PlayRefused("validation_error")
+        return _without_haggle_dc(await self.call(
+            "answer_market", {"session_id": await self.lead(ctx), "stall_id": _bare_stall(args["stall_id"]), **body}))
+
+    async def market_close(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
+        return _without_haggle_dc(await self.call(
+            "close_market_stall", {"session_id": await self.lead(ctx), "stall_id": _bare_stall(args["stall_id"])}))
+
     async def reveal_place(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         """Carte du monde, lot 4 (MO-12) : un lieu du codex entendu ou visité par le groupe ; la table relaie au codex et
         prévient les écrans. Le même état noté deux fois ne change rien."""
@@ -474,6 +513,10 @@ HANDLERS: dict[str, Handler] = {
     "gm_point": ClaudeTable.point,
     "gm_drawings": ClaudeTable.drawings,
     "gm_music": ClaudeTable.music,
+    "gm_market_stalls": ClaudeTable.market_stalls,
+    "gm_market_open": ClaudeTable.market_open,
+    "gm_market_answer": ClaudeTable.market_answer,
+    "gm_market_close": ClaudeTable.market_close,
 }
 
 

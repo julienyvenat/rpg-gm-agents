@@ -309,6 +309,9 @@ def _play() -> list[GatewayTool]:
 
 
 _TOKEN = {"type": "string", "minLength": 1, "maxLength": 200}
+_STALL = {"type": "string", "pattern": r"^(market-stall/)?[0-9a-f-]{36}$"}
+_MARKET_SECRET = ("La vue complète est pour vous seul : ne citez jamais haggle_dc (ni une difficulté), ne nommez jamais une "
+                  "marchandise cachée non montrée, ne lisez pas un prix que vous n'avez pas fixé.")
 _DEFEATED = {"type": "array", "minItems": 1, "maxItems": 100, "items": {
     "type": "object", "additionalProperties": False,
     "properties": {"monster": {"type": "string", "pattern": r"^monster/[a-z0-9]+(?:-[a-z0-9]+)*$", "maxLength": 120},
@@ -419,6 +422,25 @@ def _fight() -> list[GatewayTool]:
                     "exploration, combat), un ton (calme, tension, mystere, victoire, repos) ou taverne. Les modes, les combats "
                     "et les scènes préparées la changent déjà : seulement quand l'humeur de la scène tourne nettement.",
                     {"ambiance": {"type": "string", "enum": list(MUSIC_AMBIANCES)}}, ("ambiance",)),
+        # Butin et commerce (BU-19) : le Claude MJ joue le marchand, comme le narrateur du MJ IA (`open_market_stall`).
+        GatewayTool("gm_market_stalls", "gm", f"{GM} Les étals de marchand de la table, vue du MJ : marchandises dont le stock "
+                    f"caché, offres de rachat, réponses. {_MARKET_SECRET}", {}),
+        GatewayTool("gm_market_open", "gm", f"{LEAD} Vous jouez le marchand : ouvrir un étal sur les écrans des joueurs. "
+                    "element_id = marchand préparé du codex (prepared/<slug>), ou merchant improvisé {name, kind (blacksmith, "
+                    "general_store, stable, alchemist, magic_shop), settlement (village, town, city), stock [{ref: "
+                    "rules:equipment/<slug> ou name, price {gp: n}, quantity, hidden}], haggle_dc, buys} ; sans stock, le moteur "
+                    f"de règles le génère (seed). Prix du moteur de règles. {_MARKET_SECRET} Fermez-le en fin de scène.",
+                    {"element_id": {"type": "string", "pattern": r"^prepared/[a-z0-9]+(?:-[a-z0-9]+)*$", "maxLength": 120},
+                     "merchant": {"type": "object", "maxProperties": 12}, "seed": {"type": "integer", "minimum": 0}}),
+        GatewayTool("gm_market_answer", "gm", f"{LEAD} Le marchand répond. line_id (une marchandise de l'étal) : autre prix "
+                    "price_cp, refused, ou stock caché montré (hidden false) ou repris (hidden true). item_id (un objet que le "
+                    f"groupe veut vendre) : prix de rachat price_cp ou refused. Prix en pièces de cuivre. {_MARKET_SECRET}",
+                    {"stall_id": _STALL, "line_id": {"type": "string", "pattern": r"^line-[0-9a-f]{8}$"},
+                     "item_id": {"type": "string", "pattern": r"^party-item/[0-9a-f-]{36}$"},
+                     "price_cp": {"type": "integer", "minimum": 0}, "refused": {"type": "boolean"},
+                     "hidden": {"type": "boolean"}}, ("stall_id",)),
+        GatewayTool("gm_market_close", "gm", f"{LEAD} Fermer l'étal : la scène de commerce est finie.", {"stall_id": _STALL},
+                    ("stall_id",)),
     ]
 TOOLS: tuple[GatewayTool, ...] = (
     *_lore("gm_", "gm", GM), *_rules("gm_", "gm", GM),

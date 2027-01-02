@@ -2,6 +2,7 @@
 idempotence des narrations et des jets, journal des lectures pour l'hôte (lot 4, CM-12). La table est simulée ici ;
 la chaîne réelle passerelle → table → hub est testée dans rpg-table (tests/test_claude_gm_gateway_real.py)."""
 import asyncio
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -37,12 +38,16 @@ FIGHT = (  # un combat court mené par le Claude principal (CDC §14, critère 2
 )
 PLAN = {"drawing_id": "a1", "shape": "arrow", "points": [{"x": 8.5, "y": 5.5}, {"x": 12.2, "y": 6.7}], "cells": [[8, 5], [12, 6]],
         "author": {"sub": "user/ana", "role": "player", "character_ref": PC, "name": {"fr": "Lyra"}}}
+STALL = "b9c1e2f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+MARKET_VIEW = {"stall_id": "market-stall/" + STALL, "status": "open", "haggle_dc": 14,
+               "stock": [{"line_id": "line-0a1b2c3d", "name": "Épée longue", "price_cp": 1500, "hidden": False}]}
+MARKET_WRITES = ("open_market_stall", "answer_market", "close_market_stall")
 
 
 class FakeTable:
     def __init__(self):
         self.calls, self.mode, self.open, self.cursor, self.conflicts = [], "narration", [], 3, 0
-        self.version, self.fight = 3, None
+        self.version, self.fight, self.stall_closed = 3, None, False
 
     def __call__(self, tool, args, token):
         self.calls.append((tool, dict(args), token))
@@ -86,6 +91,12 @@ class FakeTable:
             return {"items": [PLAN]}
         if tool == "set_place_knowledge":
             return {"location_id": args["location_id"], "state": args["state"]}
+        if tool == "list_market_stalls":
+            return {"items": [MARKET_VIEW]}
+        if tool in ("open_market_stall", "answer_market", "close_market_stall"):
+            if self.stall_closed and tool != "open_market_stall":
+                return ToolResult(False, {"error": {"code": "market_closed"}}, "market_closed")
+            return {"stall_id": "market-stall/" + STALL, "status": "closed" if tool == "close_market_stall" else "open"}
         if tool == "point_on_map":
             return {"author_sub": "service/gm-agents", "color": "#3d6bff", "x": 10, "y": 6}
         if tool == "set_music_ambiance" and getattr(self, "locked", False):
@@ -411,3 +422,57 @@ def test_claude_sets_the_music_ambiance_and_keeps_a_locked_one(play):
     table.locked = True  # le MJ a verrouillé l'ambiance (PA-9) : refus gardé, avec la consigne de la garder
     failed, body = rpc.call("gm_music", campaign_ref=MINE, ambiance="combat")
     assert failed and body["error"]["code"] == "ambiance_locked" and "gardez-la" in body["error"]["hint"]
+
+
+def test_claude_plays_the_merchant_opens_answers_and_closes_the_stall(play):
+    """Butin et commerce (BU-19) : le Claude MJ lit les étals, ouvre celui d'un marchand, répond (prix, refus) et le ferme,
+    par les outils MCP de la table, sur la table qu'il mène ; un refus de la table lui revient avec son code."""
+    client, table = play
+    rpc = Rpc(client, GINA)
+    failed, body = rpc.call("gm_market_stalls", campaign_ref=MINE)
+    assert not failed and body["items"] == [{k: v for k, v in MARKET_VIEW.items() if k != "haggle_dc"}]  # stock caché oui, difficulté non
+    assert called(table, "list_market_stalls") == [{"session_id": SESSION}]
+    assert "list_market_stalls" in READ_TOOLS and not set(MARKET_WRITES) & READ_TOOLS  # lecture : table:read seulement
+    merchant = {"name": "Ilsa la forgeronne", "kind": "blacksmith", "haggle_dc": 14}
+    for _ in range(2):  # le même appel rejoué garde son opération
+        failed, body = rpc.call("gm_market_open", campaign_ref=MINE, merchant=merchant)
+        assert not failed and body["stall_id"] == "market-stall/" + STALL, body
+        body_open = body
+    first, replay = called(table, "open_market_stall")
+    assert first["session_id"] == SESSION and first["merchant"] == merchant and first["lang"] == "fr"
+    assert first["operation_id"] == replay["operation_id"]
+    failed, _ = rpc.call("gm_market_open", campaign_ref=MINE, element_id="prepared/ilsa")
+    assert not failed and called(table, "open_market_stall")[2]["element_id"] == "prepared/ilsa"
+    assert rpc.call("gm_market_answer", campaign_ref=MINE, stall_id=STALL, line_id="line-0a1b2c3d", price_cp=1200)[0] is False
+    assert rpc.call("gm_market_answer", campaign_ref=MINE, stall_id=STALL, line_id="line-0a1b2c3d", refused=True)[0] is False
+    assert rpc.call("gm_market_close", campaign_ref=MINE, stall_id=STALL)[0] is False
+    assert called(table, "answer_market") == [
+        {"session_id": SESSION, "stall_id": STALL, "line_id": "line-0a1b2c3d", "price_cp": 1200},
+        {"session_id": SESSION, "stall_id": STALL, "line_id": "line-0a1b2c3d", "refused": True}]
+    assert called(table, "close_market_stall") == [{"session_id": SESSION, "stall_id": STALL}]
+    assert "haggle_dc" not in json.dumps(body_open)
+    prefixed = "market-stall/" + STALL  # l'identifiant tel que l'ouverture le rend : la table prend l'UUID seul
+    assert rpc.call("gm_market_answer", campaign_ref=MINE, stall_id=prefixed, line_id="line-0a1b2c3d", price_cp=7)[0] is False
+    assert rpc.call("gm_market_close", campaign_ref=MINE, stall_id=prefixed)[0] is False
+    assert called(table, "answer_market")[-1]["stall_id"] == STALL and called(table, "close_market_stall")[-1]["stall_id"] == STALL
+    table.stall_closed = True
+    failed, body = rpc.call("gm_market_answer", campaign_ref=MINE, stall_id=STALL, line_id="line-0a1b2c3d", price_cp=1)
+    assert failed and body["error"]["code"] == "market_closed"
+
+
+def test_claude_market_tools_refuse_bad_arguments_and_a_player_before_the_table(play):
+    client, table = play
+    rpc = Rpc(client, GINA)
+    for tool, args in (("gm_market_open", {}), ("gm_market_open", {"element_id": "prepared/ilsa", "merchant": {"name": "Ilsa"}}),
+                       ("gm_market_answer", {"stall_id": STALL}),
+                       ("gm_market_answer", {"stall_id": STALL, "line_id": "line-0a1b2c3d"}),
+                       ("gm_market_answer", {"stall_id": STALL, "line_id": "x", "price_cp": 3}),
+                       ("gm_market_close", {})):
+        failed, body = rpc.call(tool, campaign_ref=MINE, **args)
+        assert failed, (tool, args)
+    assert not [t for t, _, _ in table.calls if t in MARKET_WRITES]
+    for tool, args in (("gm_market_stalls", {}), ("gm_market_open", {"merchant": {"name": "Ilsa"}}),
+                       ("gm_market_close", {"stall_id": STALL})):
+        failed, _ = Rpc(client, ANA).call(tool, campaign_ref=MINE, **args)
+        assert failed  # une joueuse ne joue pas le marchand
+    assert not [t for t, _, _ in table.calls if t in MARKET_WRITES or t == "list_market_stalls"]
