@@ -131,7 +131,7 @@ def test_the_combat_map_of_an_encounter_is_prepared_by_code_with_a_square_grid()
     assert "Crypte" in prompt and "sarcophages" in prompt
     tool, body = request_for({"kind": "image", "key": "encounter/ghouls", "data": {"prompt": prompt, "prompt_lang": "fr"}},
                              "codex:" + U, "fr", Settings(provider="fake", env="dev"))
-    assert tool == "prepare_image"
+    assert tool == "prepare_image" and "subject_ref" not in body  # carte de combat : pas une image de la scène
     assert body["image"] == {"type": "battlemap", "prompt": prompt, "width": 1024, "height": 1024, "lang": "fr",
                              "grid": {"columns": 16, "rows": 16, "cell_size_px": 64}}
 

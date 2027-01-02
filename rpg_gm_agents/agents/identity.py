@@ -76,6 +76,17 @@ Write:
   world style and era, no text, no frame, no close-up character.
 Nothing you write is shown to players: the creator reviews it first."""
 SCENE_SIZE = (1536, 1024)  # format `scene` de rpg-media, comme les images préparées des scènes
+# Éléments dont media lit la précision de style (CDC Direction artistique par univers, lot 3, DAU-12).
+SUBJECT = re.compile(r"(?:npc|location|scene)/[a-z0-9]+(?:[_-][a-z0-9]+)*")
+
+
+def subject_of(owner: Any) -> str | None:
+    """`subject_ref` de l'élément dont on génère l'image, ou None (créature, univers…)."""
+    return "codex:" + owner if isinstance(owner, str) and SUBJECT.fullmatch(owner) else None
+
+
+def with_subject(body: dict[str, Any], subject_ref: str | None) -> dict[str, Any]:
+    return {**body, "subject_ref": subject_ref} if subject_ref else body
 
 
 class PlaceDesign(BaseModel):
@@ -194,16 +205,18 @@ async def design_place(llm: LLMClient, material: dict[str, Any], budget: TurnBud
     return await llm.structured(ROLE, messages, PlaceDesign, budget, max_tokens=max_tokens, retries=1)
 
 
-def place_request(design: PlaceDesign, universe_ref: str, provider: str, value: int) -> dict[str, Any]:
+def place_request(design: PlaceDesign, universe_ref: str, provider: str, value: int,
+                  subject_ref: str | None = None) -> dict[str, Any]:
     image = {"type": "scene", "prompt": design.prompt.strip(), "width": SCENE_SIZE[0], "height": SCENE_SIZE[1],
              "lang": "en", "seed": value}
-    return {"image": image, "provider": provider, "universe_ref": universe_ref}
+    return with_subject({"image": image, "provider": provider, "universe_ref": universe_ref}, subject_ref)
 
 
-def portrait_request(design: PortraitDesign, universe_ref: str, provider: str, value: int) -> dict[str, Any]:
+def portrait_request(design: PortraitDesign, universe_ref: str, provider: str, value: int,
+                     subject_ref: str | None = None) -> dict[str, Any]:
     image = {"type": "portrait", "prompt": design.prompt, "width": PORTRAIT_SIZE, "height": PORTRAIT_SIZE,
              "lang": "en", "seed": value}
-    return {"image": image, "provider": provider, "universe_ref": universe_ref}
+    return with_subject({"image": image, "provider": provider, "universe_ref": universe_ref}, subject_ref)
 
 
 def voice_request(design: VoiceDesign, lang: str, universe_ref: str, provider: str, value: int) -> dict[str, Any]:

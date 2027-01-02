@@ -198,7 +198,7 @@ class IdentityService:
             facet = identity.get("portrait") or {}
             design = await agent.design_portrait(self.s.llm, material, facet.get("description"), budget, lang=lang,
                                                  max_tokens=tokens)
-            jobs = [Job(agent.portrait_request(design, universe_ref, cfg.identity_image_provider, seed),
+            jobs = [Job(agent.portrait_request(design, universe_ref, cfg.identity_image_provider, seed, agent.subject_of(owner)),
                         {"seed": seed}) for seed in (agent.seed(owner, revision, i) for i in range(n))]
             return Work(revision, jobs, {"tool": TOOLS[kind], "design": design.model_dump(),
                                          "describe": not facet.get("description")})
@@ -239,7 +239,8 @@ class IdentityService:
             return Work(revision, jobs, {"tool": TOOLS[kind], "new": new, "voice": voice.get("asset_ref")})
         if kind == "location_image":
             design = await agent.design_place(self.s.llm, material, budget, lang=lang, max_tokens=tokens)
-            body = agent.place_request(design, universe_ref, cfg.identity_image_provider, agent.seed(owner, revision, 0))
+            body = agent.place_request(design, universe_ref, cfg.identity_image_provider, agent.seed(owner, revision, 0),
+                                       agent.subject_of(owner))
             return Work(revision, [Job(body, {})], {"tool": TOOLS[kind], "design": design.model_dump()})
         if kind == "random_tables":
             output = await random_tables.propose(self.s.llm, material, budget, lang=lang,
