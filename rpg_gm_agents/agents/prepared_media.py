@@ -64,10 +64,12 @@ def confirmed_voice(identity: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def request_for(element: dict[str, Any], universe_ref: str, lang: str, settings,
-                identities: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]] | None:
+                identities: dict[str, Any] | None = None, subject_ref: str | None = None) -> tuple[str, dict[str, Any]] | None:
     """(outil, corps) de la demande de média d'un élément, ou None s'il n'en a pas (ou pas encore de texte).
     `identities` : blocs identité des PNJ de la scène ; une réplique d'un PNJ à la voix confirmée est enregistrée par
-    clonage de cette voix (CDC Identité des PNJ, lot 3), sinon avec une voix de l'opérateur."""
+    clonage de cette voix (CDC Identité des PNJ, lot 3), sinon avec une voix de l'opérateur. `subject_ref` : la scène
+    préparée (`codex:scene/…`), dont media applique la précision de style à l'image de la scène (direction artistique,
+    lot 3) ; pas à la carte de combat d'une rencontre."""
     kind, data = element["kind"], element.get("data") or {}
     if kind in ("narration", "npc_line"):
         found = _text(element, lang)
@@ -96,7 +98,8 @@ def request_for(element: dict[str, Any], universe_ref: str, lang: str, settings,
     if kind == "image" and isinstance(data.get("prompt"), str) and data["prompt"].strip():
         width, height = SCENE_IMAGE
         image = {"type": "scene", "prompt": data["prompt"].strip(), "width": width, "height": height, "lang": "en"}
-        return "prepare_image", {"image": image, "provider": settings.preparer_image_provider, "universe_ref": universe_ref}
+        body = {"image": image, "provider": settings.preparer_image_provider, "universe_ref": universe_ref}
+        return "prepare_image", {**body, "subject_ref": subject_ref} if subject_ref else body
     if kind == "music" and isinstance(data.get("query"), str) and data["query"].strip():
         sound = {"query": data["query"].strip()[:200], "lang": lang if lang in ("fr", "en") else "en"}
         return "prepare_sound", {"sound": sound, "provider": settings.preparer_sound_provider, "universe_ref": universe_ref}

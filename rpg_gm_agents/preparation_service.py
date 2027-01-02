@@ -14,7 +14,7 @@ import logging
 import uuid
 from typing import Any
 
-from rpg_gm_agents.agents.identity import CLONING
+from rpg_gm_agents.agents.identity import CLONING, subject_of
 from rpg_gm_agents.agents.prepared_media import (TRANSIENT, bank_fallback, digest, element_in, library_track, license_from,
                                                  music_request, request_for, safe_code, uuid_of)
 from rpg_gm_agents.agents.preparer import ROLE, battlemap_elements, error_element, plan, prepare_material, touched
@@ -174,7 +174,8 @@ class PreparationService:
         for key, element in current.items():
             if element.get("status") == "error":
                 continue
-            spec = request_for(element, universe_ref, ctx.lang, self.s.settings, material.get("identities"))
+            spec = request_for(element, universe_ref, ctx.lang, self.s.settings, material.get("identities"),
+                               subject_of(material.get("owner_id")))
             if spec is None:
                 continue
             tool, body = spec

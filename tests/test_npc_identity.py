@@ -260,6 +260,8 @@ def test_a_new_npc_gets_portrait_and_voice_candidates_and_nothing_is_confirmed()
     assert "Mara" in view["portrait"]["description"] and view["voice"]["description"].startswith("Voice of Mara")
     images = [body for tool, body in media.submitted if tool == "generate_image"]
     assert all(b["image"]["type"] == "portrait" and b["provider"] == "default" for b in images)
+    # Direction artistique, lot 3 (DAU-12) : media lit la précision de style du PNJ.
+    assert images and all(b["subject_ref"] == "codex:npc/mara" for b in images)
     speeches = [body["speech"] for tool, body in media.submitted if tool == "generate_speech"]
     assert all(s["voice_design"] and s["format"] == "wav" and "reference_asset_id" not in s for s in speeches)
     assert codex.tasks[("npc_portrait", "npc/mara")]["result"] == {"candidates": [c["asset_ref"] for c in portraits]}
@@ -482,7 +484,7 @@ def test_each_location_of_the_task_list_gets_an_image_without_creator_confirmati
     (tool, body), = media.submitted
     assert tool == "generate_image" and body["provider"] == "default"
     assert (body["image"]["type"], body["image"]["width"], body["image"]["height"]) == ("scene", 1536, 1024)
-    assert "Port-Sel" in body["image"]["prompt"]
+    assert "Port-Sel" in body["image"]["prompt"] and body["subject_ref"] == "codex:location/port"
     result = codex.tasks[("location_image", "location/port")]["result"]
     assert result["assets"] == ["media:asset/00000000-0000-4000-8000-000000000000"]
     assert "Port-Sel" in result["description"] and result["prompt"] == body["image"]["prompt"]

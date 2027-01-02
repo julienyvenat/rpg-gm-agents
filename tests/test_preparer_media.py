@@ -107,6 +107,7 @@ def test_scene_media_are_requested_then_attached_without_creator_action():
     image = next(body for tool, body, _ in media.submitted if tool == "generate_image")
     assert image["image"] == {"type": "scene", "prompt": elements[("image", "main")]["data"]["prompt"], "width": 1536,
                               "height": 1024, "lang": "en"}
+    assert image["subject_ref"] == "codex:scene/dock"  # direction artistique, lot 3 : précision de style de la scène
 
     media.finish()
     calls = len(provider.requests)
