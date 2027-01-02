@@ -807,8 +807,8 @@ def export(bpy: Any, args: argparse.Namespace) -> int:
                     stage.render(os.path.join(out, layer_file(amb, layer)), "PNG", True, layer["bbox"])
     finally:
         stage.close()
-    for root, _, names in os.walk(out):  # visibles des joueurs : aucun chemin de la machine du créateur
-        for name in names:
+    for root, _, found in os.walk(out):  # visibles des joueurs : aucun chemin de la machine du créateur
+        for name in found:
             if name.endswith(".png"):
                 strip_png_text(os.path.join(root, name))
     print(report(data["controls"] if args.controle else all_controls(data, args.droits)))
