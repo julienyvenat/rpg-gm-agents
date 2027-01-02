@@ -495,6 +495,10 @@ def test_png_text_blocks_are_dropped_and_pixels_stay_the_same(tmp_path):
 @pytest.mark.skipif(not BLENDER, reason="essai sous Blender : RPG_BLENDER_PYTHON (Python avec le module bpy)")
 def test_simple_room_exported_by_blender(tmp_path):
     out = tmp_path / "salle"
+    # Un PNG du créateur déjà dans le dossier de sortie n'appartient pas au kit : il doit rester tel quel.
+    croquis = out / "refs" / "croquis.png"
+    croquis.parent.mkdir(parents=True)
+    croquis.write_bytes(png_bytes((b"tEXt", b"Comment\x00note du createur")))
     subprocess.run([BLENDER, str(Path(__file__).with_name("kit_carte3d_salle.py")), str(out)], check=True,
                    timeout=900, stdout=subprocess.DEVNULL)
     doc = json.loads((out / "carte.json").read_text(encoding="utf-8"))
@@ -510,7 +514,8 @@ def test_simple_room_exported_by_blender(tmp_path):
     with zipfile.ZipFile(f"{out}.zip") as z:
         assert sorted(z.namelist()) == sorted(["carte.json", *(f["file"] for f in files)])
     # Aucun bloc texte des PNG (calques, rendu de contrôle) ne porte le chemin du .blend du créateur.
-    pngs = sorted(out.rglob("*.png"))
+    assert croquis.read_bytes() == png_bytes((b"tEXt", b"Comment\x00note du createur"))
+    pngs = sorted(p for p in out.rglob("*.png") if p != croquis)
     assert len(pngs) == 1 + 3 * 8
     for png in pngs:
         assert not any(c in (b"tEXt", b"iTXt", b"zTXt") for c, _ in png_chunks(png.read_bytes())), png

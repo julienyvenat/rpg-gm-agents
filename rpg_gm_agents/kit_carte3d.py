@@ -789,6 +789,7 @@ def export(bpy: Any, args: argparse.Namespace) -> int:
         if os.path.exists(os.path.join(out, "scene.blend1")):  # copie de sauvegarde de Blender, hors du paquet
             os.remove(os.path.join(out, "scene.blend1"))
     stage = Stage(bpy, grid, args.echantillons)
+    written = []  # PNG écrits par cet export : les seuls nettoyés, le reste du dossier n'est pas au kit
     try:
         # Rendu de contrôle : tout ce que voit le MJ, éléments dans leur état initial.
         initial = {layer["object"] for layer in data["layers"] if layer["initial"]}
@@ -797,6 +798,7 @@ def export(bpy: Any, args: argparse.Namespace) -> int:
         control_path = os.path.join(out, "controle.png")
         stage.render(control_path, "PNG", False)
         draw_overlay(bpy, control_path, grid, data)
+        written.append(control_path)
         if not args.controle:
             for amb in args.ambiances:
                 stage.ambiance(amb)
@@ -804,13 +806,13 @@ def export(bpy: Any, args: argparse.Namespace) -> int:
                 stage.render(os.path.join(out, "ambiances", f"{amb}.webp"), "WEBP", False)
                 for layer in data["layers"]:
                     stage.show({layer["object"]}, hidden)
-                    stage.render(os.path.join(out, layer_file(amb, layer)), "PNG", True, layer["bbox"])
+                    layer_path = os.path.join(out, layer_file(amb, layer))
+                    stage.render(layer_path, "PNG", True, layer["bbox"])
+                    written.append(layer_path)
     finally:
         stage.close()
-    for root, _, found in os.walk(out):  # visibles des joueurs : aucun chemin de la machine du créateur
-        for name in found:
-            if name.endswith(".png"):
-                strip_png_text(os.path.join(root, name))
+    for path in written:  # visibles des joueurs : aucun chemin de la machine du créateur
+        strip_png_text(path)
     print(report(data["controls"] if args.controle else all_controls(data, args.droits)))
     if args.controle:
         print(f"Rendu de contrôle : {os.path.join(out, 'controle.png')}")
