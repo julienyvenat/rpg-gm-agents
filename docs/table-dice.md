@@ -221,6 +221,10 @@ consultation d'un MJ humain (vue MJ), seule la lecture est permise (`vision_chan
 | Outil local | Rôles | Outil de la table | Effet |
 | --- | --- | --- | --- |
 | `set_music_ambiance` | narrateur | `set_music_ambiance` | Ambiance du pupitre : un mode (`narration`, `exploration`, `combat`), un ton (`calme`, `tension`, `mystere`, `victoire`, `repos`) ou `taverne` ; chaque écran passe en fondu à une musique de cette ambiance |
+| `market_stalls` | narrateur | `list_market_stalls` | Butin et commerce (BU-19) : les étals dans la vue du MJ (stock caché, `haggle_dc`, rachats, réponses), pour le modèle seul ; lecture (`table:read`), permise aussi devant un MJ humain |
+| `open_market_stall` | narrateur | `open_market_stall` | Le MJ IA joue le marchand : ouvre l'étal d'un marchand préparé (`element_id` `prepared/<slug>`) ou improvisé (`merchant`) ; `operation_id` dérivé du tour et de la requête (un tour rejoué n'ouvre qu'un étal) ; refus `market_gm_only` devant un MJ humain |
+| `answer_market` | narrateur | `answer_market` | Le marchand répond : autre prix (`price_cp`), refus (`refused`), stock caché montré ou repris (`hidden`) pour une marchandise (`line_id`), prix de rachat pour un objet du groupe (`item_id`) ; refus `market_gm_only` devant un MJ humain, `market_closed`… gardés |
+| `close_market_stall` | narrateur | `close_market_stall` | Ferme l'étal (`stall_id`) ; refus `market_gm_only` devant un MJ humain |
 
 Le son suit déjà la partie sans le MJ IA : la table change l'ambiance avec le mode, le combat (retour à l'exploration à
 sa fin) et la scène préparée lancée (ton préparé, voir `docs/preparation.md`). L'outil sert quand l'humeur de la scène
