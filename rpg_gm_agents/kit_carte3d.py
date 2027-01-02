@@ -715,6 +715,21 @@ class Stage:
                 ob.hide_render = self.saved[ob.name]
 
 
+def strip_png_text(path: str) -> None:
+    """Retire les blocs texte d'un PNG (Blender y écrit le chemin du .blend du créateur) ; pixels et autres blocs intacts."""
+    with open(path, "rb") as f:
+        data = f.read()
+    head, i, kept = data[:8], 8, []
+    while i + 12 <= len(data):
+        size = int.from_bytes(data[i:i + 4], "big")
+        if data[i + 4:i + 8] not in (b"tEXt", b"iTXt", b"zTXt"):
+            kept.append(data[i:i + 12 + size])
+        i += 12 + size
+    if len(b"".join(kept)) + 8 != len(data):
+        with open(path, "wb") as f:
+            f.write(head + b"".join(kept))
+
+
 def draw_overlay(bpy: Any, path: str, grid: Grid, data: dict[str, Any]) -> None:
     """Rendu de contrôle (DC-13) : grille, murs, portes (secrètes à part), fenêtres et lumières tracés sur l'image."""
     import numpy as np  # fourni avec Blender
@@ -792,6 +807,10 @@ def export(bpy: Any, args: argparse.Namespace) -> int:
                     stage.render(os.path.join(out, layer_file(amb, layer)), "PNG", True, layer["bbox"])
     finally:
         stage.close()
+    for root, _, names in os.walk(out):  # visibles des joueurs : aucun chemin de la machine du créateur
+        for name in names:
+            if name.endswith(".png"):
+                strip_png_text(os.path.join(root, name))
     print(report(data["controls"] if args.controle else all_controls(data, args.droits)))
     if args.controle:
         print(f"Rendu de contrôle : {os.path.join(out, 'controle.png')}")
