@@ -70,7 +70,7 @@ class FakeCodex:
         if u is None or sub != u["owner"] and sub not in u["co"]:
             return self.error("not_found")
         if tool == "get_universe":
-            return {"id": ident, "owner_sub": u["owner"], "edition_id": u["edition_id"], "editions": u["editions"],
+            return {"id": ident, "owner_sub": u["owner"], "edition_id": u["edition_id"], "editions": u.get("editions") or [u["edition_id"]],
                     "name": u["name"], "description": u["description"], "revision": u["revision"]}
         if tool == "list_entities":
             items = [e for e in u["entities"].values() if not args.get("types") or e["type"] in args["types"]]
