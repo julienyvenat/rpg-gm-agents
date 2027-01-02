@@ -715,6 +715,21 @@ class Stage:
                 ob.hide_render = self.saved[ob.name]
 
 
+def strip_png_text(path: str) -> None:
+    """Retire les blocs texte d'un PNG (Blender y écrit le chemin du .blend du créateur) ; pixels et autres blocs intacts."""
+    with open(path, "rb") as f:
+        data = f.read()
+    head, i, kept = data[:8], 8, []
+    while i + 12 <= len(data):
+        size = int.from_bytes(data[i:i + 4], "big")
+        if data[i + 4:i + 8] not in (b"tEXt", b"iTXt", b"zTXt"):
+            kept.append(data[i:i + 12 + size])
+        i += 12 + size
+    if len(b"".join(kept)) + 8 != len(data):
+        with open(path, "wb") as f:
+            f.write(head + b"".join(kept))
+
+
 def draw_overlay(bpy: Any, path: str, grid: Grid, data: dict[str, Any]) -> None:
     """Rendu de contrôle (DC-13) : grille, murs, portes (secrètes à part), fenêtres et lumières tracés sur l'image."""
     import numpy as np  # fourni avec Blender
@@ -774,6 +789,7 @@ def export(bpy: Any, args: argparse.Namespace) -> int:
         if os.path.exists(os.path.join(out, "scene.blend1")):  # copie de sauvegarde de Blender, hors du paquet
             os.remove(os.path.join(out, "scene.blend1"))
     stage = Stage(bpy, grid, args.echantillons)
+    written = []  # PNG écrits par cet export : les seuls nettoyés, le reste du dossier n'est pas au kit
     try:
         # Rendu de contrôle : tout ce que voit le MJ, éléments dans leur état initial.
         initial = {layer["object"] for layer in data["layers"] if layer["initial"]}
@@ -782,6 +798,7 @@ def export(bpy: Any, args: argparse.Namespace) -> int:
         control_path = os.path.join(out, "controle.png")
         stage.render(control_path, "PNG", False)
         draw_overlay(bpy, control_path, grid, data)
+        written.append(control_path)
         if not args.controle:
             for amb in args.ambiances:
                 stage.ambiance(amb)
@@ -789,9 +806,13 @@ def export(bpy: Any, args: argparse.Namespace) -> int:
                 stage.render(os.path.join(out, "ambiances", f"{amb}.webp"), "WEBP", False)
                 for layer in data["layers"]:
                     stage.show({layer["object"]}, hidden)
-                    stage.render(os.path.join(out, layer_file(amb, layer)), "PNG", True, layer["bbox"])
+                    layer_path = os.path.join(out, layer_file(amb, layer))
+                    stage.render(layer_path, "PNG", True, layer["bbox"])
+                    written.append(layer_path)
     finally:
         stage.close()
+    for path in written:  # visibles des joueurs : aucun chemin de la machine du créateur
+        strip_png_text(path)
     print(report(data["controls"] if args.controle else all_controls(data, args.droits)))
     if args.controle:
         print(f"Rendu de contrôle : {os.path.join(out, 'controle.png')}")

@@ -130,6 +130,10 @@ def analyse(out: str) -> dict:
 def main() -> None:
     out = sys.argv[1]
     build_room()
+    # Le .blend du créateur est enregistré sous un chemin connu : aucun PNG du paquet ne doit le laisser lire.
+    blend = os.path.join(out + "-createur", "clairiere.blend")
+    os.makedirs(os.path.dirname(blend), exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=blend)
     kit.main(["kit", "--", "--id", "map/salle-essai", "--nom-fr", "Salle d'essai", "--nom-en", "Test room",
               "--grille", "8x6", "--distance", "5", "--unite", "ft", "--px", "40", "--echantillons", "8",
               "--sortie", out, "--droits", "--zip"])

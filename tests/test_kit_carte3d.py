@@ -11,8 +11,10 @@ import json
 import os
 import re
 import subprocess
+import struct
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -456,9 +458,47 @@ def test_kit_has_no_platform_secret_or_network_access():
 BLENDER = os.environ.get("RPG_BLENDER_PYTHON")
 
 
+def png_chunks(data: bytes) -> list[tuple[bytes, bytes]]:
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    out, i = [], 8
+    while i < len(data):
+        n = struct.unpack(">I", data[i:i + 4])[0]
+        out.append((data[i + 4:i + 8], data[i + 8:i + 8 + n]))
+        i += 12 + n
+    return out
+
+
+def png_bytes(*extra: tuple[bytes, bytes]) -> bytes:
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    head = struct.pack(">IIBBBBB", 2, 1, 8, 2, 0, 0, 0)
+    idat = zlib.compress(b"\x00\x0a\x14\x1e\x28\x32\x3c")
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + b"".join(chunk(k, b) for k, b in extra)
+            + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
+
+
+def test_png_text_blocks_are_dropped_and_pixels_stay_the_same(tmp_path):
+    path = tmp_path / "a.png"
+    path.write_bytes(png_bytes((b"tEXt", b"File\x00/home/moi/clairiere.blend"), (b"iTXt", b"x\x00\x00\x00\x00\x00/home/moi"),
+                               (b"zTXt", b"k\x00\x00" + zlib.compress(b"/home/moi")), (b"pHYs", b"\x00" * 9)))
+    before = png_chunks(path.read_bytes())
+    kit.strip_png_text(str(path))
+    after = png_chunks(path.read_bytes())
+    assert [k for k, _ in after] == [b"IHDR", b"pHYs", b"IDAT", b"IEND"]
+    assert [c for c in after if c[0] in (b"IHDR", b"IDAT")] == [c for c in before if c[0] in (b"IHDR", b"IDAT")]
+    assert b"/home/moi" not in path.read_bytes()
+    kit.strip_png_text(str(path))  # sans bloc texte : le fichier reste tel quel
+    assert png_chunks(path.read_bytes()) == after
+
+
 @pytest.mark.skipif(not BLENDER, reason="essai sous Blender : RPG_BLENDER_PYTHON (Python avec le module bpy)")
 def test_simple_room_exported_by_blender(tmp_path):
     out = tmp_path / "salle"
+    # Un PNG du créateur déjà dans le dossier de sortie n'appartient pas au kit : il doit rester tel quel.
+    croquis = out / "refs" / "croquis.png"
+    croquis.parent.mkdir(parents=True)
+    croquis.write_bytes(png_bytes((b"tEXt", b"Comment\x00note du createur")))
     subprocess.run([BLENDER, str(Path(__file__).with_name("kit_carte3d_salle.py")), str(out)], check=True,
                    timeout=900, stdout=subprocess.DEVNULL)
     doc = json.loads((out / "carte.json").read_text(encoding="utf-8"))
@@ -473,6 +513,13 @@ def test_simple_room_exported_by_blender(tmp_path):
         assert hashlib.sha256((out / f["file"]).read_bytes()).hexdigest() == f["sha256"]
     with zipfile.ZipFile(f"{out}.zip") as z:
         assert sorted(z.namelist()) == sorted(["carte.json", *(f["file"] for f in files)])
+    # Aucun bloc texte des PNG (calques, rendu de contrôle) ne porte le chemin du .blend du créateur.
+    assert croquis.read_bytes() == png_bytes((b"tEXt", b"Comment\x00note du createur"))
+    pngs = sorted(p for p in out.rglob("*.png") if p != croquis)
+    assert len(pngs) == 1 + 3 * 8
+    for png in pngs:
+        assert not any(c in (b"tEXt", b"iTXt", b"zTXt") for c, _ in png_chunks(png.read_bytes())), png
+        assert b"clairiere" not in png.read_bytes() and str(tmp_path).encode() not in png.read_bytes(), png
     seen = json.loads((out / "analyse.json").read_text(encoding="utf-8"))
     # DC-18, DC-19 : l'image de base est celle de la scène sans portes, éléments mobiles ni éléments MJ.
     assert seen["base_vs_reference"] < 0.02, seen["base_vs_reference"]  # écart maximal d'un pixel : 0,0 en pratique
