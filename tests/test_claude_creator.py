@@ -3,6 +3,7 @@
 Par rôle (CDC §13) : écriture refusée hors des univers du membre ; co-créateur invité autorisé ; jeton révoqué refusé ;
 création guidée de bout en bout avec un client MCP de test (guide, avancement calculé sans IA, écritures directes)."""
 import json
+import re
 
 import httpx
 import pytest
@@ -63,14 +64,14 @@ class FakeCodex:
             if ident in self.universes:
                 return self.error("conflict")
             self.universes[ident] = {"owner": sub, "co": set(), "revision": 1, "edition_id": args["edition_id"],
-                                     "name": args["name"], "description": args.get("description"), "entities": {}}
+                                     "editions": args.get("editions") or [args["edition_id"]], "name": args["name"], "description": args.get("description"), "entities": {}}
             return {"id": ident, "owner_sub": sub, "revision": 1}
         u = self.universes.get(ident)
         if u is None or sub != u["owner"] and sub not in u["co"]:
             return self.error("not_found")
         if tool == "get_universe":
-            return {"id": ident, "owner_sub": u["owner"], "edition_id": u["edition_id"], "name": u["name"],
-                    "description": u["description"], "revision": u["revision"]}
+            return {"id": ident, "owner_sub": u["owner"], "edition_id": u["edition_id"], "editions": u["editions"],
+                    "name": u["name"], "description": u["description"], "revision": u["revision"]}
         if tool == "list_entities":
             items = [e for e in u["entities"].values() if not args.get("types") or e["type"] in args["types"]]
             return {"items": items[:args.get("limit", 50)], "total": len(items), "limit": args.get("limit", 50), "offset": 0}
@@ -575,3 +576,39 @@ def test_dashboard_tasks_pending_and_undo_of_lots_3_to_5_are_exposed_in_the_univ
     assert undone["undone"] == ["location/port"]
     failed, body = Rpc(client, EVE).call("creator_get_universe_dashboard", universe_id="universe/brumes")
     assert failed and body["error"]["code"] == "not_found"
+
+
+def test_guide_asks_for_the_compatible_rules_systems_in_both_languages():
+    """UC-22 (v1.1) : l'univers se joue avec plusieurs systèmes, chaque campagne en choisit un."""
+    step = next(s for s in creator_guide.STEPS if s.id == "systeme")
+    assert "Chaque campagne" in step.questions["fr"][0] and "Each campaign" in step.questions["en"][0]
+    for lang in ("fr", "en"):
+        body = creator_guide.render(lang)
+        assert "editions" in step.write[lang] and "editions" in body
+        assert not re.search(r"un seul syst|one per universe|one system per", body, re.I)
+    assert "text-only" in step.write["fr"] and "text-only" in step.write["en"]
+
+
+def test_a_universe_with_two_rules_systems_keeps_both_and_a_single_one_is_unchanged(setup):
+    client, codex, _, _, _ = setup
+    celia = Rpc(client, CELIA)
+    editions = ["dnd5e-srd-5.2.1", "pf2e"]
+    ok(celia.call("creator_create_universe", universe_id="universe/brume", name=text("Brume"), edition_id=editions[0],
+                  editions=editions))
+    assert codex.calls[-1][1]["editions"] == editions
+    assert ok(celia.call("creator_get_universe", universe_id="universe/brume"))["editions"] == editions
+    ok(celia.call("creator_create_universe", universe_id="universe/aube", name=text("Aube"), edition_id=editions[0]))
+    assert "editions" not in codex.calls[-1][1]
+    assert codex.universes["universe/aube"]["editions"] == editions[:1]
+    ok(celia.call("creator_create_universe", universe_id="universe/txt", name=text("Txt"), edition_id="text-only",
+                  rules_system="Starfinder"))
+    assert "editions" not in codex.calls[-1][1]
+
+
+def test_a_malformed_editions_list_is_refused_before_the_codex(setup):
+    client, codex, _, _, _ = setup
+    for bad in ("pf2e", [1], [""] * 11, []):
+        before = len(codex.calls)
+        failed, _ = Rpc(client, CELIA).call("creator_create_universe", universe_id="universe/x", name=text("X"),
+                                            edition_id="pf2e", editions=bad)
+        assert failed and len(codex.calls) == before

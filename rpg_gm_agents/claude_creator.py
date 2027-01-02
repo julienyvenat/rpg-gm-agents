@@ -39,6 +39,7 @@ CONV = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$",
         "description": "Identifiant de la conversation, le même pour toutes ses écritures (provenance)."}
 TEXT = {"type": "object", "description": "Texte localisé {\"fr\": …, \"en\": …} (null pour une langue absente)."}
 _S = {"type": "string", "minLength": 1, "maxLength": 200}
+EDITIONS = {"type": "array", "items": _S, "minItems": 1, "maxItems": 10}
 _REV = {"type": "integer", "minimum": 1, "description": "Révision lue juste avant (version par élément)."}
 UPLOAD_ID = {"type": "string", "pattern": "^[0-9a-f]{24}$", "description": "upload_id rendu par creator_import_map_3d."}
 # Adresse d'envoi d'une carte 3D rendue par le codex : rien d'autre que son origine et le secret d'usage unique, pour qu'une
@@ -152,22 +153,24 @@ CREATOR_TOOLS: tuple[CreatorTool, ...] = (
                 "dont il est co-créateur invité (role co_creator). Aucun autre univers n'est accessible en écriture.",
                 {}, (), "list_my_universes", universe=False, lang=True),
     CreatorTool("creator_list_rule_systems", WHO + " Lister les systèmes de règles disponibles sur la plateforme "
-                "(edition_id à passer à creator_create_universe). Un seul système par univers.",
+                "(edition_id et editions à passer à creator_create_universe). Un univers peut en porter plusieurs.",
                 {}, (), "list_editions", universe=False),
     CreatorTool("creator_get_authoring_schema", WHO + " Schémas d'écriture du codex : types d'éléments, schéma de `data` par "
                 "type, liens possibles, conventions (ids type/slug, textes {fr, en}, visibilité, expected_revision).",
                 {}, (), "get_authoring_schema", universe=False),
     CreatorTool("creator_create_universe", WHO + " Créer un nouvel univers dont le membre devient le créateur : "
                 "universe_id universe/<slug> neuf, name {fr, en}, edition_id (creator_list_rule_systems), description "
-                "(genre, ton, époque). Système absent de la plateforme : edition_id \"text-only\" et rules_system (nom du système).",
-                {"name": TEXT, "edition_id": _S, "description": TEXT, "rules_system": {"type": "string", "maxLength": 100},
+                "(genre, ton, époque). edition_id est le système principal ; editions (facultatif) liste tous les systèmes "
+                "compatibles, edition_id compris, chaque campagne en choisit un. Système absent de la plateforme : "
+                "edition_id \"text-only\" et rules_system (nom du système), sans autre édition.",
+                {"name": TEXT, "edition_id": _S, "editions": EDITIONS, "description": TEXT, "rules_system": {"type": "string", "maxLength": 100},
                  "conversation_id": CONV},
                 ("name", "edition_id"), "create_universe"),
     CreatorTool("creator_get_universe", WHO + " Lire l'univers avec sa révision (à passer en expected_revision). "
                 "bilingual=true (défaut) rend les textes {fr, en} stockés.", {"bilingual": {"type": "boolean"}}, (),
                 "get_universe", lang=True),
     CreatorTool("creator_update_universe", WHO + " Modifier le nom, la description ou le système de l'univers : "
-                "patch {expected_revision, name?, description?, edition_id?}.", {"patch": {"type": "object"},
+                "patch {expected_revision, name?, description?, edition_id?, editions?}.", {"patch": {"type": "object"},
                 "conversation_id": CONV}, ("patch",), "update_universe"),
     CreatorTool("creator_list_entities", WHO + " Lister les éléments de l'univers, filtrés par types et tags, paginés.",
                 {"types": {"type": "array", "items": _S, "maxItems": 20}, "tags": {"type": "array", "items": _S, "maxItems": 20},
@@ -198,7 +201,7 @@ CREATOR_TOOLS: tuple[CreatorTool, ...] = (
     CreatorTool("creator_get_provenance", WHO + " Provenance d'un élément : créé par l'IA ou à la main, par qui, dans "
                 "quelle conversation, quand.", {"resource_id": _S}, ("resource_id",), "get_provenance"),
     CreatorTool("creator_list_rule_editions", WHO + " Éditions de règles de la plateforme, avec l'édition « texte seul » "
-                "(text_only) pour un système absent. À proposer dès le début : un seul système par univers.",
+                "(text_only) pour un système absent. À proposer dès le début : l'univers peut se jouer avec plusieurs systèmes, chaque campagne en choisit un.",
                 {}, (), "list_rule_editions", universe=False, lang=True),
     CreatorTool("creator_attach_rules_system", WHO + " Rattacher à un univers en texte seul le système de règles ajouté "
                 "depuis à la plateforme : edition_id (creator_list_rule_editions), expected_revision de l'univers. "
