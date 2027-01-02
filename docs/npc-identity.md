@@ -25,6 +25,11 @@ Les demandes d'image des portraits (`npc_portrait`) et des lieux (`location_imag
 « Direction artistique par univers », lot 3, DAU-12). L'image d'une scène préparée porte de même `codex:scene/…` (pas la
 carte de combat d'une rencontre). Une précision modifiée sert à la prochaine relance.
 
+Une tâche relancée après un changement de style (raison `restyle` : « Images de l'univers » du Studio, CDC « Direction
+artistique par univers », lot 4) envoie ses images en priorité `background` : rpg-media les sert après les autres jobs et,
+sur le PC de calcul, jamais pendant une partie (§7). Une scène préparée relancée pour la même raison fait de même pour
+son image, seulement (pas pour ses voix ni son ambiance).
+
 Les candidats partent au codex par `propose_npc_identity`. **L'architecte ne confirme jamais** : seul le créateur
 humain retient un portrait, une voix ou un cri, dans le Studio (ID-3). Une description plus précise donnée par le
 créateur à la relance est suivie à la lettre et n'est jamais remplacée par celle du modèle. Une relance change les seeds,
