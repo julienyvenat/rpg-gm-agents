@@ -244,3 +244,39 @@ def test_a_3d_map_package_is_sent_by_the_command_of_creator_import_map_3d_on_the
     # Un autre membre : ni adresse, ni lecture du résultat.
     refused(eve.call("creator_import_map_3d", universe_id=TU))
     refused(eve.call("creator_get_map_3d_import", universe_id=TU, upload_id=upload["upload_id"]))
+
+
+def test_a_universe_with_two_rules_systems_and_the_refusals_on_the_real_stack(stack, gateway):
+    """UC-22 (v1.1) : les deux systèmes sont gardés par le vrai codex ; les refus du codex reviennent lisibles au chat."""
+    celia = Rpc(gateway, stack.hub_cmd(op="claude_token", user="admin")["token"])
+    ids = [e["id"] for e in ok(celia.call("creator_list_rule_editions"))["items"] if not e.get("text_only")]
+    assert len(ids) >= 2, ids
+    a, b = ids[:2]
+    two = "universe/deux-systemes"
+    ok(celia.call("creator_create_universe", universe_id=two, name=text("Deux"), edition_id=a, editions=[a, b],
+                  conversation_id=CONV))
+    got = ok(celia.call("creator_get_universe", universe_id=two))
+    assert got["edition_id"] == a and set(got["editions"]) == {a, b}
+    # Une campagne du hub choisit la seconde édition (SR-7) ; une édition hors de l'univers est refusée.
+    import httpx
+    def campaign(universe, edition_id):
+        return httpx.post(stack.hub["origin"] + "/api/v1/campaigns", timeout=15, trust_env=False,
+                          headers={"Authorization": "Bearer " + stack.user_token("admin", "hub")},
+                          json={"names": {"fr": "Deux", "en": None}, "universe_ref": "codex:" + universe,
+                                "edition_id": edition_id})
+    created = campaign(two, b)
+    assert created.status_code == 201 and created.json()["edition_id"] == b, created.text
+    one = "universe/un-systeme"
+    ok(celia.call("creator_create_universe", universe_id=one, name=text("Un"), edition_id=a, conversation_id=CONV))
+    assert ok(celia.call("creator_get_universe", universe_id=one))["editions"] == [a]
+    outside = campaign(one, b)  # édition de la plateforme, absente de l'univers à un seul système
+    assert outside.status_code == 422 and outside.json()["error"]["details"] == [{"code": "invalid_reference"}], outside.text
+    txt = "universe/texte-seul"
+    ok(celia.call("creator_create_universe", universe_id=txt, name=text("Texte"), edition_id="text-only",
+                  rules_system="Starfinder", conversation_id=CONV))
+    assert ok(celia.call("creator_get_universe", universe_id=txt))["editions"] == ["text-only"]
+    for slug, edition_id, editions in (("sans-principal", a, [b]), ("melange", "text-only", ["text-only", a]),
+                                       ("inconnue", a, [a, "edition-inconnue"])):
+        failed, body = celia.call("creator_create_universe", universe_id="universe/" + slug, name=text(slug),
+                                  edition_id=edition_id, editions=editions, conversation_id=CONV)
+        assert failed and body["error"]["code"] == "validation_error" and body["error"]["details"], body

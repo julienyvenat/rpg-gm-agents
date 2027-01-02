@@ -40,18 +40,22 @@ STEPS: tuple[Step, ...] = (
          {"fr": "Gardez le nom et un résumé (genre, ton, époque) pour `creator_create_universe` (étape suivante).",
           "en": "Keep the name and a summary (genre, tone, era) for `creator_create_universe` (next step)."}),
     Step("systeme", {"fr": "Système de règles", "en": "Rules system"},
-         {"fr": ("Avec quel système de règles jouer (un seul par univers) ?",),
-          "en": ("Which rules system will be used (one per universe)?",)},
+         {"fr": ("Avec quels systèmes de règles l'univers se joue-t-il ? Chaque campagne en choisira un.",),
+          "en": ("Which rules systems can the universe be played with? Each campaign will pick one.",)},
          {"fr": "Proposez les systèmes de `creator_list_rule_editions`, puis créez l'univers avec `creator_create_universe` "
-                "(universe_id `universe/<slug>`, nom {fr, en}, description = genre, ton et époque, edition_id du système). "
+                "(universe_id `universe/<slug>`, nom {fr, en}, description = genre, ton et époque, edition_id = système "
+                "principal, celui des références de règles). Plusieurs systèmes : `editions` = tous les systèmes "
+                "compatibles, edition_id compris ; système unique : `editions` est inutile. "
                 "Système absent de la plateforme (ou « texte seul » souhaité) : edition_id `text-only` et `rules_system` "
-                "(nom du système) ; quand il arrive sur la plateforme, `creator_attach_rules_system` le rattache et rend "
-                "les PNJ et objets à relier aux règles.",
+                "(nom du système), jamais d'autre édition avec `text-only` ; quand il arrive sur la plateforme, "
+                "`creator_attach_rules_system` le rattache et rend les PNJ et objets à relier aux règles.",
           "en": "Offer the systems from `creator_list_rule_editions`, then create the universe with `creator_create_universe` "
-                "(universe_id `universe/<slug>`, name {fr, en}, description = genre, tone and era, edition_id of the system). "
+                "(universe_id `universe/<slug>`, name {fr, en}, description = genre, tone and era, edition_id = the main "
+                "system, the one used for rules references). Several systems: `editions` = all compatible systems, "
+                "edition_id included; single system: `editions` is not needed. "
                 "System missing from the platform (or \"text only\" wanted): edition_id `text-only` and `rules_system` "
-                "(the system name); once it reaches the platform, `creator_attach_rules_system` attaches it and returns "
-                "the NPCs and items to link to the rules."}),
+                "(the system name), never another edition alongside `text-only`; once it reaches the platform, "
+                "`creator_attach_rules_system` attaches it and returns the NPCs and items to link to the rules."}),
     Step("histoire", {"fr": "Histoire et lore", "en": "History and lore"},
          {"fr": ("Quels grands événements ont façonné le monde ?", "Quels mythes, religions ou secrets ?",
                  "Faut-il un calendrier propre à l'univers ?"),
