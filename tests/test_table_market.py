@@ -92,6 +92,18 @@ def test_the_narrator_opens_a_stall_with_a_stable_operation_and_a_replayed_turn_
     assert first['merchant'] == merchant and first['session_id'] == TABLE and first['lang'] == 'fr'
     assert first['operation_id'] == replay['operation_id'] != prepared['operation_id']
     assert prepared['element_id'] == 'prepared/ilsa' and 'merchant' not in prepared
+    call(registry, 'open_market_stall', {'merchant': merchant}, player('turn-2'))  # même contenu, autre tour
+    assert sent(backend, 'open_market_stall')[-1]['operation_id'] != first['operation_id']
+
+
+def test_the_stall_id_as_the_table_returns_it_is_accepted_and_sent_bare():
+    backend, registry = setup()
+    opened = call(registry, 'open_market_stall', {'element_id': 'prepared/ilsa'})
+    given = opened.data['stall_id']  # exactement tel que l'ouverture l'a rendu
+    assert given == 'market-stall/' + STALL
+    assert call(registry, 'answer_market', {'stall_id': given, 'line_id': LINE, 'price_cp': 1200}).ok
+    assert call(registry, 'close_market_stall', {'stall_id': given}).ok
+    assert sent(backend, 'answer_market')[0]['stall_id'] == STALL and sent(backend, 'close_market_stall')[0]['stall_id'] == STALL
 
 
 def test_an_open_needs_one_merchant_and_a_valid_prepared_id():

@@ -309,7 +309,7 @@ def _play() -> list[GatewayTool]:
 
 
 _TOKEN = {"type": "string", "minLength": 1, "maxLength": 200}
-_STALL = {"type": "string", "pattern": r"^[0-9a-f-]{36}$"}
+_STALL = {"type": "string", "pattern": r"^(market-stall/)?[0-9a-f-]{36}$"}
 _MARKET_SECRET = ("La vue complète est pour vous seul : ne citez jamais haggle_dc (ni une difficulté), ne nommez jamais une "
                   "marchandise cachée non montrée, ne lisez pas un prix que vous n'avez pas fixé.")
 _DEFEATED = {"type": "array", "minItems": 1, "maxItems": 100, "items": {
@@ -424,7 +424,7 @@ def _fight() -> list[GatewayTool]:
                     {"ambiance": {"type": "string", "enum": list(MUSIC_AMBIANCES)}}, ("ambiance",)),
         # Butin et commerce (BU-19) : le Claude MJ joue le marchand, comme le narrateur du MJ IA (`open_market_stall`).
         GatewayTool("gm_market_stalls", "gm", f"{GM} Les étals de marchand de la table, vue du MJ : marchandises dont le stock "
-                    f"caché, difficulté du marchandage (haggle_dc), offres de rachat, réponses. {_MARKET_SECRET}", {}),
+                    f"caché, offres de rachat, réponses. {_MARKET_SECRET}", {}),
         GatewayTool("gm_market_open", "gm", f"{LEAD} Vous jouez le marchand : ouvrir un étal sur les écrans des joueurs. "
                     "element_id = marchand préparé du codex (prepared/<slug>), ou merchant improvisé {name, kind (blacksmith, "
                     "general_store, stable, alchemist, magic_shop), settlement (village, town, city), stock [{ref: "

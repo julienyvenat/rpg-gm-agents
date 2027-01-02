@@ -59,6 +59,20 @@ HINTS = {  # consignes rendues à Claude avec les refus de la table (codes stabl
 }
 
 
+def _bare_stall(stall_id: str) -> str:
+    """La table rend `market-stall/<uuid>` mais prend l'UUID seul."""
+    return str(stall_id).removeprefix("market-stall/")
+
+
+def _without_haggle_dc(value: Any) -> Any:
+    """Le compte du membre lit les résultats d'outils : la difficulté du marchandage n'y paraît jamais."""
+    if isinstance(value, dict):
+        return {k: _without_haggle_dc(v) for k, v in value.items() if k != "haggle_dc"}
+    if isinstance(value, list):
+        return [_without_haggle_dc(v) for v in value]
+    return value
+
+
 def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -370,8 +384,9 @@ class ClaudeTable:
         return await self.call("get_pinned_drawings", {"session_id": await self.session(ctx)})
 
     async def market_stalls(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
-        """Butin et commerce (BU-19) : les étals dans la vue du MJ (stock caché, difficulté), pour le modèle seul."""
-        return await self.call("list_market_stalls", {"session_id": await self.session(ctx)})
+        """Butin et commerce (BU-19) : les étals dans la vue du MJ (stock caché montrable), sans la difficulté du
+        marchandage : le compte du membre lit les résultats d'outils et la table résout elle-même le marchandage."""
+        return _without_haggle_dc(await self.call("list_market_stalls", {"session_id": await self.session(ctx)}))
 
     async def market_open(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         """Le Claude MJ joue le marchand : ouvre l'étal d'un marchand préparé ou improvisé ; l'opération vient du tour et
@@ -379,17 +394,19 @@ class ClaudeTable:
         body: dict[str, Any] = {k: args[k] for k in ("element_id", "merchant", "seed") if args.get(k) is not None}
         if ("element_id" in body) == ("merchant" in body):
             raise PlayRefused("validation_error")
-        return await self.command(ctx, "open_market_stall", body | {"lang": ctx.lang}, versioned=False)
+        return _without_haggle_dc(await self.command(ctx, "open_market_stall", body | {"lang": ctx.lang}, versioned=False))
 
     async def market_answer(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         """Le marchand répond : autre prix, refus, stock caché montré ou repris (une marchandise), ou rachat (un objet)."""
         body = {k: args[k] for k in ("line_id", "item_id", "price_cp", "refused", "hidden") if args.get(k) is not None}
         if ("line_id" in body) == ("item_id" in body) or not ({"price_cp", "refused", "hidden"} & body.keys()):
             raise PlayRefused("validation_error")
-        return await self.call("answer_market", {"session_id": await self.lead(ctx), "stall_id": args["stall_id"], **body})
+        return _without_haggle_dc(await self.call(
+            "answer_market", {"session_id": await self.lead(ctx), "stall_id": _bare_stall(args["stall_id"]), **body}))
 
     async def market_close(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
-        return await self.call("close_market_stall", {"session_id": await self.lead(ctx), "stall_id": args["stall_id"]})
+        return _without_haggle_dc(await self.call(
+            "close_market_stall", {"session_id": await self.lead(ctx), "stall_id": _bare_stall(args["stall_id"])}))
 
     async def reveal_place(self, ctx: PlayContext, args: dict[str, Any]) -> dict[str, Any]:
         """Carte du monde, lot 4 (MO-12) : un lieu du codex entendu ou visité par le groupe ; la table relaie au codex et

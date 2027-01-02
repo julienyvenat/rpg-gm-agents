@@ -28,7 +28,7 @@ dans `rpg-table/docs/claude-gm.md`.
 | `gm_point` | `point_on_map` | Pointer en racontant : un point `x`/`y` en cases ou le milieu d'une porte (`wall_id`), le signal du pointeur chez tous, rien de gardé ; MJ principal (CDC Dessin et pointeur, DP-10) |
 | `gm_drawings` | `get_pinned_drawings` | Plan des joueurs : dessins épinglés partagés avec forme, cases et auteur, jamais un éphémère ni un privé (DP-11) |
 | `gm_music` | `get_table_state` + `set_music_ambiance` | Ambiance sonore de la table (mode, ton ou taverne) ; refus `ambiance_locked` si le MJ l'a verrouillée |
-| `gm_market_stalls` | `list_market_stalls` | Étals de marchand, vue du MJ (stock caché, difficulté du marchandage) : pour vous seul, jamais dite aux joueurs (BU-19) ; lecture |
+| `gm_market_stalls` | `list_market_stalls` | Étals de marchand, vue du MJ (stock caché ; la difficulté du marchandage en est retirée : la table résout seule le marchandage) : pour vous seul, jamais dite aux joueurs (BU-19) ; lecture |
 | `gm_market_open` | `open_market_stall` | Vous jouez le marchand : ouvre l'étal d'un marchand préparé (`element_id`) ou improvisé (`merchant`) ; opération dérivée du tour et du contenu ; MJ principal |
 | `gm_market_answer` | `answer_market` | Le marchand répond : autre prix, refus, stock caché montré ou repris, prix de rachat ; refus de la table (`market_closed`…) rendu avec son code ; MJ principal |
 | `gm_market_close` | `close_market_stall` | Ferme l'étal ; MJ principal |

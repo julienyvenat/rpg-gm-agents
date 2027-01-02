@@ -2,6 +2,7 @@
 idempotence des narrations et des jets, journal des lectures pour l'hôte (lot 4, CM-12). La table est simulée ici ;
 la chaîne réelle passerelle → table → hub est testée dans rpg-table (tests/test_claude_gm_gateway_real.py)."""
 import asyncio
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -429,13 +430,14 @@ def test_claude_plays_the_merchant_opens_answers_and_closes_the_stall(play):
     client, table = play
     rpc = Rpc(client, GINA)
     failed, body = rpc.call("gm_market_stalls", campaign_ref=MINE)
-    assert not failed and body["items"] == [MARKET_VIEW]  # la vue complète ne va qu'au modèle
+    assert not failed and body["items"] == [{k: v for k, v in MARKET_VIEW.items() if k != "haggle_dc"}]  # stock caché oui, difficulté non
     assert called(table, "list_market_stalls") == [{"session_id": SESSION}]
     assert "list_market_stalls" in READ_TOOLS and not set(MARKET_WRITES) & READ_TOOLS  # lecture : table:read seulement
     merchant = {"name": "Ilsa la forgeronne", "kind": "blacksmith", "haggle_dc": 14}
     for _ in range(2):  # le même appel rejoué garde son opération
         failed, body = rpc.call("gm_market_open", campaign_ref=MINE, merchant=merchant)
         assert not failed and body["stall_id"] == "market-stall/" + STALL, body
+        body_open = body
     first, replay = called(table, "open_market_stall")
     assert first["session_id"] == SESSION and first["merchant"] == merchant and first["lang"] == "fr"
     assert first["operation_id"] == replay["operation_id"]
@@ -448,6 +450,11 @@ def test_claude_plays_the_merchant_opens_answers_and_closes_the_stall(play):
         {"session_id": SESSION, "stall_id": STALL, "line_id": "line-0a1b2c3d", "price_cp": 1200},
         {"session_id": SESSION, "stall_id": STALL, "line_id": "line-0a1b2c3d", "refused": True}]
     assert called(table, "close_market_stall") == [{"session_id": SESSION, "stall_id": STALL}]
+    assert "haggle_dc" not in json.dumps(body_open)
+    prefixed = "market-stall/" + STALL  # l'identifiant tel que l'ouverture le rend : la table prend l'UUID seul
+    assert rpc.call("gm_market_answer", campaign_ref=MINE, stall_id=prefixed, line_id="line-0a1b2c3d", price_cp=7)[0] is False
+    assert rpc.call("gm_market_close", campaign_ref=MINE, stall_id=prefixed)[0] is False
+    assert called(table, "answer_market")[-1]["stall_id"] == STALL and called(table, "close_market_stall")[-1]["stall_id"] == STALL
     table.stall_closed = True
     failed, body = rpc.call("gm_market_answer", campaign_ref=MINE, stall_id=STALL, line_id="line-0a1b2c3d", price_cp=1)
     assert failed and body["error"]["code"] == "market_closed"

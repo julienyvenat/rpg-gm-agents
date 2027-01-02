@@ -384,6 +384,8 @@ class TableDice:
         if table_id is None:
             return {'applied': False, 'reason': 'no_table_binding'}
         args = {'session_id': table_id, **body}
+        if 'stall_id' in args:  # the table returns market-stall/<uuid> but takes the bare UUID
+            args['stall_id'] = str(args['stall_id']).removeprefix('market-stall/')
         if tool == 'open_market_stall':
             digest = hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
             args['operation_id'] = str(uuid5(NAMESPACE_URL, f'rpg-table-{tool}:{table_id}:{turn_id}:{digest}'))
@@ -1126,7 +1128,7 @@ def register_rules_tools(registry, table):
             raise ValidationFailed('A line_id or an item_id and an answer', reason='invalid_market')
         return body
 
-    stall = {'stall_id': {'type': 'string', 'pattern': r'^[0-9a-f-]{36}$'}}
+    stall = {'stall_id': {'type': 'string', 'pattern': r'^(market-stall/)?[0-9a-f-]{36}$'}}
     secret = ("The full view (hidden stock, haggle_dc) is for you alone: never quote haggle_dc, never name a hidden line "
               "that is not shown, never read a price you have not decided.")
     registry.register_local(ToolDef(
